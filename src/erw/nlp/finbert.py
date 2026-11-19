@@ -71,6 +71,42 @@ class FinBertBackend:
         raw = self._pipeline()(list(texts), batch_size=self.batch_size)
         return [{d["label"].lower(): float(d["score"]) for d in row} for row in raw]
 
+    def attribute(self, text: str, steps: int = 24) -> list[tuple[str, float]]:
+        """Integrated gradients of tone (P(pos) - P(neg)) with respect to the input embeddings, from a
+        [PAD] baseline, summed per word. Each word's value is its share of the tone; they add up to
+        roughly tone(text) - tone(baseline), so words that repeat one idea each get credit."""
+        import torch
+
+        pipe = self._pipeline()
+        model, tok = pipe.model, pipe.tokenizer
+        labels = {v.lower(): int(k) for k, v in model.config.id2label.items()}
+        enc = tok(text, return_tensors="pt", truncation=True, max_length=512)
+        emb_layer = model.get_input_embeddings()
+        with torch.no_grad():
+            emb = emb_layer(enc["input_ids"])
+            base_ids = enc["input_ids"].clone()
+            special = torch.tensor(
+                tok.get_special_tokens_mask(enc["input_ids"][0].tolist(), already_has_special_tokens=True)
+            ).bool()
+            base_ids[0, ~special] = tok.pad_token_id
+            base = emb_layer(base_ids)
+        alphas = torch.linspace(1.0 / steps, 1.0, steps).view(-1, 1, 1)
+        path = (base + alphas * (emb - base)).detach().requires_grad_(True)
+        mask = enc["attention_mask"].expand(steps, -1)
+        probs = torch.softmax(model(inputs_embeds=path, attention_mask=mask).logits, dim=-1)
+        tone = probs[:, labels["positive"]] - probs[:, labels["negative"]]
+        (grads,) = torch.autograd.grad(tone.sum(), path)
+        token_attr = ((emb - base) * grads.mean(dim=0, keepdim=True)).sum(-1)[0].detach()
+        words: dict[int, float] = {}
+        for i, wid in enumerate(enc.word_ids(0)):
+            if wid is not None:
+                words[wid] = words.get(wid, 0.0) + float(token_attr[i])
+        out = []
+        for wid, value in words.items():
+            start, end = enc.word_to_chars(0, wid)
+            out.append((text[start:end], value))
+        return out
+
 
 @lru_cache(maxsize=1)
 def default_backend() -> FinBertBackend:
@@ -100,6 +136,20 @@ class ScoredSentence(BaseModel):
     neutral: float
     tone: float  # positive - negative
     outlook: bool = False  # mentions guidance / outlook language
+    # words that moved the score most (see ``explain``): [{"word", "impact"}], impact on tone
+    drivers: list[dict[str, Any]] = Field(default_factory=list)
+
+    def quote(self) -> dict[str, Any]:
+        return {
+            "speaker": self.speaker,
+            "role": self.role,
+            "section": self.section,
+            "text": self.text,
+            "label": self.label,
+            "tone": round(self.tone, 3),
+            "drivers": self.drivers,
+            "why": why(self.label, self.drivers),
+        }
 
 
 class GroupTone(BaseModel):
@@ -127,8 +177,10 @@ class TranscriptSentiment(BaseModel):
     most_negative: list[ScoredSentence] = Field(default_factory=list)
     scored: list[ScoredSentence] = Field(default_factory=list)
 
-    def summary(self, quotes: int = 3) -> dict[str, Any]:
-        """Compact record for the Stage 2 payload (no full sentence list)."""
+    def summary(self, quotes: int = 5) -> dict[str, Any]:
+        """Record saved in the stage payload: everything the call-detail view shows, without the full
+        sentence list. ``by_section`` (name -> tone) is kept for ``compare``; ``sections`` adds counts
+        and shares."""
         return {
             "source": self.source,
             "model": self.model_id,
@@ -141,14 +193,28 @@ class TranscriptSentiment(BaseModel):
             },
             "by_section": {g.name: round(g.tone, 3) for g in self.by_section},
             "outlook_tone": round(self.outlook.tone, 3) if self.outlook else None,
-            "by_speaker": [
-                {"speaker": g.name, "role": g.role, "sentences": g.sentences, "tone": round(g.tone, 3)}
-                for g in self.by_speaker
-            ],
-            "most_negative": [{"speaker": s.speaker, "text": s.text} for s in self.most_negative[:quotes]],
-            "most_positive": [{"speaker": s.speaker, "text": s.text} for s in self.most_positive[:quotes]],
+            "sections": [_group_dict(g) for g in self.by_section],
+            "outlook": _group_dict(self.outlook) if self.outlook else None,
+            "by_speaker": [_group_dict(g) for g in self.by_speaker],
+            "most_negative": [s.quote() for s in self.most_negative[:quotes]],
+            "most_positive": [s.quote() for s in self.most_positive[:quotes]],
             "claim_type": "ai_generated",
         }
+
+
+def _group_dict(g: GroupTone) -> dict[str, Any]:
+    return {
+        "name": g.name,
+        "speaker": g.name,  # older readers of by_speaker use "speaker"
+        "role": g.role,
+        "sentences": g.sentences,
+        "tone": round(g.tone, 3),
+        "shares": {
+            "positive": round(g.positive_share, 3),
+            "neutral": round(g.neutral_share, 3),
+            "negative": round(g.negative_share, 3),
+        },
+    }
 
 
 def _group(name: str, items: list[ScoredSentence], role: str = "") -> GroupTone:
@@ -189,6 +255,89 @@ def score_sentences(items: Iterable[Sentence], backend: SentimentBackend) -> lis
     return out
 
 
+# ------------------------------------------------------------------ why: word-level explanation
+_HAS_LETTER = re.compile(r"[A-Za-z]")
+# Function words are kept in the model input but never shown as reasons.
+_STOPWORDS = frozenset(
+    "a an the and or but nor so yet of to in on at by for from with as into onto than then that this these "
+    "those it its is are was were be been being we our us you your they their i me my he she his her "
+    "because about also again just very there here which who whom what when where while if do does did "
+    "has have had will would can could should may might must not no".split()
+)
+_EDGE_PUNCT = "\"'“”‘’()[]{}.,;:!?"
+
+
+def explain(
+    texts: Sequence[str],
+    backend: SentimentBackend,
+    *,
+    top: int = 4,
+    min_impact: float = 0.05,
+    max_words: int = 60,
+) -> list[list[dict[str, Any]]]:
+    """For each sentence, the words that drive its score, by occlusion: the sentence is re-scored with
+    each word left out, and a word's ``impact`` is how much the tone (P(pos) - P(neg)) falls when it is
+    removed. Positive impact pushed the sentence toward positive, negative impact toward negative.
+
+    Only words pushing in the direction of the sentence's overall tone are returned, strongest first.
+    This explains the model's reading; it is not a judgement about the business."""
+    texts = list(texts)
+    if not texts:
+        return []
+    attribute = getattr(backend, "attribute", None)
+    if callable(attribute):
+        return [_top_drivers(attribute(t), top=top) for t in texts]
+    variants: list[str] = []
+    where: list[tuple[int, str]] = []
+    for ti, text in enumerate(texts):
+        words = text.split()
+        for wi, word in enumerate(words[:max_words]):
+            if _HAS_LETTER.search(word) and word.strip(_EDGE_PUNCT).lower() not in _STOPWORDS:
+                variants.append(" ".join(words[:wi] + words[wi + 1 :]))
+                where.append((ti, word.strip(_EDGE_PUNCT)))
+    base = [p.get("positive", 0.0) - p.get("negative", 0.0) for p in backend.score(texts)]
+    found: list[dict[str, float]] = [{} for _ in texts]
+    for (ti, word), p in zip(where, backend.score(variants), strict=True):
+        impact = base[ti] - (p.get("positive", 0.0) - p.get("negative", 0.0))
+        if abs(impact) > abs(found[ti].get(word, 0.0)):
+            found[ti][word] = impact
+    out = []
+    for ti, impacts in enumerate(found):
+        sign = 1 if base[ti] >= 0 else -1
+        ranked = sorted(
+            (item for item in impacts.items() if item[1] * sign >= min_impact),
+            key=lambda item: abs(item[1]),
+            reverse=True,
+        )[:top]
+        out.append([{"word": w, "impact": round(v, 3)} for w, v in ranked])
+    return out
+
+
+def _top_drivers(attrs: list[tuple[str, float]], *, top: int = 4, rel: float = 0.15) -> list[dict[str, Any]]:
+    """Strongest words pushing the same way as the sentence's total attribution."""
+    words = [(w.strip(_EDGE_PUNCT), v) for w, v in attrs if _HAS_LETTER.search(w)]
+    words = [(w, v) for w, v in words if w.lower() not in _STOPWORDS]
+    if not words:
+        return []
+    total = sum(v for _, v in words)
+    sign = 1 if total >= 0 else -1
+    strongest = max(abs(v) for _, v in words)
+    merged: dict[str, float] = {}
+    for w, v in words:
+        if v * sign > 0 and abs(v) >= rel * strongest:
+            merged[w] = merged.get(w, 0.0) + v
+    ranked = sorted(merged.items(), key=lambda item: abs(item[1]), reverse=True)[:top]
+    return [{"word": w, "impact": round(v, 3)} for w, v in ranked]
+
+
+def why(label: str, drivers: list[dict[str, Any]]) -> str:
+    """One plain sentence on what drove a sentence's score."""
+    if not drivers:
+        return f"Read as {label}; no single word moved the score much (the whole phrasing did)."
+    words = ", ".join(f"“{d['word']}”" for d in drivers[:3])
+    return f"Read as {label} mainly because of {words}."
+
+
 def analyze(
     text: str,
     backend: SentimentBackend | None = None,
@@ -196,8 +345,12 @@ def analyze(
     source: str = "",
     top: int = 5,
     max_speakers: int = 10,
+    explain_quotes: bool = True,
 ) -> TranscriptSentiment:
-    """Score every sentence of a transcript and summarise tone overall, by section and by speaker."""
+    """Score every sentence of a transcript and summarise tone overall, by section and by speaker.
+
+    With ``explain_quotes`` the most positive and negative sentences also get their driving words
+    (``explain``), at the cost of re-scoring each of those sentences once per word."""
     backend = backend or default_backend()
     scored = score_sentences(sentences(text), backend)
     if not scored:
@@ -220,6 +373,14 @@ def analyze(
     )[:max_speakers]
     outlook_items = [s for s in scored if s.outlook]
     ranked = sorted(scored, key=lambda s: s.tone)
+    most_negative = [s for s in ranked[:top] if s.label == "negative"]
+    most_positive = [s for s in reversed(ranked[-top:]) if s.label == "positive"]
+    if explain_quotes:
+        quoted = {s.index: s for s in [*most_negative, *most_positive]}
+        for s, drivers in zip(
+            quoted.values(), explain([s.text for s in quoted.values()], backend), strict=True
+        ):
+            s.drivers = drivers
 
     return TranscriptSentiment(
         source=source,
@@ -232,8 +393,8 @@ def analyze(
         by_section=[g for g in sections if g.sentences],
         by_speaker=by_speaker,
         outlook=_group("Outlook language", outlook_items) if outlook_items else None,
-        most_negative=[s for s in ranked[:top] if s.label == "negative"],
-        most_positive=[s for s in reversed(ranked[-top:]) if s.label == "positive"],
+        most_negative=most_negative,
+        most_positive=most_positive,
         scored=scored,
     )
 

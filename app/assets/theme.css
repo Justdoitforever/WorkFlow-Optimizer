@@ -471,3 +471,13 @@ code { color: var(--erw-ink-2); background: var(--erw-surface-2); padding: 1px 5
 .erw-report-picker .dropdown-item { display: flex; justify-content: space-between; gap: 16px; font-size: 13px; white-space: normal; }
 .erw-report-picker .dropdown-item .erw-muted { white-space: nowrap; }
 .erw-report-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+/* Call detail: words that drove FinBERT's score (red = pushed negative, blue = pushed positive) */
+mark.erw-hl-neg, mark.erw-hl-pos { padding: 0 2px; border-radius: 3px; color: inherit; cursor: help; }
+mark.erw-hl-neg { background: rgba(227, 73, 72, 0.16); box-shadow: inset 0 -2px 0 var(--erw-tone-neg); }
+mark.erw-hl-pos { background: rgba(42, 120, 214, 0.14); box-shadow: inset 0 -2px 0 var(--erw-tone-pos); }
+.erw-why { font-size: 12.5px; color: var(--erw-text); margin: 3px 0 2px; }
+.erw-call-title { font-weight: 600; color: var(--erw-ink); }
+.erw-call-earlier { border-top: 1px solid var(--erw-border); padding: 10px 0; }
+.erw-call-earlier > summary { cursor: pointer; }
+.erw-tile-value.erw-text-positive { color: var(--erw-tone-pos); }
+.erw-tile-value.erw-text-negative { color: var(--erw-tone-neg); }

@@ -21,7 +21,7 @@ from erw.services.runs import RunService
 FIELD = "earnings_call_sentiment"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class CallPoint:
     source: str
     run_id: str
@@ -35,6 +35,7 @@ class CallPoint:
     qa: float | None
     outlook: float | None
     negative_share: float | None
+    summary: dict[str, Any]  # the saved FinBERT summary, for the call-detail view
 
     @property
     def label(self) -> str:
@@ -63,6 +64,7 @@ def _point(summary: dict[str, Any], run: Any, stage: StageId) -> CallPoint | Non
         qa=_num(sections.get("Q&A")),
         outlook=_num(summary.get("outlook_tone")),
         negative_share=_num((summary.get("shares") or {}).get("negative")),
+        summary=dict(summary),
     )
 
 

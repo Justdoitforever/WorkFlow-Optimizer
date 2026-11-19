@@ -17,6 +17,7 @@ from typing import Any
 import dash_bootstrap_components as dbc
 from dash import Input, Output, State, dcc, html, no_update
 
+from app.components import sentiment_view as sv
 from app.components.stage_panel import gate_view, pid, proposals_view
 from app.services import runs, workflow
 from erw.domain.models import ClaimType, Evidence, Proposal, RunType, StageId
@@ -33,136 +34,11 @@ def sid(name: str) -> str:
 
 
 # ------------------------------------------------------------------ rendering (pure)
-def _fmt_tone(t: float) -> str:
-    return f"{0.0 if abs(t) < 0.005 else t:+.2f}"  # no "-0.00"
-
-
-def _lean(t: float) -> str:
-    if t >= 0.15:
-        return "Positive"
-    if t <= -0.15:
-        return "Negative"
-    return "Neutral"
-
-
-def _tile(label: str, value: str, note: str = "") -> html.Div:
-    return html.Div(
-        [
-            html.Div(label, className="erw-tile-label"),
-            html.Div(value, className="erw-tile-value"),
-            html.Div(note, className="erw-tile-note"),
-        ],
-        className="erw-tile",
-    )
-
-
-def _mix(pos: float, neu: float, neg: float) -> html.Div:
-    parts = [("positive", pos, "Positive"), ("neutral", neu, "Neutral"), ("negative", neg, "Negative")]
-    return html.Div(
-        [
-            html.Div(
-                [
-                    html.Div(
-                        f"{share:.0%}" if share >= 0.08 else "",
-                        className=f"erw-mix-part erw-tone-{key}",
-                        style={"flexGrow": share},
-                        title=f"{label}: {share:.0%} of sentences",
-                    )
-                    for key, share, label in parts
-                    if share > 0
-                ],
-                className="erw-mix",
-            ),
-            html.Div(
-                [
-                    html.Span([html.Span(className=f"erw-swatch erw-tone-{key}"), f"{label} {share:.0%}"])
-                    for key, share, label in parts
-                ],
-                className="erw-legend",
-            ),
-        ]
-    )
-
-
-def _tone_rows(groups: list[finbert.GroupTone], scale: float) -> html.Div:
-    rows = []
-    for g in groups:
-        width = min(abs(g.tone) / scale, 1.0) * 50
-        side = "erw-tone-positive" if g.tone >= 0 else "erw-tone-negative"
-        style = (
-            {"width": f"{width}%", "left": "50%"} if g.tone >= 0 else {"width": f"{width}%", "right": "50%"}
-        )
-        tip = (
-            f"{g.name}: tone {_fmt_tone(g.tone)} over {g.sentences} sentences "
-            f"({g.positive_share:.0%} positive, {g.neutral_share:.0%} neutral, "
-            f"{g.negative_share:.0%} negative)"
-        )
-        rows.append(
-            html.Div(
-                [
-                    html.Div(
-                        [
-                            html.Div(g.name, className="erw-tone-name"),
-                            html.Div(g.role, className="erw-tone-role"),
-                        ],
-                        className="erw-tone-label",
-                    ),
-                    html.Div(
-                        [
-                            html.Div(className="erw-tone-axis"),
-                            html.Div(className=f"erw-tone-bar {side}", style=style),
-                        ],
-                        className="erw-tone-track",
-                    ),
-                    html.Div(
-                        [_fmt_tone(g.tone), html.Span(f" · {g.sentences}", className="erw-muted")],
-                        className="erw-tone-value",
-                    ),
-                ],
-                className="erw-tone-row",
-                title=tip,
-            )
-        )
-    return html.Div(rows, className="erw-tone-chart")
-
-
-def _quotes(title: str, items: list[finbert.ScoredSentence]) -> html.Div:
-    if not items:
-        body: Any = html.Div("None found.", className="erw-muted")
-    else:
-        body = html.Ul(
-            [
-                html.Li(
-                    [
-                        html.Span(_fmt_tone(s.tone), className=f"erw-quote-tone erw-text-{s.label}"),
-                        html.Div(
-                            [
-                                html.Div(f"“{s.text}”"),
-                                html.Small(
-                                    f"{s.speaker}{', ' + s.role if s.role else ''} · "
-                                    f"{'Q&A' if s.section == 'qa' else 'Prepared remarks'}",
-                                    className="erw-muted",
-                                ),
-                            ]
-                        ),
-                    ]
-                )
-                for s in items
-            ],
-            className="erw-quotes",
-        )
-    return html.Div([html.Div(title, className="erw-label"), body])
+_fmt_tone = sv.fmt_tone
 
 
 def results_view(res: finbert.TranscriptSentiment) -> html.Div:
-    groups = [*res.by_section, *([res.outlook] if res.outlook else [])]
-    scale = max([abs(g.tone) for g in [*groups, *res.by_speaker]] + [0.25])
-    sections = {g.name: g.tone for g in res.by_section}
-    qa_gap = (
-        _fmt_tone(sections["Q&A"] - sections["Prepared remarks"])
-        if {"Q&A", "Prepared remarks"} <= sections.keys()
-        else "n/a"
-    )
+    """The shared call-detail view, plus the full sentence table (only available right after a run)."""
     table = html.Details(
         [
             html.Summary(f"All {res.sentences} scored sentences"),
@@ -199,51 +75,7 @@ def results_view(res: finbert.TranscriptSentiment) -> html.Div:
         ],
         className="erw-history",
     )
-    return html.Div(
-        [
-            html.Div(
-                [
-                    _tile("Net tone", _fmt_tone(res.tone), f"{_lean(res.tone)} · scale −1 to +1"),
-                    _tile("Q&A minus prepared", qa_gap, "Below zero: Q&A cooler than the script"),
-                    _tile(
-                        "Outlook language",
-                        _fmt_tone(res.outlook.tone) if res.outlook else "n/a",
-                        f"{res.outlook.sentences} guidance-type sentences"
-                        if res.outlook
-                        else "No guidance terms found",
-                    ),
-                    _tile("Sentences scored", f"{res.sentences:,}", res.model_id),
-                ],
-                className="erw-tiles",
-            ),
-            html.Div("Sentence mix", className="erw-label mt-3"),
-            _mix(res.positive_share, res.neutral_share, res.negative_share),
-            dbc.Row(
-                [
-                    dbc.Col(
-                        [html.Div("Tone by section", className="erw-label"), _tone_rows(groups, scale)],
-                        lg=6,
-                    ),
-                    dbc.Col(
-                        [
-                            html.Div("Tone by speaker (sentences)", className="erw-label"),
-                            _tone_rows(res.by_speaker, scale),
-                        ],
-                        lg=6,
-                    ),
-                ],
-                className="g-4 mt-1",
-            ),
-            dbc.Row(
-                [
-                    dbc.Col(_quotes("Most negative sentences", res.most_negative), lg=6),
-                    dbc.Col(_quotes("Most positive sentences", res.most_positive), lg=6),
-                ],
-                className="g-4 mt-1",
-            ),
-            table,
-        ]
-    )
+    return sv.detail(res.summary(), extra=[table])
 
 
 # ------------------------------------------------------------------ readers

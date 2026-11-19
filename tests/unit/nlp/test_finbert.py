@@ -107,3 +107,25 @@ def test_real_finbert_ranks_clear_cases():  # pragma: no cover - optional, slow
     worst = res.most_negative[0].text.lower()
     assert any(w in worst for w in NEG)
     assert res.by_section[0].tone > res.by_section[-1].tone
+    assert res.most_negative[0].drivers and res.most_negative[0].drivers[0]["impact"] < 0
+
+
+def test_explain_finds_driving_words_by_occlusion():
+    # one cue word: the simple occlusion fallback (used by backends without attribute()) finds it
+    drivers = finbert.explain(["Gross margin declined because of freight costs."], KeywordBackend())[0]
+    words = [d["word"] for d in drivers]
+    assert words == ["declined"]
+    assert all(d["impact"] < 0 for d in drivers)
+    assert "of" not in words  # function words are never reasons
+
+
+def test_summary_quotes_carry_why():
+    q = finbert.analyze(CALL, KeywordBackend()).summary()["most_negative"][0]
+    assert {"speaker", "role", "section", "text", "tone", "drivers", "why"} <= q.keys()
+    assert q["drivers"] and q["why"].startswith("Read as negative mainly because of")
+
+
+def test_top_drivers_keeps_direction_and_drops_fillers():
+    attrs = [("Revenue", 0.05), ("grew", 0.6), ("to", 0.3), ("a", 0.1), ("record", 0.4), ("despite", -0.2)]
+    words = [d["word"] for d in finbert._top_drivers(attrs)]
+    assert words == ["grew", "record"]

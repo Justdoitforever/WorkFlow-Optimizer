@@ -64,8 +64,8 @@ def test_section_renders_empty_and_with_data(db_url, monkeypatch):
     _accept(wf, run.run_id, StageId.BUSINESS, _summary("Q1 call", 0.6, 0.5))
     _accept(wf, run.run_id, StageId.BUSINESS, _summary("Q2 call", 0.2, -0.3))
     card = str(chart.section("NWF").to_plotly_json())
-    assert "Latest call (Q2 call) net tone +0.20, -0.40 vs the previous call" in card
-    fig = chart.figure(company_calls(_factory(), "NWF"))
-    assert [t.name for t in fig.data] == ["Net tone", "Prepared remarks", "Q&A"]
-    assert list(fig.data[2].y) == [0.5, -0.3]
+    assert "Latest call: Q2 call" in card and "Earlier calls" in card and "Q1 call" in card
+    assert "vs previous call" in card
+    points = company_calls(_factory(), "NWF")
+    assert points[-1].summary["source"] == "Q2 call"
     _factory.cache_clear()
