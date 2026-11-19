@@ -30,7 +30,7 @@ from erw.services import WorkflowError
 # Stage-specific work areas (docs/stage-contract.md section 6); other stages use the raw JSON editor.
 WORK_AREAS = {StageId.BRIEF: stage1_brief.work_area, StageId.BUSINESS: stage2_business.work_area}
 # Stage tools shown under a stage's workspace (they feed the agent panel as proposals).
-TOOLS = {StageId.BUSINESS: stage2_sentiment.card}
+TOOLS = {StageId.BUSINESS: stage2_sentiment.card, StageId.HISTORY: stage2_sentiment.earnings_card}
 
 
 def _run_options() -> list[dict[str, str]]:

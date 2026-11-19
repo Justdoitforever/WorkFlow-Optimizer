@@ -420,3 +420,7 @@ code { color: var(--erw-ink-2); background: var(--erw-surface-2); padding: 1px 5
 .erw-text-positive { color: var(--erw-tone-pos); }
 .erw-text-negative { color: var(--erw-tone-neg); }
 .erw-text-neutral { color: var(--erw-muted); }
+.erw-compare td:not(:first-child), .erw-compare th:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }
+/* Bootstrap tables set their own cell colour; let the tone colours win inside tables too */
+.table td.erw-text-positive, .table .erw-text-positive { color: var(--erw-tone-pos) !important; font-weight: 600; }
+.table td.erw-text-negative, .table .erw-text-negative { color: var(--erw-tone-neg) !important; font-weight: 600; }

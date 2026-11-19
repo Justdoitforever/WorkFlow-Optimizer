@@ -37,6 +37,9 @@ class HistoryView(BaseModel):
     flags: list[Flag] = Field(default_factory=list)
     trend_notes: list[str] = Field(default_factory=list)
     statements_tie: bool = False  # assets = liabilities + equity, cash roll-forward
+    # FinBERT tone of the quarter's earnings call (erw.nlp.finbert summary), optionally with the change
+    # vs a previous call; added through accepted proposals in earnings-update runs; AI-generated
+    earnings_call_sentiment: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class HistoryStage(StageSpec):

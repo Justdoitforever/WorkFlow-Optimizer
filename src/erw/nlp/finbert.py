@@ -245,3 +245,39 @@ def read_pdf_text(data: bytes) -> str:
     from pypdf import PdfReader
 
     return "\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(data)).pages)
+
+
+# ------------------------------------------------------------------ call-over-call comparison
+COMPARE_METRICS: list[tuple[str, str]] = [
+    ("Net tone", "tone"),
+    ("Prepared remarks", "by_section.Prepared remarks"),
+    ("Q&A", "by_section.Q&A"),
+    ("Outlook language", "outlook_tone"),
+    ("Negative share", "shares.negative"),
+]
+
+
+def _get(summary: dict[str, Any], path: str) -> float | None:
+    node: Any = summary
+    for key in path.split(".", 1) if path.startswith(("by_section.", "shares.")) else [path]:
+        node = node.get(key) if isinstance(node, dict) else None
+    return float(node) if isinstance(node, int | float) else None
+
+
+def compare(now: dict[str, Any], prev: dict[str, Any]) -> list[dict[str, Any]]:
+    """Metric-by-metric change between two ``TranscriptSentiment.summary()`` records (now - prev).
+
+    For every metric a higher value reads as more positive, except ``Negative share``."""
+    rows = []
+    for label, path in COMPARE_METRICS:
+        a, b = _get(prev, path), _get(now, path)
+        rows.append(
+            {
+                "metric": label,
+                "previous": a,
+                "current": b,
+                "change": None if a is None or b is None else b - a,
+                "higher_is_better": path != "shares.negative",
+            }
+        )
+    return rows
