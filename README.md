@@ -62,15 +62,24 @@ uv run mypy
    code, listing, fiscal year end, recent filings with links). **Accept all pending** or decide one by
    one, then add peers, drivers and KPIs. Your own articles, documents and URLs go under **Add inputs**.
 4. Stage 3 tab: **Run agent** proposes reported history from SEC XBRL (revenue, gross profit, operating
-   income, net income, EPS, cash from operations, capex, balance sheet; 4 years and the latest
-   quarters), one proposal per line item, each fact linked to its 10-K / 10-Q. Accepting approves those
-   facts; restated periods come as flags; the balance-sheet identity check fills `statements_tie`.
-5. Go back and change an approved stage with **Save as edit of approved** (a note is required):
+   income, pre-tax income, tax, net income, EPS, D&A, cash from operations, capex, buybacks, dividends,
+   balance sheet; 4 years and the latest quarters), one proposal per line item, each fact linked to its
+   10-K / 10-Q. Accepting approves those facts; restated periods come as flags; the balance-sheet
+   identity check fills `statements_tie`.
+5. Stage 4 tab: **Run agent** proposes the base year and opening balance sheet, historical base rates
+   and default base / upside / downside assumptions (growth fades from the last reported year to 3%;
+   margins and ratios use the 3-year average; weights 50/25/25). Accept, then edit the assumptions grid
+   (values in %): the engine in `src/erw/engine` recalculates the income statement, cash flow, balance
+   sheet and unlevered free cash flow on every change and runs the model checks. A value far outside
+   history is marked ⚠ and needs a reason. **Save draft**, then **Approve**: approval recomputes the
+   model and refuses stale statements.
+6. Go back and change an approved stage with **Save as edit of approved** (a note is required):
    every later stage built on it turns STALE with a banner. Clear it with **New draft / re-run** or
    **Re-approve unchanged** plus a note.
 
 Nothing an agent finds is approved automatically: it arrives as a draft or a proposal for you to review.
-Stages 4-6 are still entered by hand.
+The default assumptions are starting points anchored on history, not a view: replace them with guidance
+and your own driver build. Stages 5-6 are still entered by hand.
 
 ### Public data (SEC EDGAR)
 

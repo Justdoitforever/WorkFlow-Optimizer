@@ -36,6 +36,30 @@ LINE_ITEMS: list[tuple[str, str, list[str], str, str]] = [
         "flow",
         "USD",
     ),
+    (
+        "pretax_income",
+        "Pre-tax income",
+        [
+            "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+            "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments",
+        ],
+        "flow",
+        "USD",
+    ),
+    ("income_tax", "Income tax expense", ["IncomeTaxExpenseBenefit"], "flow", "USD"),
+    (
+        "da",
+        "Depreciation and amortization",
+        [
+            "DepreciationDepletionAndAmortization",
+            "DepreciationAndAmortization",
+            "DepreciationAmortizationAndAccretionNet",
+        ],
+        "flow",
+        "USD",
+    ),
+    ("buybacks", "Share repurchases", ["PaymentsForRepurchaseOfCommonStock"], "flow", "USD"),
+    ("dividends", "Dividends paid", ["PaymentsOfDividends", "PaymentsOfDividendsCommonStock"], "flow", "USD"),
     ("total_assets", "Total assets", ["Assets"], "stock", "USD"),
     ("total_liabilities", "Total liabilities", ["Liabilities"], "stock", "USD"),
     (
@@ -58,6 +82,7 @@ LINE_ITEMS: list[tuple[str, str, list[str], str, str]] = [
     ("debt", "Total debt", ["LongTermDebt", "LongTermDebtNoncurrent"], "stock", "USD"),
     ("inventory", "Inventory", ["InventoryNet"], "stock", "USD"),
     ("receivables", "Accounts receivable", ["AccountsReceivableNetCurrent"], "stock", "USD"),
+    ("payables", "Accounts payable", ["AccountsPayableCurrent"], "stock", "USD"),
     (
         "diluted_shares",
         "Diluted shares (weighted)",
@@ -113,6 +138,7 @@ def extract(companyfacts: dict[str, Any], years: int = 4, quarters: int = 4) -> 
     gaap = companyfacts.get("facts", {}).get("us-gaap", {})
     out: list[ReportedFact] = []
     quarter_ends: list[str] = []  # the company's latest quarter ends, set by the first flow item (revenue)
+    fy_ends: list[str] = []  # the company's latest fiscal year ends, set the same way
     for key, label, concepts, kind, unit in LINE_ITEMS:
         chosen: dict[tuple[str, str], ReportedFact] = {}
         for concept in concepts:
@@ -146,9 +172,11 @@ def extract(companyfacts: dict[str, Any], years: int = 4, quarters: int = 4) -> 
                     restated_from=float(first["val"]) if first["val"] != latest["val"] else None,
                 )
         facts = sorted(chosen.values(), key=lambda f: f.end)
-        fy = [f for f in facts if f.period_type == "FY"][-years:]
-        if not quarter_ends and kind == "flow":
+        if not fy_ends and kind == "flow":
+            fy_ends = [f.end for f in facts if f.period_type == "FY"][-years:]
             quarter_ends = [f.end for f in facts if f.period_type == "Q"][-quarters:]
+        # only the revenue fiscal years: a concept the company stopped tagging must not show stale years
+        fy = [f for f in facts if f.period_type == "FY" and f.end in fy_ends]
         q = [f for f in facts if f.period_type == "Q" and f.end in quarter_ends]
         latest_q = quarter_ends[-1] if quarter_ends else ""
         if kind == "flow" and latest_q and not any(f.end == latest_q for f in q):
@@ -156,16 +184,12 @@ def extract(companyfacts: dict[str, Any], years: int = 4, quarters: int = 4) -> 
             ytd = [f for f in facts if f.period_type == "YTD" and f.end == latest_q]
             q += ytd[-1:]
         if kind == "stock":
-            fy_ends = {f.end for f in _fy_flows(out)} or {f.end for f in facts}
-            inst = [f for f in facts if f.end in fy_ends][-1:] + facts[-1:]
+            ends = set(fy_ends) or {f.end for f in facts}
+            inst = [f for f in facts if f.end in ends][-1:] + [f for f in facts if f.end == latest_q]
             out.extend(dict.fromkeys(inst))  # latest FY end + latest quarter end, deduplicated
         else:
             out.extend(fy + q)
     return out
-
-
-def _fy_flows(facts: list[ReportedFact]) -> list[ReportedFact]:
-    return [f for f in facts if f.period_type == "FY"]
 
 
 def balance_check(facts: list[ReportedFact], tolerance: float = 0.005) -> list[tuple[str, bool, str]]:

@@ -1,0 +1,10 @@
+/* Stage 4 forecast work area: financial statement tables. Tokens come from theme.css. */
+.erw-fin { font-variant-numeric: tabular-nums; }
+.erw-fin td.erw-num, .erw-fin th.erw-num { text-align: right; white-space: nowrap; }
+.erw-fin td:first-child { white-space: nowrap; color: var(--erw-ink); }
+.erw-fin tr.erw-strong td { font-weight: 600; border-top: 1px solid var(--erw-border-strong); }
+.erw-fin th:nth-child(2), .erw-fin td:nth-child(2) { background: var(--erw-surface-2); }  /* reported base year */
+#fc-checks .erw-pill { display: inline-flex; gap: 6px; align-items: center; }
+#fc-grid .dash-spreadsheet td.focused { background: var(--erw-primary-soft) !important; }
+#fc-grid .dash-spreadsheet td, #fc-grid .dash-spreadsheet th { font-family: var(--erw-font) !important; font-variant-numeric: tabular-nums; }
+#fc-grid .dash-spreadsheet td[data-dash-column="label"] { color: var(--erw-ink); }

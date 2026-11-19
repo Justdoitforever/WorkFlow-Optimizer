@@ -6,4 +6,9 @@ review gate (erw.services.approvals) applies after the analyst decides.
 Importing this package registers the stage agents below in ``erw.agents.base.AGENTS``.
 """
 
-from erw.agents import stage1_brief, stage2_business, stage3_history  # noqa: F401  (register agents)
+from erw.agents import (  # noqa: F401  (register agents)
+    stage1_brief,
+    stage2_business,
+    stage3_history,
+    stage4_forecast,
+)
