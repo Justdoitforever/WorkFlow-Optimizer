@@ -1,0 +1,28 @@
+/* Stage 2 work area: sections with Items / Sources tabs (app/pages/stage2_business.py). */
+.erw-s2-toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 8px; }
+.erw-s2-toolbar .erw-hint { flex: 1 1 260px; margin: 0; }
+.erw-s2-section { border: 1px solid var(--erw-border); border-radius: var(--erw-radius-sm); padding: 14px 16px; margin-top: 14px; background: var(--erw-surface); }
+.erw-s2-section .nav-tabs { border-bottom-color: var(--erw-border); }
+.erw-s2-section .nav-link { font-size: 13px; padding: 6px 12px; color: var(--erw-muted); }
+.erw-s2-section .nav-link.active { color: var(--erw-primary); font-weight: 600; }
+.erw-s2-item { border: 1px solid var(--erw-border); border-radius: var(--erw-radius-sm); padding: 10px 12px; margin-bottom: 8px; font-size: 13px; transition: box-shadow .3s, border-color .3s; }
+.erw-s2-item-pending { border-style: dashed; background: var(--erw-surface-2); }
+.erw-s2-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 4px; }
+.erw-s2-head .btn { padding: 2px 10px; font-size: 12px; }
+.erw-s2-name { font-weight: 600; color: var(--erw-ink); margin-right: 4px; }
+.erw-s2-badge { font-size: 11px; padding: 1px 8px; border-radius: 999px; background: var(--erw-stale-soft); color: var(--erw-stale); }
+.erw-s2-pending { background: var(--erw-warning-soft); color: var(--erw-warning); font-weight: 600; }
+.erw-s2-srctype { background: var(--erw-primary-soft); color: var(--erw-primary); font-weight: 600; }
+.erw-s2-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.erw-s2-chip { font-size: 11px; padding: 1px 7px; border: 1px solid var(--erw-border-strong); border-radius: 4px; color: var(--erw-ink-2); background: var(--erw-surface); }
+a.erw-s2-chip:hover { border-color: var(--erw-primary); color: var(--erw-primary); text-decoration: none; }
+.erw-s2-add { margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--erw-border-strong); }
+.erw-s2-empty { padding: 8px 0; }
+.erw-s2-source { border-bottom: 1px solid var(--erw-border); padding: 10px 0; font-size: 13px; }
+.erw-s2-source:last-child { border-bottom: 0; }
+.erw-s2-quote { margin: 6px 0; padding: 6px 10px; border-left: 3px solid var(--erw-border-strong); color: var(--erw-ink-2); font-size: 12.5px; background: var(--erw-surface-2); }
+.erw-s2-actions { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
+.erw-s2-goto { font-size: 12px; padding: 2px 4px; }
+.erw-s2-noorig { font-size: 12px; }
+@keyframes erw-s2-flash { 0% { box-shadow: 0 0 0 4px rgba(201,162,39,.65); border-color: var(--erw-accent); } 100% { box-shadow: 0 0 0 0 rgba(201,162,39,0); } }
+.erw-s2-flash { animation: erw-s2-flash 2.2s ease-out; border-color: var(--erw-accent); }

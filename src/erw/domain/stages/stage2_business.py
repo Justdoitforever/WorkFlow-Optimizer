@@ -6,13 +6,38 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from erw.domain.models import StageId
+from erw.domain.models import ClaimType, StageId, new_id
 from erw.domain.stages.base import StageSpec
+
+
+def _item_id() -> str:
+    return new_id("s2")
+
+
+class SourceRef(BaseModel):
+    """Where one Stage 2 item came from (blueprint 6.1 lineage, per item not per section).
+
+    ``url`` opens the original (filing page, web page); ``locator`` and ``quote`` say where in it.
+    User uploads have no URL: ``ref`` names the upload and ``quote`` holds the passage used."""
+
+    source_id: str = Field(default_factory=lambda: new_id("src"))
+    source_type: str = ""  # 10-K | 8-K | earnings_call | analyst_report | user_upload | url | industry_pack
+    title: str = ""
+    url: str = ""
+    ref: str = ""  # accession number, upload name, pack id
+    locator: str = ""  # e.g. "Item 1. Business > Competition"
+    quote: str = ""
+    published: str = ""  # filing / publication date
+    claim_type: ClaimType = ClaimType.REPORTED_FACT
 
 
 class Peer(BaseModel):
     ticker: str
     reason: str = ""
+    name: str = ""
+    origin: str = "user"  # suggested (agent, accepted) | user (added by the analyst)
+    item_id: str = Field(default_factory=_item_id)
+    sources: list[SourceRef] = Field(default_factory=list)
 
 
 class Kpi(BaseModel):
@@ -20,6 +45,10 @@ class Kpi(BaseModel):
     definition: str = ""
     source: str = ""
     unit: str = ""
+    why: str = ""  # why it matters for this company / industry
+    level: str = "company"  # industry | company
+    item_id: str = Field(default_factory=_item_id)
+    sources: list[SourceRef] = Field(default_factory=list)
 
 
 class Driver(BaseModel):
@@ -27,12 +56,29 @@ class Driver(BaseModel):
     definition: str = ""
     source: str = ""
     children: list[Driver] = Field(default_factory=list)
+    kind: str = ""  # revenue | cost
+    level: str = "industry"  # industry | company
+    item_id: str = Field(default_factory=_item_id)
+    sources: list[SourceRef] = Field(default_factory=list)
 
 
 class ExternalFactor(BaseModel):
     factor: str
     sensitivity: str = ""
     direction: str = ""  # + / - / mixed
+    category: str = ""  # macro | regulation | supply chain | competition | demand | ...
+    item_id: str = Field(default_factory=_item_id)
+    sources: list[SourceRef] = Field(default_factory=list)
+
+
+class InternalFactor(BaseModel):
+    """Company-controlled factors: strategy, capacity, concentration, management, capital allocation."""
+
+    factor: str
+    detail: str = ""
+    category: str = ""
+    item_id: str = Field(default_factory=_item_id)
+    sources: list[SourceRef] = Field(default_factory=list)
 
 
 class BusinessView(BaseModel):
@@ -43,6 +89,7 @@ class BusinessView(BaseModel):
     driver_tree: list[Driver] = Field(default_factory=list)
     kpis: list[Kpi] = Field(default_factory=list)
     external_factors: list[ExternalFactor] = Field(default_factory=list)
+    internal_factors: list[InternalFactor] = Field(default_factory=list)
     industry_pack_id: str = ""
     pack_overrides: list[dict[str, Any]] = Field(default_factory=list)
     moat: str = ""

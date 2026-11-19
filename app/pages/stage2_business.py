@@ -1,0 +1,648 @@
+"""Stage 2 work area: peer set, revenue & cost drivers, KPIs, external & internal factors.
+
+Each section has an **Items** tab (accepted items, plus agent suggestions waiting for Accept / Reject)
+and a **Sources** tab listing every source behind those items. A source entry offers:
+
+* **Open original**: the filing or web page, scrolled to the quoted passage where the browser supports
+  text fragments; for the analyst's own pasted documents, the passage itself;
+* **Show in app**: switches to Items and highlights the exact peer, driver, KPI or factor it supports.
+
+Suggestions come from ``erw.agents.stage2_research`` (latest 10-K on SEC EDGAR, the analyst's own
+inputs, the industry pack) as proposals; nothing is approved automatically. Accept, reject, add and
+remove save the Stage 2 draft straight away; Approve stays on the review-gate bar.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import dash_bootstrap_components as dbc
+from dash import ALL, MATCH, ClientsideFunction, Input, Output, State, ctx, dcc, html, no_update
+
+from app.components.stage_panel import gate_view, pid, proposals_view
+from app.services import workflow
+from erw.agents import stage2_research  # noqa: F401  (registers the Stage 2 research agent)
+from erw.agents.base import AgentContext
+from erw.agents.stage2_research import ResearchAgent
+from erw.agents.stage2_sources import text_fragment_url
+from erw.domain.models import ClaimType, Decision, ReasonCode, StageId
+from erw.domain.stages.stage2_business import Peer, SourceRef
+from erw.services import WorkflowError
+
+STAGE = StageId.BUSINESS
+P = "s2"
+
+# section key -> (title, icon, payload lists, name field, hint)
+SECTIONS: dict[str, tuple[str, str, tuple[str, ...], str]] = {
+    "peers": (
+        "Peer set",
+        "bi-people",
+        ("peers",),
+        "Suggested from the 10-K competition section, earnings calls "
+        "and analyst reports you add. Add your own comparables below.",
+    ),
+    "drivers": (
+        "Revenue & cost drivers",
+        "bi-diagram-3",
+        ("driver_tree",),
+        "Industry-level drivers from the "
+        "industry pack; marked company-level where the company's own filings use them.",
+    ),
+    "kpis": (
+        "KPIs to track",
+        "bi-speedometer2",
+        ("kpis",),
+        "What to monitor each quarter, with the unit and why it matters.",
+    ),
+    "factors": (
+        "External & internal factors",
+        "bi-globe2",
+        ("external_factors", "internal_factors"),
+        "External: from Item 1A Risk Factors and the pack, with how often the 10-K names them. Internal: "
+        "strategy, capacity, concentration, management, capital allocation.",
+    ),
+}
+LIST_SECTION = {lst: sec for sec, (_, _, lists, _) in SECTIONS.items() for lst in lists}
+SOURCE_LABEL = {
+    "10-K": "10-K",
+    "earnings_call": "Earnings call",
+    "analyst_report": "Analyst report",
+    "user_upload": "Your document",
+    "url": "Web page",
+    "industry_pack": "Industry pack",
+    "analyst": "You",
+}
+CLAIM_SHORT = {
+    ClaimType.REPORTED_FACT.value: "Fact",
+    ClaimType.GUIDANCE.value: "Guidance",
+    ClaimType.CONSENSUS.value: "Consensus",
+    ClaimType.ANALYST_ASSUMPTION.value: "Assumption",
+    ClaimType.ANALYST_JUDGMENT.value: "Judgment",
+    ClaimType.AI_GENERATED.value: "AI draft",
+}
+
+
+def sid(name: str) -> str:
+    return f"{P}-{name}"
+
+
+def _open_url(s: dict[str, Any]) -> str:
+    """Original source link; jumps to the quoted passage only when the quote is text from that page."""
+    url = s.get("url", "")
+    if s.get("source_type") in ("analyst", "industry_pack"):
+        return url
+    return text_fragment_url(url, s.get("quote", ""))
+
+
+# ------------------------------------------------------------------ pure helpers (tested)
+def item_name(lst: str, item: dict[str, Any]) -> str:
+    if lst == "peers":
+        return f"{item.get('ticker', '')} {('· ' + item['name']) if item.get('name') else ''}".strip()
+    return str(item.get("factor") or item.get("name") or "")
+
+
+def _list_of(target_path: str) -> str:
+    return target_path.removesuffix("[]")
+
+
+def section_entries(
+    payload: dict[str, Any], proposals: list[dict[str, Any]], sec: str
+) -> list[dict[str, Any]]:
+    """Accepted items and pending suggestions of one section, each with list key and status."""
+    out = []
+    for lst in SECTIONS[sec][2]:
+        for item in payload.get(lst) or []:
+            if isinstance(item, dict):
+                out.append({"list": lst, "item": item, "status": "accepted", "proposal_id": ""})
+    for p in proposals:
+        lst = _list_of(p.get("target_path", ""))
+        if (
+            p.get("decision") is None
+            and LIST_SECTION.get(lst) == sec
+            and isinstance(p.get("proposed_value"), dict)
+        ):
+            out.append(
+                {
+                    "list": lst,
+                    "item": p["proposed_value"],
+                    "status": "pending",
+                    "proposal_id": p["proposal_id"],
+                    "rationale": p.get("rationale", ""),
+                }
+            )
+    return out
+
+
+def sources_index(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Unique sources of a section, each with the items it supports (lineage per item)."""
+    index: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    for e in entries:
+        for s in e["item"].get("sources") or []:
+            key = (s.get("url", ""), s.get("ref", ""), s.get("locator", ""), s.get("quote", ""))
+            entry = index.setdefault(key, {"source": s, "items": []})
+            entry["items"].append(
+                {
+                    "item_id": e["item"].get("item_id", ""),
+                    "name": item_name(e["list"], e["item"]),
+                    "status": e["status"],
+                }
+            )
+    return sorted(
+        index.values(),
+        key=lambda x: (
+            x["source"].get("source_type") != "10-K",
+            x["source"].get("source_type", ""),
+            x["source"].get("locator", ""),
+        ),
+    )
+
+
+def remove_item(payload: dict[str, Any], item_id: str) -> dict[str, Any]:
+    out = dict(payload)
+    for lst in LIST_SECTION:
+        if isinstance(out.get(lst), list):
+            out[lst] = [x for x in out[lst] if not (isinstance(x, dict) and x.get("item_id") == item_id)]
+    return out
+
+
+def add_peer(
+    payload: dict[str, Any], ticker: str, name: str, reason: str, sec_url: str = ""
+) -> dict[str, Any]:
+    ticker = ticker.strip().upper()
+    if not ticker:
+        raise WorkflowError("Enter a ticker to add a comparable.")
+    if any(
+        str(p.get("ticker", "")).upper() == ticker for p in payload.get("peers") or [] if isinstance(p, dict)
+    ):
+        raise WorkflowError(f"{ticker} is already in the peer set.")
+    src = SourceRef(
+        source_type="analyst",
+        title="Added by you",
+        url=sec_url,
+        ref=ticker,
+        locator="Your peer choice",
+        quote=reason.strip() or "Comparable chosen by the analyst.",
+        claim_type=ClaimType.ANALYST_JUDGMENT,
+    )
+    peer = Peer(
+        ticker=ticker,
+        name=name.strip(),
+        reason=reason.strip() or "Chosen by the analyst.",
+        origin="user",
+        sources=[src],
+    )
+    return {**payload, "peers": [*(payload.get("peers") or []), peer.model_dump(mode="json")]}
+
+
+def dedupe_new(proposals: list[Any], existing: list[dict[str, Any]]) -> list[Any]:
+    """Drop new proposals that repeat a pending one (same list and item name)."""
+    seen = {
+        (
+            _list_of(p.get("target_path", "")),
+            item_name(_list_of(p.get("target_path", "")), p.get("proposed_value") or {})
+            if isinstance(p.get("proposed_value"), dict)
+            else str(p.get("proposed_value")),
+        )
+        for p in existing
+        if p.get("decision") is None
+    }
+    out = []
+    for p in proposals:
+        lst = _list_of(p.target_path)
+        key = (
+            lst,
+            item_name(lst, p.proposed_value) if isinstance(p.proposed_value, dict) else str(p.proposed_value),
+        )
+        if key not in seen:
+            seen.add(key)
+            out.append(p)
+    return out
+
+
+# ------------------------------------------------------------------ rendering
+def _badges(lst: str, item: dict[str, Any], status: str) -> list[Any]:
+    out: list[Any] = []
+    if status == "pending":
+        out.append(html.Span("Suggested", className="erw-s2-badge erw-s2-pending"))
+    if lst == "peers":
+        out.append(
+            html.Span("Your pick" if item.get("origin") == "user" else "Agent", className="erw-s2-badge")
+        )
+    if item.get("kind"):
+        out.append(html.Span(item["kind"].title(), className="erw-s2-badge"))
+    if item.get("level"):
+        out.append(html.Span(f"{item['level'].title()}-level", className="erw-s2-badge"))
+    if lst in ("external_factors", "internal_factors"):
+        out.append(
+            html.Span("External" if lst == "external_factors" else "Internal", className="erw-s2-badge")
+        )
+    if item.get("direction"):
+        out.append(html.Span(f"Direction {item['direction']}", className="erw-s2-badge"))
+    return out
+
+
+def _detail(lst: str, item: dict[str, Any]) -> list[Any]:
+    rows: list[Any] = []
+    if lst == "peers":
+        rows.append(item.get("reason", ""))
+    elif lst == "kpis":
+        rows.append(item.get("definition", ""))
+        if item.get("unit") or item.get("why"):
+            rows.append(
+                html.Div(
+                    [
+                        html.B("Unit: "),
+                        item.get("unit") or "-",
+                        "  ·  ",
+                        html.B("Why: "),
+                        item.get("why") or "-",
+                    ],
+                    className="erw-muted",
+                )
+            )
+    elif lst == "external_factors":
+        rows.append(item.get("sensitivity", ""))
+    elif lst == "internal_factors":
+        rows.append(item.get("detail", ""))
+    else:
+        rows.append(item.get("definition", ""))
+    return [html.Div(r) for r in rows if r]
+
+
+def _source_chips(item: dict[str, Any]) -> list[Any]:
+    chips: list[Any] = []
+    for i, s in enumerate(item.get("sources") or [], 1):
+        label = f"[{i}] {SOURCE_LABEL.get(s.get('source_type', ''), s.get('source_type', ''))}"
+        url = _open_url(s)
+        chip = (
+            html.A(
+                label,
+                href=url,
+                target="_blank",
+                rel="noopener",
+                className="erw-s2-chip",
+                title=s.get("locator", ""),
+            )
+            if url
+            else html.Span(label, className="erw-s2-chip", title=s.get("quote", "")[:300])
+        )
+        chips.append(chip)
+    return chips
+
+
+def _item_row(sec: str, e: dict[str, Any]) -> html.Div:
+    item, lst = e["item"], e["list"]
+    actions: list[Any] = []
+    if e["status"] == "pending":
+        actions = [
+            dbc.Button(
+                [html.I(className="bi bi-check-lg"), "Accept"],
+                size="sm",
+                color="success",
+                id={"type": sid("decide"), "proposal": e["proposal_id"], "d": "accepted"},
+                n_clicks=0,
+            ),
+            dbc.Button(
+                [html.I(className="bi bi-x-lg"), "Reject"],
+                size="sm",
+                color="outline-danger",
+                id={"type": sid("decide"), "proposal": e["proposal_id"], "d": "rejected"},
+                n_clicks=0,
+            ),
+        ]
+    elif lst == "peers":
+        actions = [
+            dbc.Button(
+                [html.I(className="bi bi-trash"), "Remove"],
+                size="sm",
+                color="outline-secondary",
+                id={"type": sid("remove"), "item": item.get("item_id", "")},
+                n_clicks=0,
+            )
+        ]
+    return html.Div(
+        [
+            html.Div(
+                [
+                    html.Div(item_name(lst, item), className="erw-s2-name"),
+                    *_badges(lst, item, e["status"]),
+                    html.Span(className="erw-spacer"),
+                    *actions,
+                ],
+                className="erw-s2-head",
+            ),
+            *_detail(lst, item),
+            html.Div(_source_chips(item), className="erw-s2-chips"),
+        ],
+        id=f"s2item-{item.get('item_id', '')}",
+        className="erw-s2-item" + (" erw-s2-item-pending" if e["status"] == "pending" else ""),
+    )
+
+
+def _source_row(sec: str, entry: dict[str, Any]) -> html.Div:
+    s = entry["source"]
+    url = _open_url(s)
+    claim = s.get("claim_type", "")
+    open_link = (
+        html.A(
+            [html.I(className="bi bi-box-arrow-up-right"), "Open original"],
+            href=url,
+            target="_blank",
+            rel="noopener",
+            className="btn btn-sm btn-outline-secondary",
+        )
+        if url
+        else html.Span(
+            [html.I(className="bi bi-file-earmark-text"), "Your input (passage below)"],
+            className="erw-muted erw-s2-noorig",
+        )
+    )
+    goto = [
+        dbc.Button(
+            [html.I(className="bi bi-crosshair"), f"Show in app: {it['name'] or 'item'}"],
+            size="sm",
+            color="link",
+            className="erw-s2-goto",
+            id={"type": sid("goto"), "section": sec, "item": it["item_id"]},
+            n_clicks=0,
+        )
+        for it in entry["items"]
+    ]
+    return html.Div(
+        [
+            html.Div(
+                [
+                    html.Span(
+                        SOURCE_LABEL.get(s.get("source_type", ""), s.get("source_type", "")),
+                        className="erw-s2-badge erw-s2-srctype",
+                    ),
+                    html.Span(CLAIM_SHORT.get(claim, claim), className=f"erw-claim erw-claim-{claim}")
+                    if claim
+                    else None,
+                    html.B(s.get("title") or s.get("ref") or "Source"),
+                    html.Span(f" · {s['locator']}" if s.get("locator") else "", className="erw-muted"),
+                    html.Span(f" · {s['published']}" if s.get("published") else "", className="erw-muted"),
+                ],
+                className="erw-s2-head",
+            ),
+            html.Blockquote(s.get("quote", "")[:600], className="erw-s2-quote") if s.get("quote") else None,
+            html.Div([open_link, *goto], className="erw-s2-actions"),
+        ],
+        className="erw-s2-source",
+    )
+
+
+def render_sections(payload: dict[str, Any], proposals: list[dict[str, Any]]) -> list[Any]:
+    cards = []
+    for sec, (title, icon, _lists, hint) in SECTIONS.items():
+        entries = section_entries(payload, proposals, sec)
+        srcs = sources_index(entries)
+        pending = sum(1 for e in entries if e["status"] == "pending")
+        items_body: list[Any] = [html.Small(hint, className="erw-hint d-block mb-2")]
+        if not entries:
+            items_body.append(
+                html.Div(
+                    "Nothing yet. Press Suggest from sources, or add your own.",
+                    className="erw-muted erw-s2-empty",
+                )
+            )
+        items_body += [_item_row(sec, e) for e in entries]
+        if sec == "peers":
+            items_body.append(
+                html.Div(
+                    [
+                        html.Span("Add a comparable of your choosing", className="erw-label"),
+                        dbc.Row(
+                            [
+                                dbc.Col(
+                                    dbc.Input(
+                                        id=sid("peer-ticker"),
+                                        placeholder="Ticker, e.g. AMD",
+                                        size="sm",
+                                        className="erw-upper",
+                                    ),
+                                    md=3,
+                                ),
+                                dbc.Col(
+                                    dbc.Input(id=sid("peer-name"), placeholder="Name (optional)", size="sm"),
+                                    md=3,
+                                ),
+                                dbc.Col(
+                                    dbc.Input(
+                                        id=sid("peer-reason"), placeholder="Why it is comparable", size="sm"
+                                    ),
+                                    md=4,
+                                ),
+                                dbc.Col(
+                                    dbc.Button(
+                                        [html.I(className="bi bi-plus-lg"), "Add"],
+                                        id=sid("peer-add"),
+                                        n_clicks=0,
+                                        size="sm",
+                                        color="primary",
+                                    ),
+                                    md=2,
+                                ),
+                            ],
+                            className="g-2",
+                        ),
+                    ],
+                    className="erw-s2-add",
+                )
+            )
+        sources_body: list[Any] = (
+            [_source_row(sec, e) for e in srcs]
+            if srcs
+            else [html.Div("No sources yet.", className="erw-muted")]
+        )
+        count = f"{len(entries) - pending} accepted" + (f" · {pending} to review" if pending else "")
+        cards.append(
+            html.Div(
+                [
+                    html.Div(
+                        [html.I(className=f"bi {icon}"), title, html.Span(count, className="erw-count")],
+                        className="erw-card-title",
+                    ),
+                    dbc.Tabs(
+                        [
+                            dbc.Tab(html.Div(items_body, className="pt-3"), label="Items", tab_id="items"),
+                            dbc.Tab(
+                                html.Div(sources_body, className="pt-3"),
+                                label=f"Sources ({len(srcs)})",
+                                tab_id="sources",
+                            ),
+                        ],
+                        id={"type": sid("tabs"), "section": sec},
+                        active_tab="items",
+                    ),
+                ],
+                className="erw-s2-section",
+            )
+        )
+    return cards
+
+
+def work_area() -> html.Div:
+    return html.Div(
+        [
+            html.Div(
+                [
+                    dbc.Button(
+                        [html.I(className="bi bi-stars"), "Suggest from sources"],
+                        id=sid("suggest"),
+                        n_clicks=0,
+                        color="primary",
+                        size="sm",
+                    ),
+                    html.Small(
+                        "Reads the latest 10-K on SEC EDGAR (Business, Competition, Risk Factors, MD&A) "
+                        "and the transcripts, analyst reports and URLs you add under Add inputs. Licensed "
+                        "transcripts and sell-side research are used only when you add them yourself.",
+                        className="erw-hint",
+                    ),
+                ],
+                className="erw-s2-toolbar",
+            ),
+            dcc.Loading(html.Div(id=sid("msg")), type="dot"),
+            dcc.Store(id=sid("tick"), data=0),
+            html.Div(id=sid("sections"), children=render_sections({}, [])),
+        ],
+        className="erw-s2",
+    )
+
+
+# ------------------------------------------------------------------ callbacks
+def _payload(text: str | None) -> dict[str, Any] | None:
+    try:
+        data = json.loads(text) if text and text.strip() else {}
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _proposals(run_id: str | None) -> list[dict[str, Any]]:
+    if not run_id:
+        return []
+    cur = workflow().current(run_id, STAGE)
+    return [p.model_dump(mode="json") for p in cur.proposals] if cur else []
+
+
+def _alert(text: str, color: str = "success") -> dbc.Alert:
+    return dbc.Alert(text, color=color, dismissable=True, className="mt-2 mb-0")
+
+
+def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
+    payload_id = pid("payload", STAGE)
+
+    @app.callback(
+        Output(sid("sections"), "children"),
+        Input(payload_id, "value"),
+        Input(sid("tick"), "data"),
+        State("research-run", "value"),
+    )
+    def _render(payload_text, _tick, run_id):  # type: ignore[no-untyped-def]
+        return render_sections(_payload(payload_text) or {}, _proposals(run_id))
+
+    @app.callback(
+        Output(payload_id, "value", allow_duplicate=True),
+        Output(sid("msg"), "children"),
+        Output(sid("tick"), "data"),
+        Output(pid("proposals", STAGE), "children", allow_duplicate=True),
+        Output(pid("gate", STAGE), "children", allow_duplicate=True),
+        Input(sid("suggest"), "n_clicks"),
+        Input({"type": sid("decide"), "proposal": ALL, "d": ALL}, "n_clicks"),
+        Input({"type": sid("remove"), "item": ALL}, "n_clicks"),
+        Input(sid("peer-add"), "n_clicks"),
+        State("research-run", "value"),
+        State(payload_id, "value"),
+        State(sid("peer-ticker"), "value"),
+        State(sid("peer-name"), "value"),
+        State(sid("peer-reason"), "value"),
+        State(sid("tick"), "data"),
+        prevent_initial_call=True,
+    )
+    def _act(_s, _d, _r, _a, run_id, payload_text, ticker, name, reason, tick):  # type: ignore[no-untyped-def]
+        trig = ctx.triggered_id
+        if not ctx.triggered or not ctx.triggered[0].get("value"):
+            return no_update, no_update, no_update, no_update, no_update  # new buttons rendering, not a click
+        if not run_id:
+            return (
+                no_update,
+                _alert("Start or select a run first.", "warning"),
+                no_update,
+                no_update,
+                no_update,
+            )
+        wf = workflow()
+        payload = _payload(payload_text)
+        try:
+            if payload is None:
+                raise WorkflowError("The stage output JSON is not valid; fix it under Advanced first.")
+            msg: Any
+            if trig == sid("suggest"):
+                cur = wf.update_draft(run_id, STAGE, payload)  # saves edits, opens a draft if needed
+                result = ResearchAgent().run(AgentContext(run_id, STAGE, cur.input, payload, cur.note))
+                new = dedupe_new(result.proposals, [p.model_dump(mode="json") for p in cur.proposals])
+                if new:
+                    wf.add_proposals(run_id, STAGE, new)
+                msg = _alert(
+                    [
+                        html.Div(f"{len(new)} suggestion(s) added for review (pack: {result.pack_id})."),
+                        *[html.Div(n, className="erw-muted") for n in result.notes],
+                    ],
+                    "success" if new else "secondary",
+                )
+            elif isinstance(trig, dict) and trig.get("type") == sid("decide"):
+                wf.update_draft(run_id, STAGE, payload)
+                decision = Decision(trig["d"])
+                wf.decide_proposal(
+                    run_id,
+                    STAGE,
+                    trig["proposal"],
+                    decision,
+                    reason_code=None if decision == Decision.ACCEPTED else ReasonCode.OTHER,
+                )
+                msg = _alert(
+                    "Accepted into the stage output." if decision == Decision.ACCEPTED else "Rejected."
+                )
+            elif isinstance(trig, dict) and trig.get("type") == sid("remove"):
+                wf.update_draft(run_id, STAGE, remove_item(payload, trig["item"]))
+                msg = _alert("Removed from the peer set.")
+            elif trig == sid("peer-add"):
+                sec_url = ""
+                try:
+                    from erw.ingest.sec import default_client
+
+                    match = default_client().resolve(ticker or "")
+                    if match and match.ticker.upper() == (ticker or "").strip().upper():
+                        name = name or match.name
+                        sec_url = (
+                            f"https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK={match.cik}"
+                        )
+                except Exception:  # noqa: BLE001 - EDGAR is optional for a user-added peer
+                    pass
+                wf.update_draft(
+                    run_id, STAGE, add_peer(payload, ticker or "", name or "", reason or "", sec_url)
+                )
+                msg = _alert(f"Added {(ticker or '').upper()} to the peer set.")
+            else:
+                return no_update, no_update, no_update, no_update, no_update
+        except WorkflowError as exc:
+            return no_update, _alert(str(exc), "danger"), no_update, no_update, no_update
+        cur = wf.current(run_id, STAGE)
+        new_payload = cur.payload if cur else payload
+        return (
+            json.dumps(new_payload, indent=2, default=str),
+            msg,
+            (tick or 0) + 1,
+            proposals_view(cur),
+            gate_view(STAGE, cur, new_payload),
+        )
+
+    app.clientside_callback(
+        ClientsideFunction(namespace="erw", function_name="s2Goto"),
+        Output({"type": sid("tabs"), "section": MATCH}, "active_tab"),
+        Input({"type": sid("goto"), "section": MATCH, "item": ALL}, "n_clicks"),
+        prevent_initial_call=True,
+    )
