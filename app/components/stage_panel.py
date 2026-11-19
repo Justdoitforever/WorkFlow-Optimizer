@@ -3,10 +3,12 @@
     +------------------------------------------------------------------------------+
     | Stage title, summary, inputs + approval rule chips            STATUS  vN     |
     +------------------+-----------------------------------+-----------------------+
-    | INHERITED INPUTS | WORK AREA                         | AGENT PANEL           |
-    | + overrides      | stage output (JSON for now)       | proposals + evidence  |
-    | ADD INPUTS       | version history                   | accept / edit / reject|
+    | ADD INPUTS       | WORK AREA                         | AGENT PANEL           |
+    | chat, docs, URLs | stage output (form or JSON)       | proposals + evidence  |
+    |                  | version history                   | accept / edit / reject|
     +------------------+-----------------------------------+-----------------------+
+    | WHAT THIS STAGE BUILDS ON (collapsed): approved earlier stages + overrides     |
+    +------------------------------------------------------------------------------+
     | REVIEW GATE: pending proposals | rule issues | actions | note, send back       |
     +------------------------------------------------------------------------------+
 
@@ -86,6 +88,8 @@ def _select(kind: str, stage: StageId, values: tuple[str, ...], value: str) -> d
 def panel(stage: StageId, work_area: Any = None) -> html.Div:
     """``work_area``: optional stage-specific form shown in the center card. The raw payload JSON then
     moves into a collapsed "Advanced" section; it stays the value the review gate saves."""
+    from app.components import inherited_view  # late import: inherited_view imports pid from here
+
     spec = STAGES[stage]
     head = html.Div(
         html.Div(
@@ -114,19 +118,6 @@ def panel(stage: StageId, work_area: Any = None) -> html.Div:
 
     left = html.Div(
         [
-            _card(
-                "Inherited inputs",
-                "bi-box-arrow-in-down-right",
-                [
-                    html.Pre(id=pid("inherited", stage), className="erw-col-scroll"),
-                    html.Small(
-                        'Stage-local overrides, JSON keyed by stage (e.g. {"business": {...}}). '
-                        "They never change the upstream record.",
-                        className="erw-help",
-                    ),
-                    dcc.Textarea(id=pid("overrides", stage), value="{}", style={"height": "64px"}),
-                ],
-            ),
             _card(
                 "Add inputs",
                 "bi-plus-circle",
@@ -267,6 +258,7 @@ def panel(stage: StageId, work_area: Any = None) -> html.Div:
                 ),
                 className="erw-workspace",
             ),
+            inherited_view.section(stage),
             gate,
         ]
     )
