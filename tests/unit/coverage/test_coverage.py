@@ -95,6 +95,24 @@ def test_coverage_page_wires(db_url, monkeypatch, wf, runs):
     assert app.layout() is not None
     body = page._company_view("COST")
     text = str(body.to_plotly_json())
-    assert "Download Excel model" in text and "Equity research reports" in text
-    assert "cov-dl" in text and "cov-view" in text
+    assert "Download Excel model" in text and "Research report" in text
+    assert "cov-dl" in text and "cov-pick" in text and "Reports (1)" in text
+    assert "COST report 1000.0" in text  # latest report rendered in the page
+    _factory.cache_clear()
+
+
+def test_report_dropdown_lists_every_report_with_dates(db_url, monkeypatch, wf, runs, session_factory):
+    monkeypatch.setenv("ERW_DB_URL", db_url)
+    from app.pages import coverage as page
+    from app.services import _factory
+
+    _factory.cache_clear()
+    complete_run(wf, runs, target=900.0)
+    complete_run(wf, runs, title="COST Q3 update", target=1100.0)
+    co = cov.company(session_factory, "COST")
+    card = str([c.to_plotly_json() for c in page._report_card(co, co.master)])
+    assert "Reports (2)" in card and card.count("cov-pick") == 2
+    assert card.count(f"{co.master.approved_at:%d %b %Y}") >= 2  # dates shown in the dropdown
+    older = page._report_card(co, co.runs[0])
+    assert "COST report 900.0" in str([c.to_plotly_json() for c in older])
     _factory.cache_clear()

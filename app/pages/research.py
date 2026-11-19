@@ -17,7 +17,7 @@ from app.components.stage_panel import (
     proposals_view,
     status_view,
 )
-from app.pages import stage1_brief, stage2_business, stage2_sentiment
+from app.pages import stage1_brief, stage2_business, stage2_sentiment, stage6_view
 from app.services import runs, workflow
 from erw.agents.base import AGENTS, AgentContext
 from erw.agents.stage1_brief import AUTOFILL_NOTE, BriefAgent, brief_from_profile, tidy_name
@@ -28,7 +28,11 @@ from erw.ingest.sec import SecError, default_client
 from erw.services import WorkflowError
 
 # Stage-specific work areas (docs/stage-contract.md section 6); other stages use the raw JSON editor.
-WORK_AREAS = {StageId.BRIEF: stage1_brief.work_area, StageId.BUSINESS: stage2_business.work_area}
+WORK_AREAS = {
+    StageId.BRIEF: stage1_brief.work_area,
+    StageId.BUSINESS: stage2_business.work_area,
+    StageId.VIEW: stage6_view.work_area,
+}
 # Stage tools shown under a stage's workspace (they feed the agent panel as proposals).
 TOOLS = {StageId.BUSINESS: stage2_sentiment.card, StageId.HISTORY: stage2_sentiment.earnings_card}
 
@@ -222,6 +226,7 @@ def _render(stage: StageId, run_id: str | None, msg: Any = "") -> tuple[Any, ...
 
 def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     stage1_brief.register_callbacks(app)
+    stage6_view.register_callbacks(app)
     stage2_business.register_callbacks(app)
     stage2_sentiment.register_callbacks(app)
 

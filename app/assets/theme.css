@@ -447,3 +447,27 @@ code { color: var(--erw-ink-2); background: var(--erw-surface-2); padding: 1px 5
 /* Bootstrap tables set their own cell colour; let the tone colours win inside tables too */
 .table td.erw-text-positive, .table .erw-text-positive { color: var(--erw-tone-pos) !important; font-weight: 600; }
 .table td.erw-text-negative, .table .erw-text-negative { color: var(--erw-tone-neg) !important; font-weight: 600; }
+
+/* ------------------------------------------------------------------ rendered research report */
+.erw-report-view { display: flex; flex-direction: column; gap: 16px; }
+.erw-report-grid { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 20px; align-items: start; }
+@media (max-width: 1100px) { .erw-report-grid { grid-template-columns: 1fr; } }
+.erw-report-main { background: var(--erw-surface); border: 1px solid var(--erw-border); border-radius: var(--erw-radius-sm); padding: 18px 22px; }
+.erw-report h1 { font-size: 20px; margin: 0 0 10px; }
+.erw-report h2 { font-size: 16px; margin: 18px 0 8px; }
+.erw-report p { margin: 0 0 10px; }
+.erw-report-side { display: flex; flex-direction: column; gap: 14px; }
+.erw-report-block { background: var(--erw-surface-2); border: 1px solid var(--erw-border); border-radius: var(--erw-radius-sm); padding: 12px 14px; }
+.erw-report-block .erw-form-title { margin-bottom: 8px; font-size: 13px; }
+.erw-report-list { margin: 0; padding-left: 18px; font-size: 13px; }
+.erw-report-list li { margin-bottom: 4px; }
+.erw-claims { list-style: none; padding: 0; margin: 0; }
+.erw-claims li { padding: 8px 0; border-top: 1px solid var(--erw-border); font-size: 13px; }
+.erw-claims li:first-child { border-top: 0; }
+.erw-claim-text { margin-left: 8px; color: var(--erw-ink); }
+.erw-claim-ev { margin-top: 3px; font-size: 12px; word-break: break-all; }
+.erw-disclaimer { color: var(--erw-muted); font-size: 12px; font-style: italic; }
+.erw-report-picker .dropdown-menu { max-height: 360px; overflow: auto; min-width: 340px; }
+.erw-report-picker .dropdown-item { display: flex; justify-content: space-between; gap: 16px; font-size: 13px; white-space: normal; }
+.erw-report-picker .dropdown-item .erw-muted { white-space: nowrap; }
+.erw-report-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }

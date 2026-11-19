@@ -1,8 +1,9 @@
 """Coverage tab (blueprint 2.2 G): Coverage -> Industry -> Company.
 
 List view: covered companies grouped by industry; click one to open its page.
-Company page: the master valuation model (download as Excel, plus earlier versions) and the archive of
-completed research reports with the date each was completed (view or download each one).
+Company page: the research report rendered in the page, with a Reports dropdown listing every archived
+report and the date it was completed; the master valuation model (download as Excel, plus earlier
+versions).
 Data comes from erw.services.coverage; the workbook from erw.export.excel.
 """
 
@@ -14,6 +15,7 @@ import dash_bootstrap_components as dbc
 from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
 from app.components import call_sentiment_chart
+from app.components.report_view import report_view
 from app.services import session_factory
 from erw.domain.models import StageId
 from erw.export.excel import master_model_xlsx, model_filename, report_filename, report_markdown
@@ -27,16 +29,6 @@ def layout() -> html.Div:
         [
             dcc.Store(id=f"{P}-selected", data=None),
             dcc.Download(id=f"{P}-download"),
-            dbc.Modal(
-                [
-                    dbc.ModalHeader(dbc.ModalTitle(id=f"{P}-modal-title")),
-                    dbc.ModalBody(dcc.Markdown(id=f"{P}-modal-body", className="erw-report")),
-                ],
-                id=f"{P}-modal",
-                size="xl",
-                scrollable=True,
-                is_open=False,
-            ),
             html.Div(id=f"{P}-body", children=_list_view()),
         ]
     )
@@ -304,69 +296,65 @@ def _company_view(ticker: str) -> html.Div:
         className="erw-card",
     )
 
-    reports_card = html.Div(
+    report_card = html.Div(_report_card(co, m), id=f"{P}-report-card", className="erw-card")
+    return html.Div([header, report_card, model_card, call_sentiment_chart.section(co.ticker)])
+
+
+def _report_card(co: cov.Company, run: cov.CompletedRun) -> list[Any]:
+    """Research report viewer: a Reports dropdown listing every archived report with its completion
+    date, and the chosen report rendered in the page (latest by default)."""
+    picker = dbc.DropdownMenu(
+        label=f"Reports ({len(co.runs)})",
+        color="outline-secondary",
+        size="sm",
+        align_end=True,
+        className="erw-report-picker",
+        children=[
+            dbc.DropdownMenuItem("Completed research reports, newest first", header=True),
+            *[
+                dbc.DropdownMenuItem(
+                    [
+                        html.Span(
+                            [html.I(className="bi bi-check2 me-1") if r is run else None, r.report_title]
+                        ),
+                        html.Span(f"{_date(r)} · v{r.model_version}", className="erw-muted"),
+                    ],
+                    id={"type": f"{P}-pick", "run": r.run.run_id},
+                    n_clicks=0,
+                    active=r is run,
+                )
+                for r in co.reports
+            ],
+        ],
+    )
+    head = html.Div(
         [
             html.Div(
                 [
-                    html.I(className="bi bi-journal-richtext"),
-                    "Equity research reports",
-                    html.Span(f"{len(co.runs)} archived", className="erw-count"),
-                ],
-                className="erw-card-title",
+                    html.Div(
+                        [html.I(className="bi bi-journal-richtext"), "Research report"],
+                        className="erw-card-title mb-1",
+                    ),
+                    html.Div(
+                        f"Completed {_date(run)} · model v{run.model_version} · approved by "
+                        f"{run.approved_by or '-'} · run “{run.run.title}”",
+                        className="erw-muted",
+                    ),
+                ]
             ),
             html.Div(
-                html.Table(
-                    [
-                        html.Thead(
-                            html.Tr(
-                                [html.Th(h) for h in ("Completed", "Report", "View", "Value", "Model", "")]
-                            )
-                        ),
-                        html.Tbody(
-                            [
-                                html.Tr(
-                                    [
-                                        html.Td(_date(r), className="text-nowrap"),
-                                        html.Td(r.report_title),
-                                        html.Td(r.view.get("rating_or_conviction") or "-"),
-                                        html.Td(_money(r.view.get("price_target")), className="text-nowrap"),
-                                        html.Td(f"v{r.model_version}"),
-                                        html.Td(
-                                            html.Div(
-                                                [
-                                                    dbc.Button(
-                                                        [html.I(className="bi bi-eye"), "View"],
-                                                        id={"type": f"{P}-view", "run": r.run.run_id},
-                                                        n_clicks=0,
-                                                        color="outline-secondary",
-                                                        size="sm",
-                                                    ),
-                                                    _dl_button(
-                                                        "report", r.run.run_id, "Download", "bi-download"
-                                                    ),
-                                                ],
-                                                className="d-flex gap-2 justify-content-end",
-                                            )
-                                        ),
-                                    ]
-                                )
-                                for r in co.reports
-                            ]
-                        ),
-                    ],
-                    className="table table-sm table-hover align-middle",
-                ),
-                className="table-responsive",
-            ),
-            html.Small(
-                "Reports are archived, never overwritten: each completed run adds one, pinned to the model "
-                "version it came from.",
-                className="erw-hint",
+                [picker, _dl_button("report", run.run.run_id, "Download report", "bi-download", at="viewer")],
+                className="d-flex gap-2 align-items-center",
             ),
         ],
-        className="erw-card",
+        className="erw-report-head",
     )
-    return html.Div([header, model_card, call_sentiment_chart.section(co.ticker), reports_card])
+    note = html.Small(
+        "Reports are archived, never overwritten: each completed run adds one, pinned to the model version "
+        "it came from.",
+        className="erw-hint d-block mt-3",
+    )
+    return [head, report_view(run.view), note]
 
 
 def _find(ticker: str | None, run_id: str) -> tuple[cov.Company, cov.CompletedRun] | None:
@@ -424,20 +412,16 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         return dict(content=report_markdown(co, run), filename=report_filename(co, run), type="text/markdown")
 
     @app.callback(
-        Output(f"{P}-modal", "is_open"),
-        Output(f"{P}-modal-title", "children"),
-        Output(f"{P}-modal-body", "children"),
-        Input({"type": f"{P}-view", "run": ALL}, "n_clicks"),
+        Output(f"{P}-report-card", "children"),
+        Input({"type": f"{P}-pick", "run": ALL}, "n_clicks"),
         State(f"{P}-selected", "data"),
         prevent_initial_call=True,
     )
-    def _view(_clicks, ticker):  # type: ignore[no-untyped-def]
+    def _pick(_clicks, ticker):  # type: ignore[no-untyped-def]
         trig = ctx.triggered_id
         if not isinstance(trig, dict) or not ctx.triggered[0].get("value"):
-            return no_update, no_update, no_update
+            return no_update
         found = _find(ticker, trig["run"])
         if found is None:
-            return no_update, no_update, no_update
-        co, run = found
-        title = f"{co.ticker} research report · {_date(run)} · model v{run.model_version}"
-        return True, title, report_markdown(co, run, header=False)
+            return no_update
+        return _report_card(*found)
