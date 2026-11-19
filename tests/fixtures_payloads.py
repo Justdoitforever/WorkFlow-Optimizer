@@ -13,6 +13,10 @@ VALID = {
         "deliverables": ["memo", "model"],
         "decision_criteria": ["Buy if IRR > 10%", "Sell if membership renewal < 89%"],
         "deadline": "2026-12-01",
+        "key_questions": [
+            {"question": "Is the membership model durable?", "stage": 2, "why": "Drives the forecast"},
+            {"question": "What does the price imply?", "stage": 5, "why": "Market expectations"},
+        ],
     },
     StageId.BUSINESS: {
         "peers": [{"ticker": "WMT"}, {"ticker": "BJ"}, {"ticker": "TGT"}],
@@ -22,6 +26,19 @@ VALID = {
     StageId.FORECAST: {},
     StageId.VALUATION: {"methods": [{"method": "dcf", "value_per_share": 900, "weight": 1.0}]},
     StageId.VIEW: {
-        "claims": [{"text": "Renewal is 90%", "claim_type": "reported_fact", "evidence_ids": ["ev_1"]}]
+        "claims": [{"text": "Renewal is 90%", "claim_type": "reported_fact", "evidence_ids": ["ev_1"]}],
+        "key_question_answers": [
+            {
+                "question": "Is the membership model durable?",
+                "answer": "Yes: renewal has held near 90% for a decade.",
+                "claim_type": "reported_fact",
+                "evidence_ids": ["ev_1"],
+            },
+            {
+                "question": "What does the price imply?",
+                "answer": "Roughly the base case.",
+                "claim_type": "analyst_judgment",
+            },
+        ],
     },
 }

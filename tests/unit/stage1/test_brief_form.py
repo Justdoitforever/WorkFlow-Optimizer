@@ -44,6 +44,10 @@ def test_fields_write_payload_and_keep_unknown_keys():
             "deliverables": ["Investment memo", "DCF valuation"],
             "criterion-0": "Buy if IRR > 10%",
             "criterion-2": "Sell if renewal < 89%",
+            "kq-q-0": "Is the moat durable?",
+            "kq-stage-0": "2",
+            "kq-q-1": "What does the price imply?",
+            "kq-stage-1": "5",
         }
     )
     out = json.loads(form.payload_from_fields(text, [values[n] for n, _ in form.FIELDS]))
@@ -69,9 +73,11 @@ def test_bad_json_gives_empty_form_defaults():
 
 def test_checklist_marks_missing_items():
     items = form.checklist(json.dumps({"question": "Q"}))
-    classes = [li.className for li in items]
-    assert classes[0] == "erw-check-ok"
-    assert classes.count("erw-check-bad") == len(items) - 1
+    labels = {li.children[1]: li.className for li in items}
+    assert labels["Question"] == "erw-check-ok"
+    # nothing to check yet, so these two pass
+    assert labels["Each key question has a stage"] == labels["Decision rules complete"] == "erw-check-ok"
+    assert [li.className for li in items].count("erw-check-bad") == len(items) - 3
 
 
 def test_research_page_wires_brief_form(db_url, monkeypatch):
@@ -97,3 +103,51 @@ def test_research_page_wires_brief_form(db_url, monkeypatch):
         assert form.fid(name) in found
     assert json.dumps({"type": "stage-payload", "stage": 1}, sort_keys=True) in found
     _factory.cache_clear()
+
+
+def _values(text):
+    return dict(zip([n for n, _ in form.FIELDS], form.fields_from_payload(text), strict=True))
+
+
+def test_key_questions_and_rules_round_trip_with_percent_thresholds():
+    text = _payload(
+        key_questions=[
+            {"question": "Durable?", "stage": 2, "why": "drivers"},
+            {"question": "Priced in?", "stage": 5, "why": ""},
+        ],
+        decision_rules=[
+            {"metric": "expected_return", "op": ">=", "threshold": 0.15, "action": "own", "label": ""}
+        ],
+    )
+    v = _values(text)
+    assert v["kq-q-0"] == "Durable?" and v["kq-stage-0"] == "2" and v["kq-stage-1"] == "5"
+    assert v["rule-metric-0"] == "expected_return" and v["rule-thr-0"] == 15.0  # shown in %
+    rebuilt = json.loads(form.payload_from_fields(text, [v[n] for n, _ in form.FIELDS]))
+    assert rebuilt["key_questions"] == json.loads(text)["key_questions"]
+    assert rebuilt["decision_rules"][0]["threshold"] == 0.15  # stored as a fraction
+
+
+def test_brief_rules_for_key_questions_and_decision_rules():
+    spec = STAGES[StageId.BRIEF]
+    base = json.loads(_payload())
+    one = dict(base, key_questions=[{"question": "Only one?", "stage": 3}])
+    assert "need at least 2 key questions" in spec.approval_issues(one)
+    no_stage = dict(base, key_questions=[{"question": "A?", "stage": 2}, {"question": "B?", "stage": 0}])
+    assert any(i.startswith("key question 2 needs a stage") for i in spec.approval_issues(no_stage))
+    bad_rule = dict(base, decision_rules=[{"metric": "nope", "op": ">=", "threshold": 0.1}])
+    assert any(i.startswith("decision rule 1") for i in spec.approval_issues(bad_rule))
+    # one free-text criterion plus one checked rule makes two criteria
+    mixed = dict(
+        base,
+        decision_criteria=["Buy if renewal > 90%"],
+        decision_rules=[{"metric": "expected_return", "op": ">=", "threshold": 0.15, "action": "own"}],
+    )
+    assert spec.approval_issues(mixed) == []
+
+
+def test_suggest_fills_key_questions_and_rules_from_research_type():
+    text = json.dumps({"run_type": "earnings_update", "key_questions": [{"question": "Mine?", "stage": 4}]})
+    out = json.loads(form.suggest(text))
+    assert out["key_questions"][0]["question"] == "Mine?"  # kept
+    assert len(out["key_questions"]) == 4 and {q["stage"] for q in out["key_questions"][1:]} == {3, 4, 6}
+    assert out["decision_rules"][0]["metric"] == "expected_return"

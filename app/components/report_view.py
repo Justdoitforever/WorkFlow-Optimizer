@@ -11,6 +11,7 @@ from typing import Any
 
 from dash import dcc, html
 
+from app.components.plan_view import questions_block, scorecard_block
 from app.components.stage_panel import CLAIM_LABEL
 from erw.domain.models import ClaimType
 
@@ -67,8 +68,16 @@ def _claim(c: dict[str, Any]) -> html.Li:
     )
 
 
-def report_view(view: dict[str, Any] | None, empty_hint: str = "") -> html.Div:
-    """Render a Stage 6 payload. ``view`` may be partial (a draft)."""
+def report_view(
+    view: dict[str, Any] | None,
+    empty_hint: str = "",
+    brief: dict[str, Any] | None = None,
+    valuation: dict[str, Any] | None = None,
+    forecast: dict[str, Any] | None = None,
+) -> html.Div:
+    """Render a Stage 6 payload. ``view`` may be partial (a draft). With the run's approved ``brief``
+    (and ``valuation`` / ``forecast``) it also shows the key questions with their answers and the
+    decision scorecard."""
     view = view or {}
     doc = (view.get("report_doc") or "").strip()
     if not doc and not view.get("rating_or_conviction") and not view.get("claims"):
@@ -105,6 +114,8 @@ def report_view(view: dict[str, Any] | None, empty_hint: str = "") -> html.Div:
     return html.Div(
         [
             stats,
+            scorecard_block(brief or {}, valuation, forecast),
+            questions_block(brief or {}, view),
             html.Div(
                 [
                     html.Div(

@@ -38,6 +38,12 @@ from erw.services.stale import WorkflowError, check_fresh, inherited_input, prop
 OPEN = {Status.DRAFT.value, Status.IN_REVIEW.value, Status.SENT_BACK.value, Status.STALE.value}
 
 
+def _inherited(row: Any) -> dict[str, Any]:
+    """Approved upstream payloads the version was built on (StageInput.inherited)."""
+    data = row.input_json or {}
+    return dict(data.get("inherited") or {}) if isinstance(data, dict) else {}
+
+
 def set_path(payload: dict[str, Any], path: str, value: Any) -> dict[str, Any]:
     """Copy of ``payload`` with ``value`` written at dotted ``path`` (creates dicts as needed).
 
@@ -261,7 +267,7 @@ class StageWorkflow:
             undecided = [p.proposal_id for p in out.proposals if p.decision is None]
             if undecided:
                 raise WorkflowError(f"{len(undecided)} AI proposal(s) still need a decision.")
-            issues = STAGES[stage].approval_issues(row.payload_json)
+            issues = STAGES[stage].approval_issues(row.payload_json, _inherited(row))
             if issues:
                 raise WorkflowError("Approval blocked: " + "; ".join(issues))
             marked = self._approve_row(repo, row, note or "approved")
@@ -406,7 +412,7 @@ class StageWorkflow:
             out = self._new_draft(repo, run_id, stage, dict(row.payload_json), None, self.analyst, note)
             new_row = repo.row(out.output_id)
             # proposals carried over were already decided on the earlier version
-            issues = STAGES[stage].approval_issues(new_row.payload_json)
+            issues = STAGES[stage].approval_issues(new_row.payload_json, _inherited(new_row))
             if issues:
                 raise WorkflowError("Re-approval blocked: " + "; ".join(issues))
             self._approve_row(repo, new_row, f"re-approved unchanged: {note}")

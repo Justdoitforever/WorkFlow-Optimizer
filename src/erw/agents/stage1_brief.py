@@ -12,6 +12,7 @@ from typing import Any
 
 from erw.agents.base import AgentContext, register
 from erw.domain.models import ClaimType, Evidence, Proposal, StageId
+from erw.domain.stages.stage1_brief import suggested_key_questions
 from erw.ingest.company import CompanyProfile, lookup
 from erw.ingest.sec import SUBMISSIONS_URL, SecClient, SecError, default_client
 
@@ -50,6 +51,8 @@ def brief_from_profile(profile: CompanyProfile, today: date | None = None) -> di
         "deliverables": list(DEFAULT_DELIVERABLES),
         "decision_criteria": [],
         "deadline": (today + timedelta(days=14)).isoformat(),
+        # starting key questions for a new idea; the analyst edits or replaces them before approval
+        "key_questions": suggested_key_questions("new_idea"),
     }
 
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 import dash_bootstrap_components as dbc
 from dash import Dash, Input, Output, ctx, dcc, html
 
-from app.components import inherited_view
+from app.components import inherited_view, plan_view
 from app.registry import TABS
 from erw.config import settings
 
@@ -107,6 +107,7 @@ def create_app() -> Dash:
     for tab in TABS:
         tab.register_callbacks(app)
     inherited_view.register_callbacks(app)  # "What this stage builds on" in every stage panel
+    plan_view.register_callbacks(app)  # the brief's key questions at the top of stages 2-6
     return app
 
 

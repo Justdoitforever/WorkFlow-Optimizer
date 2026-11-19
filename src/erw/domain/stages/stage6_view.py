@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 from erw.domain.models import ClaimType, StageId
@@ -18,6 +20,20 @@ class Claim(BaseModel):
     claim_type: ClaimType = ClaimType.AI_GENERATED
     evidence_ids: list[str] = Field(default_factory=list)
     object_refs: list[str] = Field(default_factory=list)  # approved stage outputs / model objects
+
+
+class KeyQuestionAnswer(BaseModel):
+    """The answer to one of the brief's key questions (matched on the question text)."""
+
+    question: str
+    answer: str = ""
+    claim_type: ClaimType = ClaimType.ANALYST_JUDGMENT
+    evidence_ids: list[str] = Field(default_factory=list)
+    object_refs: list[str] = Field(default_factory=list)
+
+
+def norm_question(text: str) -> str:
+    return " ".join(str(text).lower().split()).rstrip("?")
 
 
 class Catalyst(BaseModel):
@@ -38,6 +54,7 @@ class ViewOutput(BaseModel):
     kpis_to_monitor: list[str] = Field(default_factory=list)
     premortem: str = ""
     claims: list[Claim] = Field(default_factory=list)
+    key_question_answers: list[KeyQuestionAnswer] = Field(default_factory=list)
     report_doc: str = ""  # markdown
     disclaimer: str = DEFAULT_DISCLAIMER
 
@@ -48,7 +65,8 @@ class ViewStage(StageSpec):
     summary = "Recommendation, catalysts, risks, pre-mortem and a report drafted only from approved evidence."
     fields_in = "All approved outputs, consensus (optional)"
     approval_rule = (
-        "Zero claims without evidence; every number traces to an approved object; disclaimer present."
+        "Every key question from the brief answered with evidence; zero claims without evidence; every "
+        "number traces to an approved object; disclaimer present."
     )
     payload_model = ViewOutput
 
@@ -59,6 +77,27 @@ class ViewStage(StageSpec):
                 issues.append(f"claim {i + 1} is still AI-generated; accept it with a claim type")
             elif c.claim_type != ClaimType.ANALYST_JUDGMENT and not (c.evidence_ids or c.object_refs):
                 issues.append(f"claim {i + 1} has no evidence: '{c.text[:60]}'")
+        for i, a in enumerate(model.key_question_answers, start=1):
+            short = a.question[:60]
+            if not a.answer.strip():
+                issues.append(f"key question {i} has no answer: '{short}'")
+            elif a.claim_type == ClaimType.AI_GENERATED:
+                issues.append(
+                    f"answer to key question {i} is still AI-generated; accept it with a claim type"
+                )
+            elif a.claim_type != ClaimType.ANALYST_JUDGMENT and not (a.evidence_ids or a.object_refs):
+                issues.append(f"answer to key question {i} has no evidence: '{short}'")
         if not model.disclaimer.strip():
             issues.append("disclaimer missing")
+        return issues
+
+    def context_issues(self, model: ViewOutput, inherited: dict[str, Any]) -> list[str]:
+        """Every key question in the approved brief needs an answer here."""
+        brief = inherited.get(StageId.BRIEF.key) or {}
+        answered = {norm_question(a.question) for a in model.key_question_answers if a.answer.strip()}
+        issues = []
+        for q in brief.get("key_questions") or []:
+            text = str((q or {}).get("question", "")).strip()
+            if text and norm_question(text) not in answered:
+                issues.append(f"key question not answered: '{text[:60]}'")
         return issues

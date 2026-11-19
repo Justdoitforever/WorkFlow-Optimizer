@@ -501,3 +501,26 @@ mark.erw-hl-pos { background: rgba(42, 120, 214, 0.14); box-shadow: inset 0 -2px
 .erw-inh-dl dt { color: var(--erw-muted); font-weight: 500; }
 .erw-inh-dl dd { margin: 0; color: var(--erw-text); word-break: break-word; }
 .erw-inh-override { margin-top: 8px; font-size: 12px; color: var(--erw-warning); }
+
+/* ------------------------------------------------------------------ research plan: key questions + scorecard */
+.erw-plan:not(:empty) { margin-top: 14px; }
+.erw-plan-card { border-left: 4px solid var(--erw-accent); }
+.erw-plan-list, .erw-kq-list { list-style: none; padding: 0; margin: 0; }
+.erw-plan-list li, .erw-kq-list li { display: flex; gap: 10px; align-items: baseline; padding: 6px 0; border-top: 1px solid var(--erw-border); }
+.erw-kq-list li { display: block; }
+.erw-plan-list li:first-child, .erw-kq-list li:first-child { border-top: 0; }
+.erw-plan-q { font-weight: 600; color: var(--erw-ink); }
+.erw-plan-note { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--erw-muted); background: var(--erw-surface); border: 1px dashed var(--erw-border-strong); border-radius: var(--erw-radius-sm); padding: 8px 12px; }
+.erw-kq-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.erw-kq-row { margin-bottom: 10px; }
+.erw-kq-why { margin-top: 4px; }
+.erw-kq-stage { max-width: 150px; }
+.erw-kq-answer { margin-top: 4px; font-size: 13px; }
+.erw-rule-row { display: grid; grid-template-columns: minmax(96px, 0.8fr) auto minmax(120px, 1.5fr) 62px minmax(96px, 0.7fr); gap: 6px; align-items: center; margin-bottom: 6px; }
+.erw-rule-row .input-group .form-control { min-width: 52px; }
+@media (max-width: 720px) { .erw-rule-row { grid-template-columns: 1fr 1fr; } }
+.erw-sc-summary { font-weight: 600; margin-bottom: 8px; font-size: 13.5px; }
+.erw-sc-met { color: var(--erw-success); }
+.erw-sc-notmet { color: var(--erw-danger); }
+.erw-sc-na { color: var(--erw-muted); }
+.erw-num { font-variant-numeric: tabular-nums; }

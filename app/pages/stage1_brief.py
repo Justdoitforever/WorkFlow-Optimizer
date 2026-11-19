@@ -16,15 +16,29 @@ import json
 from typing import Any
 
 import dash_bootstrap_components as dbc
-from dash import Input, Output, ctx, html, no_update
+from dash import Input, Output, State, ctx, html, no_update
 
 from app.components.stage_panel import pid
 from erw.domain.models import Framing, RunType, StageId
 from erw.domain.stages import STAGES
+from erw.domain.stages.stage1_brief import SUGGESTED_QUESTIONS, SUGGESTED_RULES
+from erw.services.scorecard import ACTIONS, METRICS, OPS
 
 STAGE = StageId.BRIEF
 P = "brief"
 N_CRITERIA = 5
+N_QUESTIONS = 4
+N_RULES = 4
+STAGE_OPTIONS = [
+    {"label": "2 · Business", "value": "2"},
+    {"label": "3 · History", "value": "3"},
+    {"label": "4 · Forecast", "value": "4"},
+    {"label": "5 · Valuation", "value": "5"},
+    {"label": "6 · View", "value": "6"},
+]
+OP_OPTIONS = [{"label": o, "value": o} for o in OPS]
+METRIC_OPTIONS = [{"label": m.label, "value": m.id} for m in METRICS.values()]
+ACTION_OPTIONS = [{"label": label, "value": a} for a, label in ACTIONS.items()]
 
 RUN_TYPES = {
     RunType.NEW_IDEA: ("New stock idea", "bi-lightbulb"),
@@ -70,6 +84,8 @@ FIELDS: list[tuple[str, str]] = [
     ("deliverables", "value"),
     ("deliverables-other", "value"),
     *[(f"criterion-{i}", "value") for i in range(N_CRITERIA)],
+    *[(f"kq-{part}-{i}", "value") for i in range(N_QUESTIONS) for part in ("q", "stage", "why")],
+    *[(f"rule-{part}-{i}", "value") for i in range(N_RULES) for part in ("metric", "op", "thr", "action")],
 ]
 
 
@@ -93,6 +109,19 @@ def fields_from_payload(payload_text: str | None) -> list[Any]:
     deliverables = [str(d) for d in data.get("deliverables") or []]
     criteria = [str(c) for c in data.get("decision_criteria") or []]
     criteria += [""] * (N_CRITERIA - len(criteria))
+    questions = [q for q in data.get("key_questions") or [] if isinstance(q, dict)][:N_QUESTIONS]
+    questions += [{}] * (N_QUESTIONS - len(questions))
+    rules = [r for r in data.get("decision_rules") or [] if isinstance(r, dict)][:N_RULES]
+    rules += [{}] * (N_RULES - len(rules))
+    kq_values: list[Any] = []
+    for q in questions:
+        stage = q.get("stage")
+        kq_values += [q.get("question", ""), str(stage) if stage else None, q.get("why", "")]
+    rule_values: list[Any] = []
+    for r in rules:
+        thr = r.get("threshold")
+        pct = round(thr * 100, 4) if isinstance(thr, (int, float)) and not isinstance(thr, bool) else None
+        rule_values += [r.get("metric") or None, r.get("op") or ">=", pct, r.get("action") or "own"]
     return [
         data.get("run_type") or RunType.NEW_IDEA.value,
         data.get("framing") or Framing.BUY_SIDE.value,
@@ -108,6 +137,8 @@ def fields_from_payload(payload_text: str | None) -> list[Any]:
         *criteria[: N_CRITERIA - 1],
         # anything past the last row stays in the last row, one per line, so nothing is lost
         "\n".join(c for c in criteria[N_CRITERIA - 1 :] if c),
+        *kq_values,
+        *rule_values,
     ]
 
 
@@ -138,12 +169,75 @@ def payload_from_fields(payload_text: str | None, values: list[Any]) -> str:
         decision_criteria=criteria,
         deadline=v["deadline"] or "",
     )
+    for key, rows in (
+        ("key_questions", _questions_from(v, data.get("key_questions"))),
+        ("decision_rules", _rules_from(v, data.get("decision_rules"))),
+    ):
+        if rows or key in data:  # don't add empty lists to briefs that never had them
+            data[key] = rows
+    return json.dumps(data, indent=2, default=str)
+
+
+def _questions_from(v: dict[str, Any], old: Any) -> list[dict[str, Any]]:
+    out = []
+    for i in range(N_QUESTIONS):
+        text = (v[f"kq-q-{i}"] or "").strip()
+        if not text:
+            continue
+        try:
+            stage = int(v[f"kq-stage-{i}"] or 0)
+        except (TypeError, ValueError):
+            stage = 0
+        out.append({"question": text, "stage": stage, "why": (v[f"kq-why-{i}"] or "").strip()})
+    extra = [q for q in old or [] if isinstance(q, dict)][N_QUESTIONS:]  # rows past the form are kept
+    return out + extra
+
+
+def _rules_from(v: dict[str, Any], old: Any) -> list[dict[str, Any]]:
+    out = []
+    for i in range(N_RULES):
+        metric = v[f"rule-metric-{i}"] or ""
+        thr = v[f"rule-thr-{i}"]
+        if not metric and thr in (None, ""):
+            continue
+        try:
+            threshold = round(float(thr) / 100, 6) if thr not in (None, "") else None
+        except (TypeError, ValueError):
+            threshold = None
+        out.append(
+            {
+                "metric": metric,
+                "op": v[f"rule-op-{i}"] or ">=",
+                "threshold": threshold,
+                "action": v[f"rule-action-{i}"] or "own",
+                "label": "",
+            }
+        )
+    extra = [r for r in old or [] if isinstance(r, dict)][N_RULES:]
+    return out + extra
+
+
+def suggest(payload_text: str | None) -> str:
+    """Fill empty key-question rows (and the rules, if there are none) with the research type's
+    suggestions. Existing questions and rules are kept."""
+    data = _load(payload_text)
+    run_type = data.get("run_type") or RunType.NEW_IDEA.value
+    questions = [q for q in data.get("key_questions") or [] if isinstance(q, dict) and q.get("question")]
+    have = {str(q.get("question", "")).strip().lower() for q in questions}
+    for text, stage, why in SUGGESTED_QUESTIONS.get(run_type, SUGGESTED_QUESTIONS[RunType.NEW_IDEA.value]):
+        if len(questions) >= N_QUESTIONS:
+            break
+        if text.lower() not in have:
+            questions.append({"question": text, "stage": stage, "why": why})
+    data["key_questions"] = questions
+    if not [r for r in data.get("decision_rules") or [] if isinstance(r, dict) and r.get("metric")]:
+        data["decision_rules"] = [dict(r, label="") for r in SUGGESTED_RULES]
     return json.dumps(data, indent=2, default=str)
 
 
 def checklist(payload_text: str | None) -> list[Any]:
     """Approval-rule checklist for the brief, one line per requirement."""
-    issues = set(STAGES[STAGE].approval_issues(_load(payload_text)))
+    issues = STAGES[STAGE].approval_issues(_load(payload_text))
     checks = [
         ("Question", "question is empty"),
         ("Company ticker or CIK", "company needs a ticker or CIK"),
@@ -151,15 +245,20 @@ def checklist(payload_text: str | None) -> list[Any]:
         ("Horizon", "horizon is empty"),
         ("Deadline", "deadline is empty"),
         ("At least one deliverable", "deliverables is empty"),
+        ("At least 2 key questions", "need at least 2 key questions"),
+        ("Each key question has a stage", "key question "),
+        ("Decision rules complete", "decision rule "),
         ("At least 2 decision criteria", "need at least 2 decision criteria"),
     ]
+
+    def bad(match: str) -> bool:
+        # a trailing space means "any issue starting with this", e.g. "key question 2 needs a stage"
+        return any(i == match or (match.endswith(" ") and i.startswith(match)) for i in issues)
+
     return [
         html.Li(
-            [
-                html.I(className="bi bi-x-circle" if issue in issues else "bi bi-check-circle-fill"),
-                label,
-            ],
-            className="erw-check-bad" if issue in issues else "erw-check-ok",
+            [html.I(className="bi bi-x-circle" if bad(issue) else "bi bi-check-circle-fill"), label],
+            className="erw-check-bad" if bad(issue) else "erw-check-ok",
         )
         for label, issue in checks
     ]
@@ -240,8 +339,62 @@ def work_area() -> html.Div:
                 ],
             ),
             _section(
-                "Company",
+                "Key questions",
                 2,
+                [
+                    html.Div(
+                        [
+                            html.Small(
+                                "Break the question into 2-4 questions the research must answer and pick the "
+                                "stage that answers each. They show at the top of that stage, and Stage 6 "
+                                "can't be approved until each has an evidenced answer.",
+                                className="erw-hint",
+                            ),
+                            dbc.Button(
+                                [html.I(className="bi bi-magic"), "Suggest from research type"],
+                                id=fid("kq-suggest"),
+                                n_clicks=0,
+                                size="sm",
+                                color="outline-secondary",
+                            ),
+                        ],
+                        className="erw-kq-head",
+                    ),
+                    *[
+                        html.Div(
+                            [
+                                dbc.InputGroup(
+                                    [
+                                        dbc.InputGroupText(str(i + 1)),
+                                        dbc.Input(
+                                            id=fid(f"kq-q-{i}"),
+                                            placeholder="Key question" if i < 2 else "Optional",
+                                        ),
+                                        dbc.Select(
+                                            id=fid(f"kq-stage-{i}"),
+                                            options=STAGE_OPTIONS,
+                                            placeholder="Answered in…",
+                                            className="erw-kq-stage",
+                                        ),
+                                    ],
+                                    size="sm",
+                                ),
+                                dbc.Input(
+                                    id=fid(f"kq-why-{i}"),
+                                    placeholder="Why it matters for the decision (optional)",
+                                    size="sm",
+                                    className="erw-kq-why",
+                                ),
+                            ],
+                            className="erw-kq-row",
+                        )
+                        for i in range(N_QUESTIONS)
+                    ],
+                ],
+            ),
+            _section(
+                "Company",
+                3,
                 [
                     dbc.Row(
                         [
@@ -276,7 +429,7 @@ def work_area() -> html.Div:
             ),
             _section(
                 "Timing",
-                3,
+                4,
                 [
                     dbc.Row(
                         [
@@ -314,7 +467,7 @@ def work_area() -> html.Div:
             ),
             _section(
                 "Expected deliverables",
-                4,
+                5,
                 [
                     dbc.Checklist(
                         id=fid("deliverables"),
@@ -331,10 +484,50 @@ def work_area() -> html.Div:
             ),
             _section(
                 "Decision criteria",
-                5,
+                6,
                 [
+                    html.Div("Checked rules (scorecard)", className="erw-label"),
                     html.Small(
-                        "What would make you act? Make each one measurable. At least two are required.",
+                        "Rules the app checks against the approved valuation and shows as a scorecard in "
+                        "Stage 6. Rules with the same action must all be met for that action to trigger. "
+                        "Thresholds are in %.",
+                        className="erw-hint d-block mb-2",
+                    ),
+                    *[
+                        html.Div(
+                            [
+                                dbc.Select(
+                                    id=fid(f"rule-action-{i}"), options=ACTION_OPTIONS, value="own", size="sm"
+                                ),
+                                html.Span("if", className="erw-muted"),
+                                dbc.Select(
+                                    id=fid(f"rule-metric-{i}"),
+                                    options=METRIC_OPTIONS,
+                                    placeholder="Metric…",
+                                    size="sm",
+                                ),
+                                dbc.Select(id=fid(f"rule-op-{i}"), options=OP_OPTIONS, value=">=", size="sm"),
+                                dbc.InputGroup(
+                                    [
+                                        dbc.Input(
+                                            id=fid(f"rule-thr-{i}"),
+                                            type="number",
+                                            step="any",
+                                            placeholder="15" if i == 0 else "",
+                                        ),
+                                        dbc.InputGroupText("%"),
+                                    ],
+                                    size="sm",
+                                ),
+                            ],
+                            className="erw-rule-row",
+                        )
+                        for i in range(N_RULES)
+                    ],
+                    html.Div("Other criteria (free text)", className="erw-label mt-3"),
+                    html.Small(
+                        "Anything the scorecard can't compute, e.g. a KPI threshold. Rules and free text "
+                        "together need at least two criteria.",
                         className="erw-hint d-block mb-2",
                     ),
                     *[
@@ -388,3 +581,14 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             return no_update, checklist(payload_text), *fields_from_payload(payload_text)
         new_payload = payload_from_fields(payload_text, list(values))
         return new_payload, checklist(new_payload), *[no_update] * len(FIELDS)
+
+    @app.callback(
+        Output(payload, "value", allow_duplicate=True),
+        Input(fid("kq-suggest"), "n_clicks"),
+        State(payload, "value"),
+        prevent_initial_call=True,
+    )
+    def _suggest(n, payload_text):  # type: ignore[no-untyped-def]
+        if not n:
+            return no_update
+        return suggest(payload_text)

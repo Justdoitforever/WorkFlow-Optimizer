@@ -354,7 +354,13 @@ def _report_card(co: cov.Company, run: cov.CompletedRun) -> list[Any]:
         "it came from.",
         className="erw-hint d-block mt-3",
     )
-    return [head, report_view(run.view), note]
+    report = report_view(
+        run.view,
+        brief=run.brief,
+        valuation=run.payloads.get(StageId.VALUATION, {}),
+        forecast=run.payloads.get(StageId.FORECAST, {}),
+    )
+    return [head, report, note]
 
 
 def _find(ticker: str | None, run_id: str) -> tuple[cov.Company, cov.CompletedRun] | None:

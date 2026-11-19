@@ -247,6 +247,7 @@ def panel(stage: StageId, work_area: Any = None) -> html.Div:
     return html.Div(
         [
             head,
+            html.Div(id=pid("plan", stage), className="erw-plan"),  # key questions (app/components/plan_view)
             html.Div(id=pid("msg", stage), className="erw-msg"),
             html.Div(
                 dbc.Row(
@@ -289,7 +290,7 @@ def status_view(status: str, current: StageOutput | None) -> list[Any]:
 def gate_view(stage: StageId, current: StageOutput | None, payload: dict[str, Any]) -> list[Any]:
     """Counts shown on the review-gate bar: pending proposals and approval-rule issues (blocking)."""
     pending = sum(1 for p in current.proposals if p.decision is None) if current else 0
-    issues = STAGES[stage].approval_issues(payload)
+    issues = STAGES[stage].approval_issues(payload, current.input.inherited if current else None)
     pills = [
         html.Span(
             f"{pending} proposal{'s' if pending != 1 else ''} pending",
