@@ -37,6 +37,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+        with:
+          prune-cache: false  # the post-job prune failed (exit 2) after the server test
       - name: setup (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -51,6 +53,11 @@ jobs:
           ERW_DEBUG: "0"
         run: |
           uv run python -c "from app.main import create_app; create_app(); print('app ok')"
-          (uv run python -m app > server.log 2>&1 &)
-          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8099/ > /dev/null && echo "server ok" && exit 0; sleep 2; done
-          cat server.log; exit 1
+          # start the venv's python directly (no uv wrapper) so the server can be stopped cleanly
+          if [ -x .venv/Scripts/python.exe ]; then PY=.venv/Scripts/python.exe; else PY=.venv/bin/python; fi
+          "$PY" -m app > server.log 2>&1 &
+          PID=$!
+          ok=1
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8099/ > /dev/null && ok=0 && break; sleep 2; done
+          kill "$PID" 2>/dev/null || true
+          if [ "$ok" = 0 ]; then echo "server ok"; else cat server.log; exit 1; fi
