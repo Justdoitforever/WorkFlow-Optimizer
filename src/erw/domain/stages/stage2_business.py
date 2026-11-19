@@ -48,6 +48,9 @@ class BusinessView(BaseModel):
     moat: str = ""
     mgmt_governance: str = ""
     esg_material: list[str] = Field(default_factory=list)
+    # FinBERT tone summaries of earnings calls (erw.nlp.finbert.TranscriptSentiment.summary), added
+    # through accepted proposals; AI-generated, so read as context, never as reported fact
+    earnings_call_sentiment: list[dict[str, Any]] = Field(default_factory=list)
 
 
 def _walk(drivers: list[Driver]) -> list[Driver]:

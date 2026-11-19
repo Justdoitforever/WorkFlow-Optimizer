@@ -17,7 +17,7 @@ from app.components.stage_panel import (
     proposals_view,
     status_view,
 )
-from app.pages import stage1_brief
+from app.pages import stage1_brief, stage2_sentiment
 from app.services import runs, workflow
 from erw.agents.base import AGENTS, AgentContext
 from erw.domain.models import Decision, ReasonCode, StageId, UserInput
@@ -26,6 +26,8 @@ from erw.services import WorkflowError
 
 # Stage-specific work areas (docs/stage-contract.md section 6); other stages use the raw JSON editor.
 WORK_AREAS = {StageId.BRIEF: stage1_brief.work_area}
+# Stage tools shown under a stage's workspace (they feed the agent panel as proposals).
+TOOLS = {StageId.BUSINESS: stage2_sentiment.card}
 
 
 def _run_options() -> list[dict[str, str]]:
@@ -104,7 +106,10 @@ def layout() -> html.Div:
                         value=str(int(s)),
                         className="erw-step",
                         selected_className="erw-step--selected",
-                        children=panel(s, WORK_AREAS[s]() if s in WORK_AREAS else None),
+                        children=[
+                            panel(s, WORK_AREAS[s]() if s in WORK_AREAS else None),
+                            *([TOOLS[s]()] if s in TOOLS else []),
+                        ],
                     )
                     for s in StageId
                 ],
@@ -175,6 +180,7 @@ def _render(stage: StageId, run_id: str | None, msg: Any = "") -> tuple[Any, ...
 
 def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     stage1_brief.register_callbacks(app)
+    stage2_sentiment.register_callbacks(app)
 
     @app.callback(
         Output("research-run", "options"),

@@ -373,3 +373,50 @@ code { color: var(--erw-ink-2); background: var(--erw-surface-2); padding: 1px 5
   color: var(--erw-text); border-color: var(--erw-border-strong); padding: 7px 10px;
 }
 .erw-segmented .btn i { margin: 0 6px 0 0; }
+
+/* ------------------------------------------------------------------ Stage 2 tool: earnings-call sentiment (FinBERT)
+   Diverging pair from the dataviz reference palette: blue = positive, red = negative, gray = neutral. */
+:root { --erw-tone-pos: #2a78d6; --erw-tone-neg: #e34948; --erw-tone-neu: #d6d4cf; }
+.erw-sentiment { margin-top: 14px; }
+.erw-drop {
+  border: 1.5px dashed var(--erw-border-strong); border-radius: var(--erw-radius-sm); padding: 18px 12px;
+  text-align: center; color: var(--erw-muted); cursor: pointer; background: var(--erw-surface-2); font-size: 13px;
+}
+.erw-drop:hover { border-color: var(--erw-primary); color: var(--erw-primary); }
+.erw-paste {
+  width: 100%; height: 120px; font-family: var(--erw-font); font-size: 13px; border: 1px solid var(--erw-border-strong);
+  border-radius: var(--erw-radius-sm); padding: 8px 10px; background: var(--erw-surface);
+}
+.erw-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+.erw-tile { border: 1px solid var(--erw-border); border-radius: var(--erw-radius-sm); padding: 12px 14px; background: var(--erw-surface); }
+.erw-tile-label { font-size: 12px; color: var(--erw-muted); }
+.erw-tile-value { font-size: 24px; font-weight: 600; color: var(--erw-ink); font-variant-numeric: tabular-nums; line-height: 1.25; }
+.erw-tile-note { font-size: 11.5px; color: var(--erw-muted); word-break: break-word; }
+.erw-mix { display: flex; gap: 2px; height: 28px; }
+.erw-mix-part {
+  border-radius: 4px; color: #fff; font-size: 12px; font-weight: 600; display: flex; align-items: center;
+  padding-left: 8px; min-width: 0; overflow: hidden; white-space: nowrap;
+}
+.erw-mix-part.erw-tone-neutral { color: var(--erw-ink); }
+.erw-tone-positive { background: var(--erw-tone-pos); }
+.erw-tone-negative { background: var(--erw-tone-neg); }
+.erw-tone-neutral { background: var(--erw-tone-neu); }
+.erw-legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 6px; font-size: 12px; color: var(--erw-text); }
+.erw-legend > span { display: inline-flex; align-items: center; gap: 6px; }
+.erw-swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+.erw-tone-chart { display: flex; flex-direction: column; gap: 8px; }
+.erw-tone-row { display: grid; grid-template-columns: minmax(110px, 34%) 1fr 74px; gap: 10px; align-items: center; padding: 2px 0; }
+.erw-tone-row:hover { background: var(--erw-surface-2); }
+.erw-tone-name { font-size: 13px; color: var(--erw-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.erw-tone-role { font-size: 11px; color: var(--erw-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.erw-tone-track { position: relative; height: 14px; }
+.erw-tone-axis { position: absolute; left: 50%; top: -3px; bottom: -3px; width: 1px; background: var(--erw-border-strong); }
+.erw-tone-bar { position: absolute; top: 2px; height: 10px; border-radius: 4px; min-width: 2px; }
+.erw-tone-value { font-size: 12.5px; font-variant-numeric: tabular-nums; text-align: right; color: var(--erw-text); }
+.erw-quotes { list-style: none; padding: 0; margin: 0; }
+.erw-quotes li { display: flex; gap: 10px; padding: 8px 0; border-top: 1px solid var(--erw-border); font-size: 13px; }
+.erw-quotes li:first-child { border-top: 0; }
+.erw-quote-tone { font-variant-numeric: tabular-nums; font-weight: 600; min-width: 44px; }
+.erw-text-positive { color: var(--erw-tone-pos); }
+.erw-text-negative { color: var(--erw-tone-neg); }
+.erw-text-neutral { color: var(--erw-muted); }

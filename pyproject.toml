@@ -23,10 +23,19 @@ dev = [
     "ruff>=0.6",
     "mypy>=1.10",
 ]
+sentiment = [
+    "pypdf>=4.0",
+    "torch>=2.3",
+    "transformers>=4.44",
+]
 
 [project.scripts]
 erw-app = "app.main:main"
 erw-db = "erw.db.session:cli"
+
+[tool.uv]
+# `uv sync` installs FinBERT's runtime (torch, transformers) locally; CI skips it with --no-group.
+default-groups = ["dev", "sentiment"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/erw", "app"]
