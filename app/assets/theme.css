@@ -421,6 +421,29 @@ code { color: var(--erw-ink-2); background: var(--erw-surface-2); padding: 1px 5
 .erw-text-negative { color: var(--erw-tone-neg); }
 .erw-text-neutral { color: var(--erw-muted); }
 .erw-compare td:not(:first-child), .erw-compare th:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* ------------------------------------------------------------------ coverage: list + company page */
+.erw-cov-link { width: 100%; background: transparent; border: 0; border-top: 1px solid var(--erw-border); text-align: left; cursor: pointer; border-radius: 0; }
+.erw-card-title + .erw-cov-link { border-top: 0; }
+.erw-cov-link:hover { background: var(--erw-surface-2); }
+.erw-cov-link:focus-visible { outline: 2px solid var(--erw-primary); outline-offset: -2px; }
+.erw-cov-text { flex: 1 1 auto; min-width: 0; }
+.erw-cov-name { font-weight: 600; color: var(--erw-ink); }
+.erw-cov-meta { color: var(--erw-muted); font-size: 12.5px; }
+.erw-cov-chevron { color: var(--erw-muted); font-size: 16px; }
+.erw-co-head { display: flex; flex-direction: column; gap: 16px; }
+.erw-co-title { display: flex; align-items: center; gap: 14px; margin-top: 12px; }
+.erw-ticker-lg { font-size: 15px; padding: 6px 12px; }
+.erw-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.erw-stat { background: var(--erw-surface-2); border: 1px solid var(--erw-border); border-radius: var(--erw-radius-sm); padding: 10px 14px; }
+.erw-stat-value { font-size: 18px; font-weight: 650; color: var(--erw-ink); }
+.erw-stat-sub { color: var(--erw-muted); font-size: 12px; }
+.erw-model-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.erw-model-name { font-weight: 600; color: var(--erw-ink); margin-bottom: 2px; }
+.erw-report { font-size: 14px; line-height: 1.6; }
+.erw-report table { border-collapse: collapse; margin: 8px 0 14px; }
+.erw-report th, .erw-report td { border: 1px solid var(--erw-border); padding: 5px 10px; }
+.erw-report th { background: var(--erw-surface-2); }
 /* Bootstrap tables set their own cell colour; let the tone colours win inside tables too */
 .table td.erw-text-positive, .table .erw-text-positive { color: var(--erw-tone-pos) !important; font-weight: 600; }
 .table td.erw-text-negative, .table .erw-text-negative { color: var(--erw-tone-neg) !important; font-weight: 600; }

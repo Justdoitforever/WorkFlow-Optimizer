@@ -1,0 +1,100 @@
+"""Coverage: companies by industry, master-model versions, report archive, Excel export, page wiring."""
+
+from __future__ import annotations
+
+import copy
+import io
+
+import openpyxl
+
+from erw.domain.models import StageId
+from erw.export.excel import master_model_xlsx, model_filename, report_filename, report_markdown
+from erw.services import coverage as cov
+from tests.fixtures_payloads import VALID
+
+
+def complete_run(
+    wf, runs, ticker="COST", title="COST new idea", pack="consumer_staples_retail", target=1000.0
+):
+    run = runs.start(title, ticker)
+    for s in StageId:
+        payload = copy.deepcopy(VALID[s])
+        if s == StageId.BRIEF:
+            payload["company"] = {**payload["company"], "ticker": ticker, "name": f"{ticker} Inc."}
+        if s == StageId.BUSINESS:
+            payload["industry_pack_id"] = pack
+        if s == StageId.VIEW:
+            payload["price_target"] = target
+            payload["report_doc"] = f"# {ticker} report {target}\n\nBody."
+        wf.create_draft(run.run_id, s, payload)
+        wf.submit(run.run_id, s)
+        wf.approve(run.run_id, s)
+    return run
+
+
+def test_incomplete_runs_are_not_covered(wf, runs, session_factory):
+    run = runs.start("draft only", "COST")
+    wf.create_draft(run.run_id, StageId.BRIEF, VALID[StageId.BRIEF])
+    assert cov.companies(session_factory) == []
+
+
+def test_master_model_versions_and_report_archive(wf, runs, session_factory):
+    first = complete_run(wf, runs, target=900.0)
+    second = complete_run(wf, runs, title="COST Q3 update", target=1100.0)
+    (co,) = cov.companies(session_factory)
+    assert co.industry == "Consumer Staples Retail"
+    assert [r.model_version for r in co.runs] == [1, 2]
+    assert co.master.run.run_id == second.run_id  # latest completed run is the master model
+    assert [r.run.run_id for r in co.reports] == [second.run_id, first.run_id]  # newest first
+    assert all(r.approved_at is not None for r in co.reports)
+    assert co.reports[1].view["price_target"] == 900.0  # earlier report kept unchanged
+
+
+def test_grouped_by_industry(wf, runs, session_factory):
+    complete_run(wf, runs, ticker="COST")
+    complete_run(wf, runs, ticker="NVDA", title="NVDA", pack="semis_accelerated_compute")
+    groups = cov.by_industry(session_factory)
+    assert {k: [c.ticker for c in v] for k, v in groups.items()} == {
+        "Consumer Staples Retail": ["COST"],
+        "Semiconductors": ["NVDA"],
+    }
+
+
+def test_industry_falls_back_to_sic_then_unclassified():
+    assert cov.industry_of({"business_map": {"industry_sic": "3674 SEMICONDUCTORS & RELATED DEVICES"}}) == (
+        "Semiconductors & Related Devices"
+    )
+    assert cov.industry_of({"industry_pack_id": "my_custom_pack"}) == "My Custom Pack"
+    assert cov.industry_of({}) == cov.UNCLASSIFIED
+
+
+def test_excel_master_model(wf, runs, session_factory):
+    complete_run(wf, runs)
+    co = cov.company(session_factory, "cost")
+    wb = openpyxl.load_workbook(io.BytesIO(master_model_xlsx(co)))
+    assert wb.sheetnames == ["Cover", "Valuation", "Forecast", "Assumptions", "History", "Checks", "Report"]
+    formulas = [c.value for row in wb["Valuation"].iter_rows() for c in row if isinstance(c.value, str)]
+    assert any(f.startswith("=SUMPRODUCT(") for f in formulas)
+    assert wb["Cover"]["B5"].value == "COST"
+    run = co.master
+    assert model_filename(co, run).startswith("COST_master_model_v1_")
+    assert report_filename(co, run).endswith("_v1.md")
+    md = report_markdown(co, run)
+    assert "# COST report 1000.0" in md and "educational purposes" in md
+
+
+def test_coverage_page_wires(db_url, monkeypatch, wf, runs):
+    monkeypatch.setenv("ERW_DB_URL", db_url)
+    from app.main import create_app
+    from app.pages import coverage as page
+    from app.services import _factory
+
+    _factory.cache_clear()
+    complete_run(wf, runs)
+    app = create_app()
+    assert app.layout() is not None
+    body = page._company_view("COST")
+    text = str(body.to_plotly_json())
+    assert "Download Excel model" in text and "Equity research reports" in text
+    assert "cov-dl" in text and "cov-view" in text
+    _factory.cache_clear()
