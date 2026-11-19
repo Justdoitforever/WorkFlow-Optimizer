@@ -29,11 +29,11 @@ from erw.agents.stage2_packs import EXTERNAL_SCAN, INTERNAL_SCAN, Pack, PackItem
 from erw.agents.stage2_sources import (
     LOCATORS,
     UserDoc,
+    clauses,
     count_mentions,
     filing_text,
     find_sentence,
     sections,
-    sentences,
     user_documents,
 )
 from erw.domain.models import ClaimType, Evidence, Proposal, StageId
@@ -51,9 +51,43 @@ from erw.ingest.sec import SecClient, SecError, default_client
 # Hook: callable(text, company_name) -> list[Proposal]. None = deterministic extraction only.
 LLM_EXTRACTOR: Callable[[str, str], list[Proposal]] | None = None
 
-MAX_PEERS = 10
+MAX_PEERS = 15
 MAX_CANDIDATES = 30
 STOP = {
+    # technology words and acronyms that happen to be tickers ("IP" = International Paper)
+    "ip",
+    "api",
+    "apis",
+    "soc",
+    "socs",
+    "dpu",
+    "dpus",
+    "nic",
+    "nics",
+    "ssd",
+    "pc",
+    "pcs",
+    "os",
+    "it",
+    "ar",
+    "vr",
+    "infiniband",
+    "ethernet",
+    "fibre",
+    "channel",
+    "arm-based",
+    "x86",
+    "patents",
+    "proprietary",
+    "rights",
+    "trademarks",
+    "license",
+    "licenses",
+    "edge",
+    "networking",
+    "solutions",
+    "platforms",
+    "devices",
     "a",
     "an",
     "and",
@@ -167,7 +201,6 @@ STOP = {
     "gpus",
     "cpu",
     "cpus",
-    "dpu",
     "asic",
     "asics",
     "fpga",
@@ -334,7 +367,7 @@ def candidate_names(text: str) -> list[str]:
 
 
 def cue_sentences(text: str) -> list[str]:
-    return [s for s in sentences(text) if any(c in s.lower() for c in PEER_CUES)]
+    return [s for s in clauses(text) if any(c in s.lower() for c in PEER_CUES)]
 
 
 @dataclass
@@ -364,7 +397,7 @@ def suggest_peers(client: SecClient | None, c: Corpus, pack: Pack, have: set[str
     hits: dict[str, PeerHit] = {}
     passages: list[tuple[str, Callable[[str], SourceRef]]] = []
     comp = c.parts.get("competition", "")
-    for s in sentences(comp):
+    for s in clauses(comp):
         passages.append((s, partial(filing_source, c, "competition")))
     for doc in c.docs:
         for s in cue_sentences(doc.text):

@@ -126,3 +126,51 @@ def test_user_documents_and_registration():
     )
     assert docs[0].url == "https://example.com/report" and docs[0].doc_type == "url"
     assert isinstance(AGENTS[StageId.BUSINESS], CompositeBusinessAgent)
+
+
+# ---------------------------------------------------------------- regressions found on NVIDIA's real 10-K
+REAL_STYLE = """Item 1. Business
+We build accelerated computing platforms.
+
+Competition
+
+The market for our products is intensely competitive. Our current competitors include:
+
+•suppliers of GPUs and custom chips, such as Advanced Micro Devices, Inc., or AMD,
+Huawei Technologies Co. Ltd., or Huawei, and Intel Corporation, or Intel;
+
+•large cloud services companies with internal teams, such as Alphabet Inc., Amazon, Inc., or Amazon, and
+Microsoft Corporation, or Microsoft.
+
+12
+
+Table of Contents
+
+Patents and Proprietary Rights
+
+We rely on a combination of patents and trade secrets to protect our IP.
+Item 1A. Risk Factors
+New export controls restrict sales. Our software may have defects. Export controls may change.
+Item 2. Properties
+"""
+
+
+def test_bullet_lists_with_inc_abbreviations_and_heading_cut():
+    from erw.agents.stage2_sources import clauses
+
+    parts = sections(html_to_text("<pre>" + REAL_STYLE + "</pre>"))
+    comp = parts["competition"]
+    assert "Patents and Proprietary Rights" not in comp and "our IP" not in comp  # stops at next heading
+    assert "Table of Contents" not in comp  # page furniture removed
+    names = [n for c in clauses(comp) for n in candidate_names(c)]
+    assert {"Advanced Micro Devices", "AMD", "Intel", "Alphabet", "Amazon", "Microsoft"} <= set(names)
+    assert "IP" not in names
+
+
+def test_keyword_counts_are_whole_word_with_plurals():
+    from erw.agents.stage2_sources import count_mentions, find_sentence
+
+    risk = sections(html_to_text("<pre>" + REAL_STYLE + "</pre>"))["risk"]
+    assert count_mentions(risk, ["export control"]) == 2  # plural counted
+    assert count_mentions("Our software and hardware.", ["war"]) == 0  # not inside other words
+    assert find_sentence(risk, ["war"]) == ""

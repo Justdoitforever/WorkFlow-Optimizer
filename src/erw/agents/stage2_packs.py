@@ -692,9 +692,8 @@ INTERNAL_SCAN: tuple[PackItem, ...] = (
         "Management and key personnel",
         "Leadership, succession and talent.",
         "key personnel",
-        "chief executive",
         "succession",
-        "management team",
+        "key employees",
         category="management",
     ),
     P(

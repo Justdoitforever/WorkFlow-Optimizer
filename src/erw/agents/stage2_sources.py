@@ -79,6 +79,8 @@ def html_to_text(raw: str) -> str:
     parser.feed(raw)
     text = html.unescape("".join(parser.parts)).replace("\xa0", " ")
     text = re.sub(r"[ \t\r\f\v]+", " ", text)
+    # page furniture: running "Table of Contents" links and bare page numbers
+    text = re.sub(r"(?im)^[ \t]*(?:table of contents|\d{1,3})[ \t]*$", "", text)
     text = re.sub(r"\n\s*\n+", "\n\n", text)
     return text.strip()
 
@@ -130,32 +132,75 @@ def _section(text: str, start: str, end: str) -> str:
     return best
 
 
+# A sub-heading inside Item 1: a short title-case line without end punctuation ("Patents and Proprietary
+# Rights", "Human Capital"). Page furniture ("Table of Contents", page numbers) is not a heading.
+_HEADING = re.compile(r"\n\s*([A-Z][A-Za-z,&'\- ]{3,70})\s*\n")
+_NOT_HEADINGS = {"table of contents", "competition"}
+
+
+def _cut_at_next_heading(text: str, start: int, limit: int = 20_000) -> str:
+    window = text[start : start + limit]
+    for m in _HEADING.finditer(window, 200):
+        title = m.group(1).strip()
+        words = title.split()
+        if title.lower() in _NOT_HEADINGS or len(words) > 8:
+            continue
+        if sum(w[0].isupper() for w in words if w.lower() not in ("and", "of", "the", "to", "for")) == len(
+            [w for w in words if w.lower() not in ("and", "of", "the", "to", "for")]
+        ):
+            return window[: m.start()]
+    return window
+
+
 def sections(text: str) -> dict[str, str]:
     out = {name: _section(text, a, b) for name, (a, b) in ITEM_PATTERNS.items()}
     biz = out.get("business", "")
     m = re.search(r"(?:^|\n)\s*Competition\s*\n", biz) or re.search(r"\bCompetition\b", biz)
-    out["competition"] = biz[m.start() : m.start() + 4000] if m else ""
+    out["competition"] = _cut_at_next_heading(biz, m.start()) if m else ""
     return out
 
 
+# Abbreviations that end in a period but do not end a sentence ("Advanced Micro Devices, Inc., or AMD")
+_ABBREV = re.compile(r"\b(Inc|Corp|Co|Ltd|Bros|Holdings|N\.V|S\.A|L\.P|U\.S|U\.K|No|vs|Mr|Ms|Dr|St)\.", re.I)
+
+
 def sentences(text: str) -> list[str]:
-    flat = re.sub(r"\s+", " ", text)
-    parts = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"“(])", flat)
-    return [p.strip() for p in parts if 30 <= len(p.strip()) <= 700]
+    flat = _ABBREV.sub(lambda m: m.group(0)[:-1] + "․", re.sub(r"\s+", " ", text))  # one-dot leader
+    parts = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"“(•])|\s*[•●▪]\s*", flat)
+    out = []
+    for p in parts:
+        p = p.replace("․", ".").strip()
+        if 30 <= len(p) <= 1200:
+            out.append(p)
+    return out
+
+
+def clauses(text: str) -> list[str]:
+    """Sentences further split at bullets and semicolons: one list item per clause (competitor lists)."""
+    out = []
+    for s in sentences(text):
+        out += [c.strip(" ;") for c in re.split(r";\s+", s) if len(c.strip()) >= 15]
+    return out
 
 
 def find_sentence(text: str, keywords: list[str], prefer_numbers: bool = False) -> str:
     """First (or first numeric) sentence containing any keyword, case-insensitive."""
-    hits = [s for s in sentences(text) if any(k.lower() in s.lower() for k in keywords)]
+    pats = [_kw(k) for k in keywords]
+    hits = [s for s in sentences(text) if any(p.search(s) for p in pats)]
     if prefer_numbers:
         numeric = [s for s in hits if re.search(r"\d", s)]
         hits = numeric or hits
     return hits[0] if hits else ""
 
 
+def _kw(k: str) -> re.Pattern[str]:
+    """Whole-word, case-insensitive keyword with common endings ("war" must not match "software";
+    "export control" matches "export controls", "repurchase" matches "repurchased")."""
+    return re.compile(rf"(?<![A-Za-z]){re.escape(k)}(?:s|es|d|ed|ing)?(?![A-Za-z])", re.I)
+
+
 def count_mentions(text: str, keywords: list[str]) -> int:
-    low = text.lower()
-    return sum(low.count(k.lower()) for k in keywords)
+    return sum(len(_kw(k).findall(text)) for k in keywords)
 
 
 def text_fragment_url(url: str, quote: str) -> str:
