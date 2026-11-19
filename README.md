@@ -33,12 +33,15 @@ layout 7.4, hand-off contracts 2.4, data model 6.6).
 ## Using it today
 
 1. Research tab: type a question and ticker, press **Start run**.
-2. Stage 1 tab: edit the brief JSON in section 4, **Save draft**, then **Approve**. The approval rule
-   for each stage is shown at the top of its tab and enforced on approve.
-3. Stage 2 tab: section 1 now shows the approved brief. Press **New draft** and carry on.
-4. Go back and change an approved stage with **Save as edit of approved output** (a note is required):
-   every later stage built on it turns STALE with a banner. Clear it with **New draft / re-run on new
-   inputs** or **Re-approve unchanged** plus a note.
+2. Stage 1 tab: press **New draft / re-run**, fill in the brief form (research type, framing, question,
+   company, dates, horizon, deliverables, decision criteria; the checklist shows what the approval rule
+   still needs), then **Save draft** and **Approve** on the review-gate bar. The raw JSON is under
+   "Advanced". The approval rule for each stage is shown at the top of its tab and enforced on approve.
+3. Stage 2 tab: the inherited-inputs column now shows the approved brief. Press **New draft / re-run**
+   and edit the stage output (JSON until that stage gets its own form).
+4. Go back and change an approved stage with **Save as edit of approved** (a note is required):
+   every later stage built on it turns STALE with a banner. Clear it with **New draft / re-run** or
+   **Re-approve unchanged** plus a note.
 
 Agents are not wired up yet, so outputs are entered by hand. Each stage's agent is its own piece of work.
 

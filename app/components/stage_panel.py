@@ -82,7 +82,9 @@ def _select(kind: str, stage: StageId, values: tuple[str, ...], value: str) -> d
     )
 
 
-def panel(stage: StageId) -> html.Div:
+def panel(stage: StageId, work_area: Any = None) -> html.Div:
+    """``work_area``: optional stage-specific form shown in the center card. The raw payload JSON then
+    moves into a collapsed "Advanced" section; it stays the value the review gate saves."""
     spec = STAGES[stage]
     head = html.Div(
         html.Div(
@@ -146,11 +148,21 @@ def panel(stage: StageId) -> html.Div:
         ]
     )
 
+    raw = dcc.Textarea(id=pid("payload", stage), style={"height": "460px" if work_area is None else "300px"})
     center = _card(
         "Work area · stage output",
         "bi-journal-text",
         [
-            dcc.Textarea(id=pid("payload", stage), style={"height": "460px"}),
+            *(
+                [raw]
+                if work_area is None
+                else [
+                    work_area,
+                    html.Details(
+                        [html.Summary("Advanced: stage output as JSON"), raw], className="erw-history"
+                    ),
+                ]
+            ),
             html.Details(
                 [
                     html.Summary("Version history"),
@@ -242,8 +254,8 @@ def panel(stage: StageId) -> html.Div:
                 dbc.Row(
                     [
                         dbc.Col(left, lg=3, md=12),
-                        dbc.Col(center, lg=5, md=12),
-                        dbc.Col(right, lg=4, md=12),
+                        dbc.Col(center, lg=5 if work_area is None else 6, md=12),
+                        dbc.Col(right, lg=4 if work_area is None else 3, md=12),
                     ]
                 ),
                 className="erw-workspace",

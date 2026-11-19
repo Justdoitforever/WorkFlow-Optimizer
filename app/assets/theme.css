@@ -323,3 +323,53 @@ code { color: var(--erw-ink-2); background: var(--erw-surface-2); padding: 1px 5
   .erw-gate { position: static; }
 }
 #site_lab .tab-container { flex-wrap: wrap; }
+
+/* ------------------------------------------------------------------ structured stage forms (Stage 1 brief) */
+.erw-form-section { padding: 4px 0 18px; margin-bottom: 18px; border-bottom: 1px solid var(--erw-border); }
+.erw-form-section:last-child { border-bottom: 0; margin-bottom: 0; padding-bottom: 0; }
+.erw-form-title { display: flex; align-items: center; gap: 10px; font-weight: 600; color: var(--erw-ink); font-size: 14px; margin-bottom: 12px; }
+.erw-form-title i { color: var(--erw-muted); }
+.erw-step-num {
+  width: 22px; height: 22px; border-radius: 50%; background: var(--erw-primary-soft); color: var(--erw-primary);
+  display: inline-grid; place-items: center; font-size: 12px; font-weight: 700;
+}
+.erw-field { margin-bottom: 12px; }
+.erw-field:last-child { margin-bottom: 0; }
+.erw-req { color: var(--erw-danger); }
+.erw-hint { color: var(--erw-muted); font-size: 12px; margin-top: 4px; display: block; }
+.erw-upper { text-transform: uppercase; }
+.erw-upper::placeholder { text-transform: none; }
+
+/* Segmented radio buttons */
+.erw-segmented { display: flex; flex-wrap: wrap; gap: 6px; }
+.erw-segmented .form-check { padding: 0; margin: 0; }
+.erw-segmented .btn { display: inline-flex; align-items: center; gap: 6px; }
+.erw-segmented .btn i { margin: 0; }
+.erw-segmented .btn.active, .erw-segmented .btn-check:checked + .btn {
+  background: var(--erw-primary-soft); color: var(--erw-primary); border-color: var(--erw-primary);
+}
+
+/* Deliverables checkbox grid */
+.erw-checkgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px 16px; margin-bottom: 12px; }
+.erw-checkgrid .form-check { margin: 0; font-size: 13.5px; }
+.erw-checkgrid .form-check-input:checked { background-color: var(--erw-primary); border-color: var(--erw-primary); }
+
+.input-group-text { background: var(--erw-surface-2); color: var(--erw-muted); font-weight: 600; min-width: 34px; justify-content: center; }
+
+/* Approval checklist */
+.erw-form-aside { background: var(--erw-surface-2); border: 1px solid var(--erw-border); border-radius: var(--erw-radius-sm); padding: 14px 16px !important; }
+.erw-checklist { list-style: none; padding: 0; margin: 0 0 8px; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 6px 16px; }
+.erw-checklist li { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.erw-check-ok { color: var(--erw-text); }
+.erw-check-ok i { color: var(--erw-success); }
+.erw-check-bad { color: var(--erw-muted); }
+.erw-check-bad i { color: var(--erw-danger); }
+
+/* Form controls: white fields (Bootstrap uses --bs-body-bg, which is the gray page colour here) */
+.form-control, .form-select, .input-group .form-control { background-color: var(--erw-surface); }
+.form-control::placeholder { color: #94a3b8; }
+.erw-form textarea, .erw-form .form-control {
+  font-family: var(--erw-font) !important; font-size: 13.5px !important; background: var(--erw-surface);
+  color: var(--erw-text); border-color: var(--erw-border-strong); padding: 7px 10px;
+}
+.erw-segmented .btn i { margin: 0 6px 0 0; }
