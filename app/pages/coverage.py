@@ -13,6 +13,7 @@ from typing import Any
 import dash_bootstrap_components as dbc
 from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
+from app.components import call_sentiment_chart
 from app.services import session_factory
 from erw.domain.models import StageId
 from erw.export.excel import master_model_xlsx, model_filename, report_filename, report_markdown
@@ -365,7 +366,7 @@ def _company_view(ticker: str) -> html.Div:
         ],
         className="erw-card",
     )
-    return html.Div([header, model_card, reports_card])
+    return html.Div([header, model_card, call_sentiment_chart.section(co.ticker), reports_card])
 
 
 def _find(ticker: str | None, run_id: str) -> tuple[cov.Company, cov.CompletedRun] | None:
