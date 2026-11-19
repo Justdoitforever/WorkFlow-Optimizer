@@ -7,7 +7,14 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -18,3 +25,32 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy
       - run: uv run pytest -q
+
+  setup-scripts:
+    # A fresh clone must set up non-interactively on every OS (no personal data needed).
+    name: setup script (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: setup (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/setup.ps1 -Light -NonInteractive -Analyst ci
+      - name: setup (macOS / Linux)
+        if: runner.os != 'Windows'
+        run: ./scripts/setup.sh --light --non-interactive --analyst ci
+      - name: app builds and serves
+        shell: bash
+        env:
+          ERW_PORT: "8099"
+          ERW_DEBUG: "0"
+        run: |
+          uv run python -c "from app.main import create_app; create_app(); print('app ok')"
+          (uv run python -m app > server.log 2>&1 &)
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8099/ > /dev/null && echo "server ok" && exit 0; sleep 2; done
+          cat server.log; exit 1

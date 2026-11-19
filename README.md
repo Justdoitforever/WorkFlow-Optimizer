@@ -8,27 +8,47 @@ Editing an approved upstream output marks downstream stages **STALE**; nothing i
 Design source: the *Equity Research Workbench: Product & Technical Blueprint* (stack 7.1, repo
 layout 7.4, hand-off contracts 2.4, data model 6.6).
 
-## Setup on Windows
+## Setup (Windows, macOS, Linux)
 
-1. Install Python 3.12+ and [uv](https://docs.astral.sh/uv/): `powershell -c "irm https://astral.sh/uv/install.ps1 | iex"`
-2. Clone and install:
-   ```powershell
-   git clone https://github.com/Justdoitforever/WorkFlow-Optimizer.git
-   cd WorkFlow-Optimizer
-   uv sync
-   copy .env.example .env   # optional; defaults work
-   ```
-3. Run the app, then open http://127.0.0.1:8050
-   ```powershell
-   uv run python -m app
-   ```
-   The SQLite database is created at `data/erw.db` on first start (Alembic migrations run automatically).
-4. Tests and checks:
-   ```powershell
-   uv run pytest
-   uv run ruff check .
-   uv run mypy
-   ```
+Works on any computer with internet access; nothing in the repo is tied to one machine. You need
+[git](https://git-scm.com/downloads). The setup script installs everything else: it offers to install
+[uv](https://docs.astral.sh/uv/), which brings Python 3.12 and the dependencies.
+
+```bash
+git clone https://github.com/Justdoitforever/WorkFlow-Optimizer.git
+cd WorkFlow-Optimizer
+```
+
+| | Windows | macOS / Linux |
+|---|---|---|
+| 1. Set up (once) | double-click **`setup.cmd`** | `./scripts/setup.sh` |
+| 2. Start the app | double-click **`run.cmd`** | `./scripts/run.sh` |
+| 3. Open | http://127.0.0.1:8050 | http://127.0.0.1:8050 |
+
+Setup asks two questions and saves the answers in `.env` (gitignored, never committed):
+
+* **SEC contact**: your name and email, e.g. `Jane Doe jane@example.com`. SEC EDGAR asks every client for
+  this and it is sent to SEC with each request. Without it, 10-K text cannot be downloaded (Stage 2 then
+  falls back to the industry pack and your own documents).
+* **Analyst name**: recorded on your approvals.
+
+Options: `setup.cmd -Light` / `./scripts/setup.sh --light` skips the optional earnings-call sentiment
+model (torch + transformers, a multi-GB download). Every other setting is listed in `.env.example`.
+
+Each computer keeps its own database (`data/erw.db`) and download cache (`data/cache`) inside its clone,
+whatever folder the app is started from. They are not synced through GitHub; copy `data/erw.db` to move
+your research between computers.
+
+Manual alternative (any OS): `uv sync`, copy `.env.example` to `.env` and fill it in, then
+`uv run python -m app`.
+
+Tests and checks (also run by CI on Windows, macOS and Linux):
+
+```bash
+uv run pytest
+uv run ruff check .
+uv run mypy
+```
 
 ## Using it today
 

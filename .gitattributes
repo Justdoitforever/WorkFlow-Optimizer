@@ -1,0 +1,7 @@
+# Keep line endings right on every OS, whatever core.autocrlf is set to on the cloning computer.
+* text=auto
+*.sh text eol=lf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.png binary
+*.xlsx binary

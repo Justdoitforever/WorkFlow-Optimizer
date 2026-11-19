@@ -27,7 +27,8 @@ def load_dotenv(path: Path | None = None) -> None:
     env_file = path or PROJECT_ROOT / ".env"
     if not env_file.is_file():
         return
-    for raw in env_file.read_text(encoding="utf-8").splitlines():
+    # utf-8-sig: Windows Notepad may save .env with a byte-order mark, which would hide the first key
+    for raw in env_file.read_text(encoding="utf-8-sig").splitlines():
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -49,16 +50,36 @@ class Settings:
     cache_dir: Path = PROJECT_ROOT / "data" / "cache"
 
 
+def _env(name: str, default: str) -> str:
+    """Environment value, with an empty value treated as not set (``ERW_PORT=`` in .env)."""
+    value = os.environ.get(name, "").strip()
+    return value or default
+
+
+def _repo_path(value: str) -> Path:
+    """Relative paths in .env are relative to the repo, not to wherever the app was started from."""
+    path = Path(value).expanduser()
+    return path if path.is_absolute() else PROJECT_ROOT / path
+
+
+def _db_url(value: str) -> str:
+    """``sqlite:///data/erw.db`` -> absolute path under the repo, so any clone and any working
+    directory use the same database file. Other URLs are left alone."""
+    prefix = "sqlite:///"
+    if value.startswith(prefix) and ":memory:" not in value:
+        return prefix + _repo_path(value[len(prefix) :]).as_posix()
+    return value
+
+
 def settings() -> Settings:
     """Read fresh on each call so tests can override with environment variables."""
     load_dotenv()
-    default_db = f"sqlite:///{(PROJECT_ROOT / 'data' / 'erw.db').as_posix()}"
     return Settings(
-        db_url=os.environ.get("ERW_DB_URL", default_db),
-        host=os.environ.get("ERW_HOST", "127.0.0.1"),  # blueprint 7.5: bind to localhost only
-        port=int(os.environ.get("ERW_PORT", "8050")),
-        debug=os.environ.get("ERW_DEBUG", "1") == "1",
-        analyst=os.environ.get("ERW_ANALYST", "analyst"),
-        sec_user_agent=os.environ.get("ERW_SEC_USER_AGENT", "").strip() or DEFAULT_SEC_USER_AGENT,
-        cache_dir=Path(os.environ.get("ERW_CACHE_DIR", str(PROJECT_ROOT / "data" / "cache"))),
+        db_url=_db_url(_env("ERW_DB_URL", "sqlite:///data/erw.db")),
+        host=_env("ERW_HOST", "127.0.0.1"),  # blueprint 7.5: bind to localhost only
+        port=int(_env("ERW_PORT", "8050")),
+        debug=_env("ERW_DEBUG", "1") == "1",
+        analyst=_env("ERW_ANALYST", "analyst"),
+        sec_user_agent=_env("ERW_SEC_USER_AGENT", DEFAULT_SEC_USER_AGENT),
+        cache_dir=_repo_path(_env("ERW_CACHE_DIR", "data/cache")),
     )
