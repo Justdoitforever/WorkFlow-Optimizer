@@ -1,0 +1,212 @@
+"""Converts between SQLAlchemy rows and domain models. No workflow rules here."""
+
+from __future__ import annotations
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from erw.db.tables import EvidenceRow, FeedbackLogRow, ProposalRow, ResearchRunRow, StageOutputRow
+from erw.domain.models import (
+    ClaimType,
+    Decision,
+    Evidence,
+    Proposal,
+    ReasonCode,
+    ResearchRun,
+    StageId,
+    StageInput,
+    StageOutput,
+    Status,
+    new_id,
+    utcnow,
+)
+
+
+class Repository:
+    def __init__(self, session: Session) -> None:
+        self.s = session
+
+    # runs
+    def add_run(self, run: ResearchRun) -> None:
+        self.s.add(ResearchRunRow(**run.model_dump(mode="python")))
+
+    def get_run(self, run_id: str) -> ResearchRun:
+        row = self.s.get(ResearchRunRow, run_id)
+        if row is None:
+            raise KeyError(run_id)
+        return ResearchRun.model_validate(row, from_attributes=True)
+
+    def list_runs(self) -> list[ResearchRun]:
+        rows = self.s.scalars(select(ResearchRunRow).order_by(ResearchRunRow.created_at.desc()))
+        return [ResearchRun.model_validate(r, from_attributes=True) for r in rows]
+
+    # outputs
+    def next_version(self, run_id: str, stage: StageId) -> int:
+        q = select(func.coalesce(func.max(StageOutputRow.version), 0)).where(
+            StageOutputRow.run_id == run_id, StageOutputRow.stage == int(stage)
+        )
+        return int(self.s.scalar(q) or 0) + 1
+
+    def add_output(self, out: StageOutput) -> StageOutput:
+        self.s.add(
+            StageOutputRow(
+                output_id=out.output_id,
+                run_id=out.run_id,
+                stage=int(out.stage),
+                version=out.version,
+                status=out.status.value,
+                payload_json=out.payload,
+                input_json=out.input.model_dump(mode="json"),
+                parent_output_ids=out.parent_output_ids,
+                evidence_ids=out.evidence_ids,
+                author=out.author,
+                note=out.note,
+                approved_by=out.approved_by,
+                approved_at=out.approved_at,
+                created_at=out.created_at,
+            )
+        )
+        for i, p in enumerate(out.proposals):
+            self._add_proposal(out.output_id, p, i)
+        self.s.flush()
+        return out
+
+    def _add_proposal(self, output_id: str, p: Proposal, seq: int) -> None:
+        for ev in p.evidence:
+            if self.s.get(EvidenceRow, ev.evidence_id) is None:
+                self.s.add(EvidenceRow(**ev.model_dump()))
+        self.s.add(
+            ProposalRow(
+                output_id=output_id,
+                proposal_id=p.proposal_id,
+                seq=seq,
+                agent_id=p.agent_id,
+                target_path=p.target_path,
+                proposed_value=p.proposed_value,
+                rationale=p.rationale,
+                evidence_ids=[e.evidence_id for e in p.evidence],
+                confidence=p.confidence,
+                claim_type=p.claim_type.value,
+                decision=p.decision.value if p.decision else None,
+                final_value=p.final_value,
+                reason_code=p.reason_code.value if p.reason_code else None,
+                decided_at=p.decided_at,
+            )
+        )
+
+    def add_proposals(self, output_id: str, proposals: list[Proposal]) -> None:
+        start = len(self._proposal_rows(output_id))
+        for i, p in enumerate(proposals):
+            self._add_proposal(output_id, p, start + i)
+        self.s.flush()
+
+    def _proposal_rows(self, output_id: str) -> list[ProposalRow]:
+        return list(
+            self.s.scalars(
+                select(ProposalRow).where(ProposalRow.output_id == output_id).order_by(ProposalRow.seq)
+            )
+        )
+
+    def proposal_row(self, output_id: str, proposal_id: str) -> ProposalRow | None:
+        return self.s.get(ProposalRow, (output_id, proposal_id))
+
+    def _to_proposal(self, r: ProposalRow) -> Proposal:
+        evidence = [
+            Evidence.model_validate(e, from_attributes=True)
+            for e in (self.s.get(EvidenceRow, eid) for eid in r.evidence_ids)
+            if e is not None
+        ]
+        return Proposal(
+            proposal_id=r.proposal_id,
+            agent_id=r.agent_id,
+            target_path=r.target_path,
+            proposed_value=r.proposed_value,
+            rationale=r.rationale,
+            evidence=evidence,
+            confidence=r.confidence,
+            claim_type=ClaimType(r.claim_type),
+            decision=Decision(r.decision) if r.decision else None,
+            final_value=r.final_value,
+            reason_code=ReasonCode(r.reason_code) if r.reason_code else None,
+            decided_at=r.decided_at,
+        )
+
+    def row(self, output_id: str) -> StageOutputRow:
+        row = self.s.get(StageOutputRow, output_id)
+        if row is None:
+            raise KeyError(output_id)
+        return row
+
+    def to_output(self, row: StageOutputRow) -> StageOutput:
+        return StageOutput(
+            output_id=row.output_id,
+            run_id=row.run_id,
+            stage=StageId(row.stage),
+            version=row.version,
+            status=Status(row.status),
+            payload=row.payload_json,
+            input=StageInput.model_validate(row.input_json),
+            parent_output_ids=list(row.parent_output_ids),
+            evidence_ids=list(row.evidence_ids),
+            proposals=[self._to_proposal(p) for p in self._proposal_rows(row.output_id)],
+            author=row.author,
+            note=row.note,
+            approved_by=row.approved_by,
+            approved_at=row.approved_at,
+            created_at=row.created_at,
+        )
+
+    def get_output(self, output_id: str) -> StageOutput:
+        return self.to_output(self.row(output_id))
+
+    def versions(self, run_id: str, stage: StageId) -> list[StageOutputRow]:
+        q = (
+            select(StageOutputRow)
+            .where(StageOutputRow.run_id == run_id, StageOutputRow.stage == int(stage))
+            .order_by(StageOutputRow.version)
+        )
+        return list(self.s.scalars(q))
+
+    def latest(self, run_id: str, stage: StageId) -> StageOutputRow | None:
+        rows = self.versions(run_id, stage)
+        return rows[-1] if rows else None
+
+    def approved(self, run_id: str, stage: StageId) -> StageOutputRow | None:
+        rows = [r for r in self.versions(run_id, stage) if r.status == Status.APPROVED]
+        return rows[-1] if rows else None
+
+    def live_rows(self, run_id: str) -> list[StageOutputRow]:
+        q = select(StageOutputRow).where(
+            StageOutputRow.run_id == run_id, StageOutputRow.status != Status.SUPERSEDED.value
+        )
+        return list(self.s.scalars(q))
+
+    # feedback
+    def log_feedback(
+        self,
+        *,
+        run_id: str,
+        output_id: str,
+        stage: StageId,
+        decision: str,
+        proposal_id: str | None = None,
+        agent_id: str | None = None,
+        reason_code: ReasonCode | None = None,
+        minutes_spent: float | None = None,
+        note: str = "",
+    ) -> None:
+        self.s.add(
+            FeedbackLogRow(
+                feedback_id=new_id("fb"),
+                run_id=run_id,
+                output_id=output_id,
+                proposal_id=proposal_id,
+                stage=int(stage),
+                agent_id=agent_id,
+                decision=decision,
+                reason_code=reason_code.value if reason_code else None,
+                minutes_spent=minutes_spent,
+                note=note,
+                decided_at=utcnow(),
+            )
+        )

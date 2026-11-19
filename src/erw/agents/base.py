@@ -1,0 +1,32 @@
+"""Agent interface. Stage agents (one module per stage, e.g. agents/stage2_business.py) implement it."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from erw.domain.models import Proposal, StageId, StageInput
+
+
+@dataclass
+class AgentContext:
+    run_id: str
+    stage: StageId
+    input: StageInput  # inherited approved outputs + overrides + user inputs
+    current_payload: dict[str, Any] = field(default_factory=dict)
+    review_note: str = ""  # send-back or stale note the agent should address
+
+
+class StageAgent(Protocol):
+    agent_id: str
+    stage: StageId
+
+    def propose(self, ctx: AgentContext) -> list[Proposal]: ...
+
+
+AGENTS: dict[StageId, StageAgent] = {}
+
+
+def register(agent: StageAgent) -> StageAgent:
+    AGENTS[agent.stage] = agent
+    return agent

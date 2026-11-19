@@ -1,0 +1,61 @@
+"""Stage 3: Analyze historical results. Blueprint 1.1, 2.4, 6.4, 6.5."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+from erw.domain.models import StageId
+from erw.domain.stages.base import StageSpec
+
+
+class FactRef(BaseModel):
+    """A fact used by this stage. Full fact rows arrive with Issue #2 / #5."""
+
+    line_item: str
+    period: str
+    value: float | None = None
+    unit: str = "USD"
+    scale: int = 1
+    source: str = ""  # evidence id or filing locator
+    status: Literal["proposed", "approved", "rejected"] = "proposed"
+
+
+class Flag(BaseModel):
+    title: str
+    severity: Literal["low", "medium", "high"] = "medium"
+    status: Literal["open", "resolved", "accepted"] = "open"
+    source: str = ""
+
+
+class HistoryView(BaseModel):
+    facts: list[FactRef] = Field(default_factory=list)
+    adjustments: list[dict[str, Any]] = Field(default_factory=list)
+    derived: list[dict[str, Any]] = Field(default_factory=list)  # derived Q4, calendarized
+    ratios: dict[str, Any] = Field(default_factory=dict)
+    flags: list[Flag] = Field(default_factory=list)
+    trend_notes: list[str] = Field(default_factory=list)
+    statements_tie: bool = False  # assets = liabilities + equity, cash roll-forward
+
+
+class HistoryStage(StageSpec):
+    id = StageId.HISTORY
+    title = "3. Historical results"
+    summary = "Reconciled history with filing links and flags. No data enters the model until approved."
+    fields_in = "Stage 2 output, filings"
+    approval_rule = "No open High flags; every fact entering the model is approved; statements tie."
+    payload_model = HistoryView
+
+    def rule_issues(self, model: HistoryView) -> list[str]:
+        issues = [
+            f"High flag still open: {f.title}"
+            for f in model.flags
+            if f.severity == "high" and f.status == "open"
+        ]
+        pending = [f for f in model.facts if f.status == "proposed"]
+        if pending:
+            issues.append(f"{len(pending)} fact(s) not yet approved or rejected")
+        if model.facts and not model.statements_tie:
+            issues.append("statements do not tie")
+        return issues

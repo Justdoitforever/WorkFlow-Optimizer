@@ -1,0 +1,41 @@
+"""What every stage spec provides. One file per stage so stage work never collides.
+
+A stage spec defines:
+  * ``payload_model``: pydantic schema of the stage's own output ("Fields out", blueprint 2.4).
+    Every later stage receives it as ``StageInput.inherited[<stage key>]``.
+  * ``approval_issues(payload)``: the stage's approval rule. Any issue blocks approval.
+"""
+
+from __future__ import annotations
+
+from typing import Any, ClassVar
+
+from pydantic import BaseModel, ValidationError
+
+from erw.domain.models import StageId
+
+
+class StageSpec:
+    id: ClassVar[StageId]
+    title: ClassVar[str]
+    summary: ClassVar[str]
+    fields_in: ClassVar[str]  # human description of inputs, blueprint 2.4
+    approval_rule: ClassVar[str]  # human description, shown at the gate
+    payload_model: ClassVar[type[BaseModel]]
+
+    def empty_payload(self) -> dict[str, Any]:
+        return self.payload_model().model_dump(mode="json")
+
+    def parse(self, payload: dict[str, Any]) -> BaseModel:
+        return self.payload_model.model_validate(payload)
+
+    def approval_issues(self, payload: dict[str, Any]) -> list[str]:
+        try:
+            model = self.parse(payload)
+        except ValidationError as exc:
+            return [f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()]
+        return self.rule_issues(model)
+
+    def rule_issues(self, model: Any) -> list[str]:
+        """Stage-specific approval rule. Override in each stage."""
+        return []

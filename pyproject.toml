@@ -1,0 +1,51 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "erw"
+version = "0.1.0"
+description = "Equity Research Workbench: AI-assisted research workflow with six staged review gates, Coverage and Site Lab."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "dash>=2.17",
+    "dash-bootstrap-components>=1.6",
+    "pydantic>=2.6",
+    "sqlalchemy>=2.0",
+    "alembic>=1.13",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "hypothesis>=6",
+    "ruff>=0.6",
+    "mypy>=1.10",
+]
+
+[project.scripts]
+erw-app = "app.main:main"
+erw-db = "erw.db.session:cli"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/erw", "app"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+src = ["src", "."]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.mypy]
+python_version = "3.12"
+packages = ["erw"]
+mypy_path = "src"
+plugins = ["pydantic.mypy"]
+ignore_missing_imports = true
