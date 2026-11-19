@@ -1,0 +1,1 @@
+{"hits":{"total":{"value":1,"relation":"eq"},"max_score":40.834183,"hits":[{"_index":"edgar_entity_20261119_040203","_id":"1045810","_score":40.834183,"_source":{"entity":"NVIDIA CORP (NVDA)","entity_words":"NVIDIA CORP (NVDA)","tickers":"NVDA","rank":38733851}}]}}

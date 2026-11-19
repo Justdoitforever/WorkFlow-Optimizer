@@ -1,0 +1,144 @@
+"""SEC EDGAR ingest: lookup, caching, rate limit, profile and XBRL extraction. No network."""
+
+from __future__ import annotations
+
+import json
+import urllib.parse
+from pathlib import Path
+
+import pytest
+
+from erw.config import load_dotenv
+from erw.ingest.company import lookup, profile_from_submissions
+from erw.ingest.sec import SecClient, SecError, pad_cik
+from erw.ingest.xbrl import balance_check, extract
+from erw.services.approvals import set_path
+
+FIX = Path(__file__).resolve().parents[2] / "fixtures" / "sec"
+
+
+def fixture(name: str) -> bytes:
+    return (FIX / name).read_bytes()
+
+
+class FakeSec:
+    """Serves fixture JSON by URL and records calls."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, str]]] = []
+
+    def __call__(self, url: str, headers: dict[str, str]) -> bytes:
+        self.calls.append((url, headers))
+        if "search-index" in url:
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["keysTyped"][0].lower()
+            return fixture("search_apple.json" if "apple" in q else "search_nvidia.json")
+        if "submissions/CIK0001045810" in url:
+            return fixture("submissions_nvda.json")
+        if "companyfacts/CIK0001045810" in url:
+            return fixture("companyfacts_nvda.json")
+        raise SecError(f"SEC returned HTTP 404 for {url}")
+
+
+@pytest.fixture
+def fake() -> FakeSec:
+    return FakeSec()
+
+
+@pytest.fixture
+def client(tmp_path, fake) -> SecClient:
+    return SecClient(
+        user_agent="Test Agent test@example.com", cache_dir=tmp_path, fetch=fake, sleep=lambda s: None
+    )
+
+
+def test_pad_cik():
+    assert pad_cik("1045810") == "0001045810"
+    assert pad_cik(320193) == "0000320193"
+    with pytest.raises(SecError):
+        pad_cik("abc")
+
+
+def test_resolve_by_name_and_ticker(client, fake):
+    assert client.resolve("nvidia").cik == "0001045810"
+    nvda = client.resolve("NVDA")
+    assert (nvda.cik, nvda.ticker) == ("0001045810", "NVDA")
+    apple = client.resolve("apple")
+    assert apple.ticker == "AAPL"  # listed company ranks first
+    assert all(h["User-Agent"] == "Test Agent test@example.com" for _, h in fake.calls)
+
+
+def test_responses_are_cached(client, fake):
+    client.companyfacts("1045810")
+    client.companyfacts("0001045810")
+    assert sum("companyfacts" in u for u, _ in fake.calls) == 1
+
+
+def test_rate_limit_waits_between_calls(tmp_path, fake):
+    waits: list[float] = []
+    now = [100.0]
+    c = SecClient("UA", tmp_path, min_interval=0.12, fetch=fake, clock=lambda: now[0], sleep=waits.append)
+    c.submissions("1045810")
+    c.companyfacts("1045810")  # same clock instant: must wait the full interval
+    assert waits and abs(waits[-1] - 0.12) < 1e-9
+
+
+def test_http_403_explains_user_agent(tmp_path):
+    def forbidden(url, headers):
+        raise SecError("SEC returned HTTP 403 for x (SEC wants ERW_SEC_USER_AGENT with a contact email)")
+
+    with pytest.raises(SecError, match="ERW_SEC_USER_AGENT"):
+        SecClient("UA", tmp_path, fetch=forbidden, sleep=lambda s: None).submissions("1")
+
+
+def test_profile(client):
+    p = lookup(client, "nvidia")
+    assert p.name == "NVIDIA CORP" and p.ticker == "NVDA" and p.fiscal_year_end
+    assert p.sic == "3674"
+    k = p.latest("10-K")
+    assert k and k.url.startswith("https://www.sec.gov/Archives/edgar/data/1045810/")
+
+
+def test_profile_without_filings():
+    p = profile_from_submissions({"cik": "5", "name": "X CORP", "tickers": [], "filings": {"recent": {}}})
+    assert p.cik == "0000000005" and p.ticker == "" and p.filings == []
+
+
+def test_extract_nvda_history(client):
+    facts = extract(client.companyfacts("1045810"))
+    rev_fy = [f for f in facts if f.key == "revenue" and f.period_type == "FY"]
+    assert len(rev_fy) == 4
+    assert rev_fy[-1].end == "2026-01-25" and rev_fy[-1].value == 215_938_000_000
+    assert rev_fy[-1].accession == "0001045810-26-000021"
+    assert rev_fy[-1].url.endswith("/000104581026000021/")
+    # cash flow is year-to-date in a 10-Q: the latest quarter end comes as 6M, not an old Q1
+    cfo = [f for f in facts if f.key == "cfo" and f.period_type != "FY"]
+    assert cfo[-1].period.startswith("6M") and cfo[-1].end == "2026-07-26"
+    # the 10-for-1 split shows as a restated EPS
+    assert any(f.key == "eps_diluted" and f.restated_from for f in facts)
+    assert {f.end for f in facts if f.key == "total_assets"} == {"2026-01-25", "2026-07-26"}
+    assert all(ok for _, ok, _ in balance_check(facts))
+
+
+def test_set_path_append():
+    p = set_path({"facts": [{"a": 1}]}, "facts[]", [{"b": 2}, {"c": 3}])
+    assert p["facts"] == [{"a": 1}, {"b": 2}, {"c": 3}]
+    assert set_path({}, "flags[]", {"x": 1}) == {"flags": [{"x": 1}]}
+    assert set_path({"a": {"b": 1}}, "a.c", 2) == {"a": {"b": 1, "c": 2}}
+
+
+def test_dotenv_never_overrides(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text('# c\nERW_TEST_A="quoted value"\nERW_TEST_B=file\n', encoding="utf-8")
+    monkeypatch.setenv("ERW_TEST_B", "real")
+    monkeypatch.delenv("ERW_TEST_A", raising=False)
+    load_dotenv(env)
+    import os
+
+    assert os.environ["ERW_TEST_A"] == "quoted value"
+    assert os.environ["ERW_TEST_B"] == "real"
+    monkeypatch.delenv("ERW_TEST_A")
+
+
+def test_fixture_files_are_json():
+    for f in FIX.glob("*.json"):
+        json.loads(f.read_text(encoding="utf-8"))

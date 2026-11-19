@@ -1,0 +1,184 @@
+"""Reported line items from SEC XBRL company facts, each with the filing it came from.
+
+Companies switch concepts over time (e.g. ``RevenueFromContractWithCustomerExcludingAssessedTax`` ->
+``Revenues``), so each line item lists candidate us-gaap concepts in order of preference; for every
+period the first candidate with a value wins and the concept used is kept as evidence. When several
+filings report the same period (a later 10-K repeats it as a comparative, or restates it) the most
+recently filed value is used and the restatement is noted.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+from typing import Any
+
+from erw.ingest.sec import filing_url
+
+# (key, label, candidate concepts, kind, unit)  kind: "flow" = period amount, "stock" = balance at date
+LINE_ITEMS: list[tuple[str, str, list[str], str, str]] = [
+    (
+        "revenue",
+        "Revenue",
+        ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "SalesRevenueNet"],
+        "flow",
+        "USD",
+    ),
+    ("gross_profit", "Gross profit", ["GrossProfit"], "flow", "USD"),
+    ("operating_income", "Operating income", ["OperatingIncomeLoss"], "flow", "USD"),
+    ("net_income", "Net income", ["NetIncomeLoss", "ProfitLoss"], "flow", "USD"),
+    ("eps_diluted", "Diluted EPS", ["EarningsPerShareDiluted"], "flow", "USD/shares"),
+    ("cfo", "Cash from operations", ["NetCashProvidedByUsedInOperatingActivities"], "flow", "USD"),
+    (
+        "capex",
+        "Capital expenditure",
+        ["PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets"],
+        "flow",
+        "USD",
+    ),
+    ("total_assets", "Total assets", ["Assets"], "stock", "USD"),
+    ("total_liabilities", "Total liabilities", ["Liabilities"], "stock", "USD"),
+    (
+        "equity",
+        "Shareholders' equity",
+        ["StockholdersEquity", "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest"],
+        "stock",
+        "USD",
+    ),
+    (
+        "cash",
+        "Cash and equivalents",
+        [
+            "CashAndCashEquivalentsAtCarryingValue",
+            "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+        ],
+        "stock",
+        "USD",
+    ),
+    ("debt", "Total debt", ["LongTermDebt", "LongTermDebtNoncurrent"], "stock", "USD"),
+    ("inventory", "Inventory", ["InventoryNet"], "stock", "USD"),
+    ("receivables", "Accounts receivable", ["AccountsReceivableNetCurrent"], "stock", "USD"),
+    (
+        "diluted_shares",
+        "Diluted shares (weighted)",
+        ["WeightedAverageNumberOfDilutedSharesOutstanding"],
+        "flow",
+        "shares",
+    ),
+]
+
+
+@dataclass(frozen=True)
+class ReportedFact:
+    key: str
+    label: str
+    period: str  # "FY 2025-01-27..2026-01-25" | "3M 2026-04-27..2026-07-26" | "6M ..." | "at 2026-07-26"
+    period_type: str  # FY | Q | YTD | I
+    end: str
+    value: float
+    unit: str
+    concept: str
+    form: str
+    accession: str
+    filed: str
+    url: str
+    restated_from: float | None = None  # earlier filed value for the same period, if different
+
+
+def _days(start: str, end: str) -> int:
+    return (date.fromisoformat(end) - date.fromisoformat(start)).days
+
+
+def _period(row: dict[str, Any], kind: str) -> tuple[str, str] | None:
+    if kind == "stock":
+        return ("I", f"at {row['end']}") if "start" not in row else None
+    if "start" not in row:
+        return None
+    d = _days(row["start"], row["end"])
+    if 350 <= d <= 380:
+        return "FY", f"FY {row['start']}..{row['end']}"
+    if 80 <= d <= 115:  # 12-16 week quarters (some retailers report a 16-week quarter)
+        return "Q", f"3M {row['start']}..{row['end']}"
+    if 160 <= d <= 200:
+        return "YTD", f"6M {row['start']}..{row['end']}"
+    if 240 <= d <= 290:
+        return "YTD", f"9M {row['start']}..{row['end']}"
+    return None
+
+
+def extract(companyfacts: dict[str, Any], years: int = 4, quarters: int = 4) -> list[ReportedFact]:
+    """Latest ``years`` fiscal years and ``quarters`` quarters (flows), and the balance sheet at the
+    latest fiscal year end and latest quarter end (stocks)."""
+    cik = companyfacts.get("cik", 0)
+    gaap = companyfacts.get("facts", {}).get("us-gaap", {})
+    out: list[ReportedFact] = []
+    quarter_ends: list[str] = []  # the company's latest quarter ends, set by the first flow item (revenue)
+    for key, label, concepts, kind, unit in LINE_ITEMS:
+        chosen: dict[tuple[str, str], ReportedFact] = {}
+        for concept in concepts:
+            rows = gaap.get(concept, {}).get("units", {}).get(unit, [])
+            by_period: dict[tuple[str, str], list[dict[str, Any]]] = {}
+            for row in rows:
+                if row.get("form") not in ("10-K", "10-Q", "10-K/A", "10-Q/A", "20-F", "40-F"):
+                    continue
+                p = _period(row, kind)
+                if p:
+                    by_period.setdefault((p[0], row["end"]), []).append(row)
+            for pkey, versions in by_period.items():
+                if pkey in chosen:
+                    continue  # an earlier candidate concept already covers this period
+                versions.sort(key=lambda r: r["filed"])
+                latest, first = versions[-1], versions[0]
+                ptype, plabel = _period(latest, kind) or ("", "")
+                chosen[pkey] = ReportedFact(
+                    key=key,
+                    label=label,
+                    period=plabel,
+                    period_type=ptype,
+                    end=latest["end"],
+                    value=float(latest["val"]),
+                    unit=unit,
+                    concept=f"us-gaap:{concept}",
+                    form=latest["form"],
+                    accession=latest["accn"],
+                    filed=latest["filed"],
+                    url=filing_url(cik, latest["accn"]),
+                    restated_from=float(first["val"]) if first["val"] != latest["val"] else None,
+                )
+        facts = sorted(chosen.values(), key=lambda f: f.end)
+        fy = [f for f in facts if f.period_type == "FY"][-years:]
+        if not quarter_ends and kind == "flow":
+            quarter_ends = [f.end for f in facts if f.period_type == "Q"][-quarters:]
+        q = [f for f in facts if f.period_type == "Q" and f.end in quarter_ends]
+        latest_q = quarter_ends[-1] if quarter_ends else ""
+        if kind == "flow" and latest_q and not any(f.end == latest_q for f in q):
+            # cash-flow statements in a 10-Q are year-to-date: use the latest 6M / 9M figure instead
+            ytd = [f for f in facts if f.period_type == "YTD" and f.end == latest_q]
+            q += ytd[-1:]
+        if kind == "stock":
+            fy_ends = {f.end for f in _fy_flows(out)} or {f.end for f in facts}
+            inst = [f for f in facts if f.end in fy_ends][-1:] + facts[-1:]
+            out.extend(dict.fromkeys(inst))  # latest FY end + latest quarter end, deduplicated
+        else:
+            out.extend(fy + q)
+    return out
+
+
+def _fy_flows(facts: list[ReportedFact]) -> list[ReportedFact]:
+    return [f for f in facts if f.period_type == "FY"]
+
+
+def balance_check(facts: list[ReportedFact], tolerance: float = 0.005) -> list[tuple[str, bool, str]]:
+    """Assets = liabilities + equity at each balance date that has all three."""
+    by_end: dict[str, dict[str, float]] = {}
+    for f in facts:
+        if f.key in ("total_assets", "total_liabilities", "equity"):
+            by_end.setdefault(f.end, {})[f.key] = f.value
+    out = []
+    for end, v in sorted(by_end.items()):
+        if len(v) < 3:
+            continue
+        diff = v["total_assets"] - v["total_liabilities"] - v["equity"]
+        ok = abs(diff) <= tolerance * max(abs(v["total_assets"]), 1.0)
+        out.append((end, ok, f"assets {v['total_assets']:,.0f} - liabilities - equity = {diff:,.0f}"))
+    return out

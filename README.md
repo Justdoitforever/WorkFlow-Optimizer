@@ -32,18 +32,33 @@ layout 7.4, hand-off contracts 2.4, data model 6.6).
 
 ## Using it today
 
-1. Research tab: type a question and ticker, press **Start run**.
-2. Stage 1 tab: press **New draft / re-run**, fill in the brief form (research type, framing, question,
-   company, dates, horizon, deliverables, decision criteria; the checklist shows what the approval rule
-   still needs), then **Save draft** and **Approve** on the review-gate bar. The raw JSON is under
+1. Research tab: type a **company name or ticker** (e.g. `costco` or `COST`), optionally a question, and
+   press **Start run**. The company is looked up on SEC EDGAR and the Stage 1 brief is pre-filled as a
+   draft (name, ticker, CIK, as-of date, horizon, deadline, default deliverables).
+2. Stage 1 tab: add your research question and decision criteria (the checklist shows what the approval
+   rule still needs), then **Save draft** and **Approve** on the review-gate bar. The raw JSON is under
    "Advanced". The approval rule for each stage is shown at the top of its tab and enforced on approve.
-3. Stage 2 tab: the inherited-inputs column now shows the approved brief. Press **New draft / re-run**
-   and edit the stage output (JSON until that stage gets its own form).
-4. Go back and change an approved stage with **Save as edit of approved** (a note is required):
+3. Stage 2 tab: **New draft / re-run**, then **Run agent** proposes the EDGAR company profile (industry
+   code, listing, fiscal year end, recent filings with links). **Accept all pending** or decide one by
+   one, then add peers, drivers and KPIs. Your own articles, documents and URLs go under **Add inputs**.
+4. Stage 3 tab: **Run agent** proposes reported history from SEC XBRL (revenue, gross profit, operating
+   income, net income, EPS, cash from operations, capex, balance sheet; 4 years and the latest
+   quarters), one proposal per line item, each fact linked to its 10-K / 10-Q. Accepting approves those
+   facts; restated periods come as flags; the balance-sheet identity check fills `statements_tie`.
+5. Go back and change an approved stage with **Save as edit of approved** (a note is required):
    every later stage built on it turns STALE with a banner. Clear it with **New draft / re-run** or
    **Re-approve unchanged** plus a note.
 
-Agents are not wired up yet, so outputs are entered by hand. Each stage's agent is its own piece of work.
+Nothing an agent finds is approved automatically: it arrives as a draft or a proposal for you to review.
+Stages 4-6 are still entered by hand.
+
+### Public data (SEC EDGAR)
+
+Free, no API key: `efts.sec.gov` (company search), `data.sec.gov` submissions and XBRL company facts.
+SEC's fair-access policy allows up to 10 requests per second and asks for a User-Agent naming you and a
+contact email: set `ERW_SEC_USER_AGENT="Your Name you@example.com"` in `.env`. Without it a generic
+name is sent; `data.sec.gov` accepts that today, `www.sec.gov` pages do not. Responses are cached under
+`data/cache/sec` (gitignored). Prices, consensus estimates and transcripts need a licensed source.
 
 ## Layout
 

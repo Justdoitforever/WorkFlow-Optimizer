@@ -39,7 +39,10 @@ OPEN = {Status.DRAFT.value, Status.IN_REVIEW.value, Status.SENT_BACK.value, Stat
 
 
 def set_path(payload: dict[str, Any], path: str, value: Any) -> dict[str, Any]:
-    """Copy of ``payload`` with ``value`` written at dotted ``path`` (creates dicts as needed)."""
+    """Copy of ``payload`` with ``value`` written at dotted ``path`` (creates dicts as needed).
+
+    A path ending in ``[]`` appends instead of replacing: ``"facts[]"`` extends the ``facts`` list with
+    ``value`` (a list, or one item), so several proposals can each add rows to the same list."""
     out = dict(payload)
     node = out
     keys = path.split(".")
@@ -47,7 +50,13 @@ def set_path(payload: dict[str, Any], path: str, value: Any) -> dict[str, Any]:
         child = dict(node.get(key) or {})
         node[key] = child
         node = child
-    node[keys[-1]] = value
+    last = keys[-1]
+    if last.endswith("[]"):
+        name = last[:-2]
+        items = value if isinstance(value, list) else [value]
+        node[name] = [*(node.get(name) or []), *items]
+    else:
+        node[last] = value
     return out
 
 

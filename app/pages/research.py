@@ -20,8 +20,11 @@ from app.components.stage_panel import (
 from app.pages import stage1_brief, stage2_sentiment
 from app.services import runs, workflow
 from erw.agents.base import AGENTS, AgentContext
+from erw.agents.stage1_brief import AUTOFILL_NOTE, BriefAgent, brief_from_profile, tidy_name
 from erw.domain.models import Decision, ReasonCode, StageId, UserInput
 from erw.domain.stages import STAGES
+from erw.ingest.company import lookup
+from erw.ingest.sec import SecError, default_client
 from erw.services import WorkflowError
 
 # Stage-specific work areas (docs/stage-contract.md section 6); other stages use the raw JSON editor.
@@ -53,46 +56,57 @@ def layout() -> html.Div:
                 className="erw-page-head",
             ),
             html.Div(
-                html.Div(
-                    [
-                        html.Div(
-                            [
-                                html.Span("Current run", className="erw-label"),
-                                dcc.Dropdown(
-                                    id="research-run",
-                                    options=opts,
-                                    value=opts[0]["value"] if opts else None,
-                                    placeholder="Select a research run",
-                                ),
-                            ],
-                            className="erw-runbar-pick",
-                        ),
-                        html.Div(
-                            [
-                                html.Div(
-                                    [
-                                        html.Span("Start a new run", className="erw-label"),
-                                        dbc.Input(
-                                            id="research-title",
-                                            placeholder="Question, e.g. Is COST a buy at 50x?",
-                                        ),
-                                    ]
-                                ),
-                                dbc.Input(
-                                    id="research-ticker", placeholder="Ticker", className="erw-ticker-input"
-                                ),
-                                dbc.Button(
-                                    [html.I(className="bi bi-plus-lg"), "Start run"],
-                                    id="research-start",
-                                    n_clicks=0,
-                                    color="primary",
-                                ),
-                            ],
-                            className="erw-runbar-new",
-                        ),
-                    ],
-                    className="erw-runbar",
-                ),
+                [
+                    html.Div(
+                        [
+                            html.Div(
+                                [
+                                    html.Span("Current run", className="erw-label"),
+                                    dcc.Dropdown(
+                                        id="research-run",
+                                        options=opts,
+                                        value=opts[0]["value"] if opts else None,
+                                        placeholder="Select a research run",
+                                    ),
+                                ],
+                                className="erw-runbar-pick",
+                            ),
+                            html.Div(
+                                [
+                                    html.Div(
+                                        [
+                                            html.Span("Start a new run", className="erw-label"),
+                                            dbc.Input(
+                                                id="research-ticker",
+                                                placeholder="Company or ticker, e.g. Costco or COST",
+                                            ),
+                                        ]
+                                    ),
+                                    dbc.Input(
+                                        id="research-title",
+                                        placeholder="Question (optional)",
+                                        className="erw-question-input",
+                                    ),
+                                    dbc.Button(
+                                        [html.I(className="bi bi-plus-lg"), "Start run"],
+                                        id="research-start",
+                                        n_clicks=0,
+                                        color="primary",
+                                    ),
+                                ],
+                                className="erw-runbar-new",
+                            ),
+                        ],
+                        className="erw-runbar",
+                    ),
+                    html.Div(id="research-start-msg", className="erw-msg"),
+                    html.Small(
+                        "Public data from SEC EDGAR fills the brief; Run agent at Stages 1-3 proposes the "
+                        "company profile and reported history. Add your own articles and documents under "
+                        "Add inputs.",
+                        className="erw-hint",
+                    ),
+                ],
                 className="erw-card",
             ),
             dcc.Tabs(
@@ -115,6 +129,34 @@ def layout() -> html.Div:
                 ],
             ),
         ]
+    )
+
+
+def start_run(company: str, question: str = "") -> tuple[Any, str, bool]:
+    """Create a run from a company name or ticker. Looks the company up on SEC EDGAR and pre-fills the
+    Stage 1 brief as a draft (never approved). Returns (run, message, found)."""
+    query = company.strip() or question.strip()
+    error = ""
+    try:
+        profile = lookup(default_client(), query)
+    except SecError as exc:
+        profile, error = None, str(exc)
+    if profile is None:
+        error = error or f"No SEC registrant matches '{query}'."
+        run = runs().start(question.strip() or query, query.upper() if len(query) <= 6 else "")
+        return run, f"Run started without public data. {error} Fill in the brief by hand.", False
+    name = tidy_name(profile.name)
+    title = question.strip() or name  # the run list already shows the ticker
+    run = runs().start(title, profile.ticker)
+    payload = brief_from_profile(profile)
+    payload["question"] = question.strip()
+    workflow().create_draft(
+        run.run_id, StageId.BRIEF, payload, author=BriefAgent.agent_id, note=AUTOFILL_NOTE
+    )
+    return (
+        run,
+        f"Found {name} (CIK {profile.cik}). The Stage 1 brief is pre-filled as a draft: review it.",
+        True,
     )
 
 
@@ -185,16 +227,18 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     @app.callback(
         Output("research-run", "options"),
         Output("research-run", "value"),
+        Output("research-start-msg", "children"),
         Input("research-start", "n_clicks"),
         State("research-title", "value"),
         State("research-ticker", "value"),
         prevent_initial_call=True,
     )
-    def _start(_n, title, ticker):  # type: ignore[no-untyped-def]
-        if not title:
-            return no_update, no_update
-        run = runs().start(title, (ticker or "").upper())
-        return _run_options(), run.run_id
+    def _start(_n, title, company):  # type: ignore[no-untyped-def]
+        if not (company or "").strip() and not (title or "").strip():
+            return no_update, no_update, dbc.Alert("Type a company name or ticker.", color="warning")
+        run, message, found = start_run(company or "", title or "")
+        alert = dbc.Alert(message, color="success" if found else "warning", duration=12000)
+        return _run_options(), run.run_id, alert
 
     @app.callback(
         Output(pid("status", MATCH), "children"),
@@ -300,6 +344,14 @@ def _do(
         props = agent.propose(AgentContext(run_id, stage, cur.input, cur.payload, cur.note))
         wf.add_proposals(run_id, stage, props)
         return f"{len(props)} proposal(s) added."
+    if action == "accept-all":
+        cur = wf.current(run_id, stage)
+        pending = [p for p in (cur.proposals if cur else []) if p.decision is None]
+        if not pending:
+            raise WorkflowError("No pending proposals.")
+        for p in pending:
+            wf.decide_proposal(run_id, stage, p.proposal_id, Decision.ACCEPTED, note="accept all")
+        return f"Accepted {len(pending)} proposal(s). Review the output, then save and approve."
     if action == "decide":
         decision = Decision(prop_decision)
         value = _parse(prop_value, "Edited value") if decision == Decision.EDITED else None

@@ -49,7 +49,7 @@ All transitions go through `erw.services.StageWorkflow`:
 | start / refresh | `create_draft` | upstream approved; pulls fresh inherited input; carries payload, overrides, user inputs |
 | edit draft | `update_draft`, `add_user_input` | draft only |
 | agent output | `add_proposals` | proposals never touch the payload directly |
-| per proposal | `decide_proposal` (accepted / edited / rejected) | writes the value at `target_path`; logs to `feedback_log` |
+| per proposal | `decide_proposal` (accepted / edited / rejected) | writes the value at `target_path` (a path ending `[]`, e.g. `facts[]`, appends to that list); logs to `feedback_log` |
 | submit | `submit` | parents must still be the current approved upstream |
 | approve | `approve` | parents fresh, no undecided proposals, stage approval rule passes |
 | send back | `send_back` | note required; logs to `feedback_log` |

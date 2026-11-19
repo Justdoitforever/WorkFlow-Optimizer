@@ -2,4 +2,8 @@
 
 Agents never write payloads or approve anything; they only return proposals, which the
 review gate (erw.services.approvals) applies after the analyst decides.
+
+Importing this package registers the stage agents below in ``erw.agents.base.AGENTS``.
 """
+
+from erw.agents import stage1_brief, stage2_business, stage3_history  # noqa: F401  (register agents)

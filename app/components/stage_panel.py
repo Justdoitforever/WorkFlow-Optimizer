@@ -47,6 +47,7 @@ ACTIONS = [
     "save",
     "add-input",
     "run-agent",
+    "accept-all",
     "decide",
     "submit",
     "approve",
@@ -177,7 +178,13 @@ def panel(stage: StageId, work_area: Any = None) -> html.Div:
         "Agent panel",
         "bi-stars",
         [
-            _btn("run-agent", stage, "Run agent", "bi-play-fill", "primary"),
+            html.Div(
+                [
+                    _btn("run-agent", stage, "Run agent", "bi-play-fill", "primary"),
+                    _btn("accept-all", stage, "Accept all pending", "bi-check2-all", "outline-success"),
+                ],
+                className="d-flex flex-wrap gap-2",
+            ),
             html.Div(id=pid("proposals", stage), className="mt-3"),
             html.Div(
                 [
@@ -307,6 +314,20 @@ def gate_view(stage: StageId, current: StageOutput | None, payload: dict[str, An
     return pills
 
 
+def _evidence_cell(evidence: list[Any]) -> Any:
+    """Evidence as short labels; a filing URL (kept in ``page``) becomes a link."""
+    if not evidence:
+        return html.Span("none", className="text-danger")
+    items: list[Any] = []
+    for e in evidence[:4]:
+        label = f"{e.source_type} {e.ref}".strip()
+        link = e.page if (e.page or "").startswith("http") else ""
+        items.append(html.Div(html.A(label, href=link, target="_blank") if link else label, title=e.locator))
+    if len(evidence) > 4:
+        items.append(html.Div(f"+{len(evidence) - 4} more", className="erw-muted"))
+    return items
+
+
 def proposals_view(current: StageOutput | None) -> Any:
     if current is None or not current.proposals:
         return html.Div(
@@ -319,17 +340,19 @@ def proposals_view(current: StageOutput | None) -> Any:
         html.Tr(
             [
                 html.Td([html.Div(p.target_path), html.Code(p.proposal_id)]),
-                html.Td(json.dumps(p.proposed_value, default=str)[:120]),
+                html.Td(
+                    p.rationale[:260] + ("…" if len(p.rationale) > 260 else "")
+                    if p.rationale
+                    else json.dumps(p.proposed_value, default=str)[:120],
+                    title=json.dumps(p.proposed_value, default=str)[:2000],
+                ),
                 html.Td(
                     html.Span(
                         CLAIM_LABEL.get(p.claim_type, p.claim_type.value),
                         className=f"erw-claim erw-claim-{p.claim_type.value}",
                     )
                 ),
-                html.Td(
-                    "; ".join(f"{e.source_type} {e.ref} {e.locator}".strip() for e in p.evidence)
-                    or html.Span("none", className="text-danger")
-                ),
+                html.Td(_evidence_cell(p.evidence)),
                 html.Td(p.decision.value if p.decision else html.Span("pending", className="erw-muted")),
             ]
         )
