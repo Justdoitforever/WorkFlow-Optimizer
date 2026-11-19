@@ -16,10 +16,11 @@ class TabSpec:
     label: str
     layout: Callable[[], Any]
     register_callbacks: Callable[[Any], None]
+    icon: str = "bi-circle"  # Bootstrap Icons class shown in the header nav
 
 
 TABS: list[TabSpec] = [
-    TabSpec("research", "Research", research.layout, research.register_callbacks),
-    TabSpec("coverage", "Coverage", coverage.layout, coverage.register_callbacks),
-    TabSpec("site_lab", "Site Lab", site_lab.layout, site_lab.register_callbacks),
+    TabSpec("research", "Research", research.layout, research.register_callbacks, "bi-search"),
+    TabSpec("coverage", "Coverage", coverage.layout, coverage.register_callbacks, "bi-collection"),
+    TabSpec("site_lab", "Site Lab", site_lab.layout, site_lab.register_callbacks, "bi-tools"),
 ]

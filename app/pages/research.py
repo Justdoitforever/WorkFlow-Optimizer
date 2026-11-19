@@ -8,7 +8,15 @@ from typing import Any
 import dash_bootstrap_components as dbc
 from dash import MATCH, Input, Output, State, ctx, dcc, html, no_update
 
-from app.components.stage_panel import ACTIONS, panel, pid, proposals_view, status_view
+from app.components.stage_panel import (
+    ACTIONS,
+    STATUS_LABEL,
+    gate_view,
+    panel,
+    pid,
+    proposals_view,
+    status_view,
+)
 from app.services import runs, workflow
 from erw.agents.base import AGENTS, AgentContext
 from erw.domain.models import Decision, ReasonCode, StageId, UserInput
@@ -24,28 +32,77 @@ def layout() -> html.Div:
     opts = _run_options()
     return html.Div(
         [
-            dbc.Row(
+            html.Div(
                 [
-                    dbc.Col(
-                        dcc.Dropdown(
-                            id="research-run",
-                            options=opts,
-                            value=opts[0]["value"] if opts else None,
-                            placeholder="Select a research run",
-                        ),
-                        md=5,
+                    html.Div(
+                        [
+                            html.H1("Research runs", className="erw-page-title"),
+                            html.P(
+                                "One run takes one company and question through six reviewed stages.",
+                                className="erw-page-sub",
+                            ),
+                        ]
                     ),
-                    dbc.Col(dbc.Input(id="research-title", placeholder="New run: question or title"), md=4),
-                    dbc.Col(dbc.Input(id="research-ticker", placeholder="Ticker"), md=1),
-                    dbc.Col(dbc.Button("Start run", id="research-start", n_clicks=0, color="primary"), md=2),
                 ],
-                className="p-3 g-2",
+                className="erw-page-head",
+            ),
+            html.Div(
+                html.Div(
+                    [
+                        html.Div(
+                            [
+                                html.Span("Current run", className="erw-label"),
+                                dcc.Dropdown(
+                                    id="research-run",
+                                    options=opts,
+                                    value=opts[0]["value"] if opts else None,
+                                    placeholder="Select a research run",
+                                ),
+                            ],
+                            className="erw-runbar-pick",
+                        ),
+                        html.Div(
+                            [
+                                html.Div(
+                                    [
+                                        html.Span("Start a new run", className="erw-label"),
+                                        dbc.Input(
+                                            id="research-title",
+                                            placeholder="Question, e.g. Is COST a buy at 50x?",
+                                        ),
+                                    ]
+                                ),
+                                dbc.Input(
+                                    id="research-ticker", placeholder="Ticker", className="erw-ticker-input"
+                                ),
+                                dbc.Button(
+                                    [html.I(className="bi bi-plus-lg"), "Start run"],
+                                    id="research-start",
+                                    n_clicks=0,
+                                    color="primary",
+                                ),
+                            ],
+                            className="erw-runbar-new",
+                        ),
+                    ],
+                    className="erw-runbar",
+                ),
+                className="erw-card",
             ),
             dcc.Tabs(
                 id="research-stage-tabs",
                 value="1",
+                className="erw-steps",
+                mobile_breakpoint=0,
                 children=[
-                    dcc.Tab(label=STAGES[s].title, value=str(int(s)), children=panel(s)) for s in StageId
+                    dcc.Tab(
+                        label=STAGES[s].title,
+                        value=str(int(s)),
+                        className="erw-step",
+                        selected_className="erw-step--selected",
+                        children=panel(s),
+                    )
+                    for s in StageId
                 ],
             ),
         ]
@@ -61,7 +118,16 @@ def _parse(text: str | None, what: str) -> Any:
 
 def _render(stage: StageId, run_id: str | None, msg: Any = "") -> tuple[Any, ...]:
     if not run_id:
-        return html.P("Start or select a run."), msg, "", "", [], "", []
+        return (
+            html.Span("No run selected", className="erw-badge erw-badge-not_started"),
+            msg or dbc.Alert("Start or select a run above to begin.", color="light"),
+            "",
+            "",
+            [],
+            proposals_view(None),
+            [],
+            [],
+        )
     wf = workflow()
     current = wf.current(run_id, stage)
     if current is not None:
@@ -75,11 +141,20 @@ def _render(stage: StageId, run_id: str | None, msg: Any = "") -> tuple[Any, ...
         payload = STAGES[stage].empty_payload()
     inherited = json.dumps(stage_input.inherited, indent=2, default=str) if stage_input else ""
     uins = [
-        html.Li(f"[{u.kind}] {str(u.content)[:200]}")
+        html.Li([html.Span(u.kind, className="erw-claim erw-claim-ai_generated me-2"), str(u.content)[:200]])
         for u in (stage_input.user_inputs if stage_input else [])
     ]
     history = [
-        html.Li(f"v{v.version} {v.status.value} by {v.author} {v.created_at:%Y-%m-%d %H:%M} {v.note}")
+        html.Li(
+            [
+                html.Span(f"v{v.version}", className="erw-version me-2"),
+                html.Span(
+                    STATUS_LABEL.get(v.status, v.status.value),
+                    className=f"erw-badge erw-badge-{v.status.value}",
+                ),
+                f" {v.author} · {v.created_at:%Y-%m-%d %H:%M} {v.note}",
+            ]
+        )
         for v in wf.history(run_id, stage)
     ]
     return (
@@ -90,6 +165,7 @@ def _render(stage: StageId, run_id: str | None, msg: Any = "") -> tuple[Any, ...
         uins,
         proposals_view(current),
         history,
+        gate_view(stage, current, payload),
     )
 
 
@@ -116,6 +192,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Output(pid("uin-list", MATCH), "children"),
         Output(pid("proposals", MATCH), "children"),
         Output(pid("history", MATCH), "children"),
+        Output(pid("gate", MATCH), "children"),
         *[Input(pid(a, MATCH), "n_clicks") for a in ACTIONS],
         Input("research-run", "value"),
         Input("research-stage-tabs", "value"),

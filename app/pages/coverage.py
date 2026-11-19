@@ -1,9 +1,8 @@
 """Coverage tab (placeholder). Coverage -> Industry -> Company tabs, master models and report archive
-come with their own issue. Shows runs whose Stage 6 is approved."""
+come with their own issue (blueprint 2.2 G). Shows runs whose Stage 6 is approved."""
 
 from __future__ import annotations
 
-import dash_bootstrap_components as dbc
 from dash import html
 
 from app.services import session_factory
@@ -12,12 +11,50 @@ from erw.services.coverage import completed_runs
 
 def layout() -> html.Div:
     done = completed_runs(session_factory())
-    body = (
-        dbc.ListGroup([dbc.ListGroupItem(f"{r.ticker or '-'}: {r.title}") for r in done])
-        if done
-        else html.P("No approved research yet. A run appears here once Stage 6 is approved.")
+    if done:
+        body: html.Div = html.Div(
+            [
+                html.Div(
+                    [
+                        html.Span(r.ticker or "-", className="erw-ticker"),
+                        html.Div(r.title),
+                        html.Span("Stage 6 approved", className="erw-badge erw-badge-approved ms-auto"),
+                    ],
+                    className="erw-cov-item",
+                )
+                for r in done
+            ],
+            className="erw-card",
+        )
+    else:
+        body = html.Div(
+            html.Div(
+                [
+                    html.I(className="bi bi-collection"),
+                    html.H5("No covered companies yet"),
+                    html.Div("A company appears here once a research run's Stage 6 is approved."),
+                ],
+                className="erw-empty",
+            ),
+            className="erw-card",
+        )
+    return html.Div(
+        [
+            html.Div(
+                html.Div(
+                    [
+                        html.H1("Coverage", className="erw-page-title"),
+                        html.P(
+                            "Covered companies by industry, each with a master model and a report archive.",
+                            className="erw-page-sub",
+                        ),
+                    ]
+                ),
+                className="erw-page-head",
+            ),
+            body,
+        ]
     )
-    return html.Div([html.H4("Coverage"), body], className="p-3")
 
 
 def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]

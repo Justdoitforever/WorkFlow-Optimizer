@@ -1,11 +1,17 @@
-"""Generic stage panel: the four parts every stage shares (blueprint vision).
+"""Generic stage workspace (blueprint 2.2 B, "same frame for all six stages").
 
-1. Inherited inputs (upstream approved outputs) + stage-local overrides
-2. Additional user inputs (chat, document, URL, manual data)
-3. AI proposals with evidence, each accepted / edited / rejected
-4. Output and review gate: approve, edit, send back; STALE banner with its two exits
+    +------------------------------------------------------------------------------+
+    | Stage title, summary, inputs + approval rule chips            STATUS  vN     |
+    +------------------+-----------------------------------+-----------------------+
+    | INHERITED INPUTS | WORK AREA                         | AGENT PANEL           |
+    | + overrides      | stage output (JSON for now)       | proposals + evidence  |
+    | ADD INPUTS       | version history                   | accept / edit / reject|
+    +------------------+-----------------------------------+-----------------------+
+    | REVIEW GATE: pending proposals | rule issues | actions | note, send back       |
+    +------------------------------------------------------------------------------+
 
-Stage work can swap in a richer panel for its stage later; the service calls stay the same.
+Stage work can swap in a richer work area for its stage later; component ids and service calls stay
+the same.
 """
 
 from __future__ import annotations
@@ -16,19 +22,26 @@ from typing import Any
 import dash_bootstrap_components as dbc
 from dash import dcc, html
 
-from erw.domain.models import StageId, StageOutput, Status
+from erw.domain.models import ClaimType, StageId, StageOutput, Status
 from erw.domain.stages import STAGES
 
-STATUS_COLOR = {
-    "not_started": "secondary",
-    Status.DRAFT: "primary",
-    Status.IN_REVIEW: "warning",
-    Status.SENT_BACK: "danger",
-    Status.APPROVED: "success",
-    Status.STALE: "dark",
-    Status.SUPERSEDED: "light",
+STATUS_LABEL = {
+    "not_started": "Not started",
+    Status.DRAFT: "Draft",
+    Status.IN_REVIEW: "In review",
+    Status.SENT_BACK: "Sent back",
+    Status.APPROVED: "Approved",
+    Status.STALE: "Stale",
+    Status.SUPERSEDED: "Superseded",
 }
-MONO = {"fontFamily": "monospace", "fontSize": "12px", "width": "100%"}
+CLAIM_LABEL = {
+    ClaimType.REPORTED_FACT: "Fact",
+    ClaimType.GUIDANCE: "Guidance",
+    ClaimType.CONSENSUS: "Consensus",
+    ClaimType.ANALYST_ASSUMPTION: "Assumption",
+    ClaimType.ANALYST_JUDGMENT: "Judgment",
+    ClaimType.AI_GENERATED: "AI draft",
+}
 ACTIONS = [
     "new-draft",
     "save",
@@ -47,190 +60,269 @@ def pid(kind: str, stage: Any) -> dict[str, Any]:
     return {"type": f"stage-{kind}", "stage": stage if not isinstance(stage, StageId) else int(stage)}
 
 
-def _btn(kind: str, stage: StageId, label: str, color: str = "secondary") -> dbc.Button:
-    return dbc.Button(label, id=pid(kind, stage), n_clicks=0, color=color, size="sm", className="me-2 mb-2")
+def _btn(kind: str, stage: StageId, label: str, icon: str, color: str = "outline-secondary") -> dbc.Button:
+    return dbc.Button(
+        [html.I(className=f"bi {icon}"), label], id=pid(kind, stage), n_clicks=0, color=color, size="sm"
+    )
+
+
+def _card(title: str, icon: str, children: list[Any], count: Any = None) -> html.Div:
+    head: list[Any] = [html.I(className=f"bi {icon}"), title]
+    if count is not None:
+        head.append(html.Span(count, className="erw-count"))
+    return html.Div([html.Div(head, className="erw-card-title"), *children], className="erw-card")
+
+
+def _select(kind: str, stage: StageId, values: tuple[str, ...], value: str) -> dbc.Select:
+    return dbc.Select(
+        id=pid(kind, stage),
+        value=value,
+        size="sm",
+        options=[{"label": v.replace("_", " ").capitalize(), "value": v} for v in values],
+    )
 
 
 def panel(stage: StageId) -> html.Div:
     spec = STAGES[stage]
-    return html.Div(
+    head = html.Div(
+        html.Div(
+            [
+                html.Div(
+                    [
+                        html.H2(spec.title, className="erw-stage-title"),
+                        html.Div(spec.summary, className="erw-muted"),
+                        html.Div(
+                            [
+                                html.Span([html.B("Inputs"), spec.fields_in], className="erw-chip"),
+                                html.Span(
+                                    [html.B("Approval rule"), spec.approval_rule], className="erw-chip"
+                                ),
+                            ],
+                            className="erw-chips",
+                        ),
+                    ]
+                ),
+                html.Div(id=pid("status", stage), className="erw-status"),
+            ],
+            className="erw-stage-head",
+        ),
+        className="erw-card",
+    )
+
+    left = html.Div(
         [
-            html.H5(spec.title),
-            html.P(spec.summary, className="text-muted mb-1"),
-            html.Small(
-                f"Inputs: {spec.fields_in}. Approval rule: {spec.approval_rule}", className="text-muted"
-            ),
-            html.Div(id=pid("status", stage), className="my-2"),
-            html.Div(id=pid("msg", stage)),
-            dbc.Accordion(
-                always_open=True,
-                active_item=["inputs", "proposals", "gate"],
-                children=[
-                    dbc.AccordionItem(
-                        title="1. Inherited inputs (approved upstream outputs)",
-                        item_id="inherited",
-                        children=[
-                            html.Pre(
-                                id=pid("inherited", stage),
-                                style={**MONO, "maxHeight": "260px", "overflow": "auto"},
-                            ),
-                            html.Label(
-                                'Stage-local overrides (JSON keyed by stage, e.g. {"business": {...}}). '
-                                "They never change the upstream record."
-                            ),
-                            dcc.Textarea(
-                                id=pid("overrides", stage), value="{}", style={**MONO, "height": "70px"}
-                            ),
-                        ],
+            _card(
+                "Inherited inputs",
+                "bi-box-arrow-in-down-right",
+                [
+                    html.Pre(id=pid("inherited", stage), className="erw-col-scroll"),
+                    html.Small(
+                        'Stage-local overrides, JSON keyed by stage (e.g. {"business": {...}}). '
+                        "They never change the upstream record.",
+                        className="erw-help",
                     ),
-                    dbc.AccordionItem(
-                        title="2. Additional inputs",
-                        item_id="inputs",
-                        children=[
-                            dbc.Select(
-                                id=pid("uin-kind", stage),
-                                value="chat",
-                                style={"width": "160px"},
-                                options=[
-                                    {"label": k, "value": k} for k in ("chat", "document", "url", "manual")
-                                ],
-                            ),
-                            dcc.Textarea(id=pid("uin-text", stage), style={**MONO, "height": "60px"}),
-                            _btn("add-input", stage, "Add input"),
-                            html.Ul(id=pid("uin-list", stage)),
-                        ],
-                    ),
-                    dbc.AccordionItem(
-                        title="3. AI proposals with evidence",
-                        item_id="proposals",
-                        children=[
-                            _btn("run-agent", stage, "Run agent"),
-                            html.Div(id=pid("proposals", stage)),
-                            dbc.InputGroup(
-                                [
-                                    dbc.Input(id=pid("prop-id", stage), placeholder="proposal id"),
-                                    dbc.Select(
-                                        id=pid("prop-decision", stage),
-                                        value="accepted",
-                                        options=[
-                                            {"label": d, "value": d}
-                                            for d in ("accepted", "edited", "rejected")
-                                        ],
-                                    ),
-                                    dbc.Input(id=pid("prop-value", stage), placeholder="edited value (JSON)"),
-                                    dbc.Select(
-                                        id=pid("prop-reason", stage),
-                                        value="other",
-                                        options=[
-                                            {"label": r, "value": r}
-                                            for r in (
-                                                "wrong_number",
-                                                "missing_source",
-                                                "bad_judgment",
-                                                "off_scope",
-                                                "other",
-                                            )
-                                        ],
-                                    ),
-                                    dbc.Button(
-                                        "Record decision", id=pid("decide", stage), n_clicks=0, size="sm"
-                                    ),
-                                ],
-                                size="sm",
-                                className="mt-2",
-                            ),
-                        ],
-                    ),
-                    dbc.AccordionItem(
-                        title="4. Output and review gate",
-                        item_id="gate",
-                        children=[
-                            dcc.Textarea(id=pid("payload", stage), style={**MONO, "height": "280px"}),
-                            html.Div(
-                                [
-                                    _btn("new-draft", stage, "New draft / re-run on new inputs"),
-                                    _btn("save", stage, "Save draft"),
-                                    _btn("submit", stage, "Submit for review", "warning"),
-                                    _btn("approve", stage, "Approve", "success"),
-                                    _btn("edit-approved", stage, "Save as edit of approved output", "info"),
-                                ],
-                                className="mt-2",
-                            ),
-                            dbc.InputGroup(
-                                [
-                                    dbc.Input(
-                                        id=pid("note", stage),
-                                        placeholder="note: send-back reason, edit reason or re-approval note",
-                                    ),
-                                    dbc.Button(
-                                        "Send back",
-                                        id=pid("send-back", stage),
-                                        n_clicks=0,
-                                        color="danger",
-                                        size="sm",
-                                    ),
-                                    dbc.Button(
-                                        "Re-approve unchanged",
-                                        id=pid("reapprove", stage),
-                                        n_clicks=0,
-                                        color="dark",
-                                        size="sm",
-                                    ),
-                                ],
-                                size="sm",
-                            ),
-                        ],
-                    ),
-                    dbc.AccordionItem(
-                        title="Version history", item_id="history", children=html.Ul(id=pid("history", stage))
-                    ),
+                    dcc.Textarea(id=pid("overrides", stage), value="{}", style={"height": "64px"}),
                 ],
             ),
+            _card(
+                "Add inputs",
+                "bi-plus-circle",
+                [
+                    html.Div(
+                        [
+                            _select("uin-kind", stage, ("chat", "document", "url", "manual"), "chat"),
+                            _btn("add-input", stage, "Add", "bi-plus-lg", "primary"),
+                        ],
+                        className="d-flex gap-2 mb-2",
+                    ),
+                    dcc.Textarea(
+                        id=pid("uin-text", stage),
+                        placeholder="Type a note, paste a URL or data…",
+                        style={"height": "72px", "fontFamily": "var(--erw-font)"},
+                    ),
+                    html.Ul(id=pid("uin-list", stage), className="erw-list"),
+                ],
+            ),
+        ]
+    )
+
+    center = _card(
+        "Work area · stage output",
+        "bi-journal-text",
+        [
+            dcc.Textarea(id=pid("payload", stage), style={"height": "460px"}),
+            html.Details(
+                [
+                    html.Summary("Version history"),
+                    html.Ul(id=pid("history", stage), className="erw-list"),
+                ],
+                className="erw-history",
+            ),
         ],
-        className="p-3",
+    )
+
+    right = _card(
+        "Agent panel",
+        "bi-stars",
+        [
+            _btn("run-agent", stage, "Run agent", "bi-play-fill", "primary"),
+            html.Div(id=pid("proposals", stage), className="mt-3"),
+            html.Div(
+                [
+                    html.Span("Decide on a proposal", className="erw-label erw-span"),
+                    dbc.Input(
+                        id=pid("prop-id", stage), placeholder="Proposal id", size="sm", className="erw-span"
+                    ),
+                    _select("prop-decision", stage, ("accepted", "edited", "rejected"), "accepted"),
+                    _select(
+                        "prop-reason",
+                        stage,
+                        ("wrong_number", "missing_source", "bad_judgment", "off_scope", "other"),
+                        "other",
+                    ),
+                    dbc.Input(
+                        id=pid("prop-value", stage),
+                        placeholder="Edited value (JSON), only for Edited",
+                        size="sm",
+                        className="erw-span",
+                    ),
+                    dbc.Button(
+                        [html.I(className="bi bi-check2-square"), "Record decision"],
+                        id=pid("decide", stage),
+                        n_clicks=0,
+                        size="sm",
+                        color="outline-secondary",
+                        className="erw-span",
+                    ),
+                ],
+                className="erw-decide",
+            ),
+        ],
+    )
+
+    gate = html.Div(
+        [
+            html.Div(
+                [
+                    html.Span(
+                        [html.I(className="bi bi-shield-check"), "Review gate"], className="erw-gate-title"
+                    ),
+                    html.Div(id=pid("gate", stage), className="erw-gate-summary"),
+                    html.Span(className="erw-spacer"),
+                    _btn("new-draft", stage, "New draft / re-run", "bi-arrow-repeat"),
+                    _btn("save", stage, "Save draft", "bi-save"),
+                    _btn("submit", stage, "Submit for review", "bi-send", "warning"),
+                    _btn("approve", stage, "Approve", "bi-check2-circle", "success"),
+                ],
+                className="erw-gate-row",
+            ),
+            html.Div(
+                [
+                    dbc.Input(
+                        id=pid("note", stage),
+                        placeholder="Note: send-back reason, edit reason or re-approval note",
+                        size="sm",
+                        className="erw-gate-note",
+                    ),
+                    _btn("send-back", stage, "Send back", "bi-arrow-return-left", "outline-danger"),
+                    _btn("edit-approved", stage, "Save as edit of approved", "bi-pencil-square"),
+                    _btn("reapprove", stage, "Re-approve unchanged", "bi-check2-all", "outline-dark"),
+                ],
+                className="erw-gate-row",
+            ),
+        ],
+        className="erw-gate",
+    )
+
+    return html.Div(
+        [
+            head,
+            html.Div(id=pid("msg", stage), className="erw-msg"),
+            html.Div(
+                dbc.Row(
+                    [
+                        dbc.Col(left, lg=3, md=12),
+                        dbc.Col(center, lg=5, md=12),
+                        dbc.Col(right, lg=4, md=12),
+                    ]
+                ),
+                className="erw-workspace",
+            ),
+            gate,
+        ]
     )
 
 
-def status_view(status: str, current: StageOutput | None) -> html.Div:
-    children: list[Any] = [dbc.Badge(str(status).upper(), color=STATUS_COLOR.get(status, "secondary"))]
+def status_view(status: str, current: StageOutput | None) -> list[Any]:
+    children: list[Any] = [
+        html.Span(STATUS_LABEL.get(status, str(status)), className=f"erw-badge erw-badge-{status}")
+    ]
     if current is not None:
-        children.append(html.Span(f" v{current.version}", className="text-muted"))
+        children.append(html.Span(f"v{current.version}", className="erw-version"))
     if status == Status.STALE and current is not None:
         children.append(
             dbc.Alert(
                 [
                     html.B("Upstream changed. "),
                     current.note.removeprefix("STALE: "),
-                    " Choose: re-run on new inputs, or re-approve unchanged with a note.",
+                    " Re-run on new inputs, or re-approve unchanged with a note.",
                 ],
                 color="dark",
-                className="mt-2 mb-0",
             )
         )
     if status == Status.SENT_BACK and current is not None:
-        children.append(dbc.Alert(f"Sent back: {current.note}", color="danger", className="mt-2 mb-0"))
-    return html.Div(children)
+        children.append(dbc.Alert(f"Sent back: {current.note}", color="danger"))
+    return children
+
+
+def gate_view(stage: StageId, current: StageOutput | None, payload: dict[str, Any]) -> list[Any]:
+    """Counts shown on the review-gate bar: pending proposals and approval-rule issues (blocking)."""
+    pending = sum(1 for p in current.proposals if p.decision is None) if current else 0
+    issues = STAGES[stage].approval_issues(payload)
+    pills = [
+        html.Span(
+            f"{pending} proposal{'s' if pending != 1 else ''} pending",
+            className="erw-pill " + ("erw-pill-wait" if pending else "erw-pill-ok"),
+        ),
+        html.Span(
+            f"{len(issues)} rule issue{'s' if len(issues) != 1 else ''} (blocking)"
+            if issues
+            else "Approval rule met",
+            title="\n".join(issues),
+            className="erw-pill " + ("erw-pill-block" if issues else "erw-pill-ok"),
+        ),
+    ]
+    return pills
 
 
 def proposals_view(current: StageOutput | None) -> Any:
     if current is None or not current.proposals:
-        return html.P("No proposals.", className="text-muted")
-    header = html.Thead(
-        html.Tr([html.Th(h) for h in ("id", "field", "proposed", "type", "evidence", "decision")])
-    )
+        return html.Div(
+            [html.I(className="bi bi-inbox"), html.Div("No proposals yet.")],
+            className="erw-empty",
+            style={"padding": "24px 8px"},
+        )
+    header = html.Thead(html.Tr([html.Th(h) for h in ("Field", "Proposed", "Type", "Evidence", "Decision")]))
     rows = [
         html.Tr(
             [
-                html.Td(html.Code(p.proposal_id)),
-                html.Td(p.target_path),
+                html.Td([html.Div(p.target_path), html.Code(p.proposal_id)]),
                 html.Td(json.dumps(p.proposed_value, default=str)[:120]),
-                html.Td(p.claim_type.value),
                 html.Td(
-                    "; ".join(f"{e.source_type} {e.ref} {e.locator}".strip() for e in p.evidence) or "none"
+                    html.Span(
+                        CLAIM_LABEL.get(p.claim_type, p.claim_type.value),
+                        className=f"erw-claim erw-claim-{p.claim_type.value}",
+                    )
                 ),
-                html.Td(p.decision.value if p.decision else "pending"),
+                html.Td(
+                    "; ".join(f"{e.source_type} {e.ref} {e.locator}".strip() for e in p.evidence)
+                    or html.Span("none", className="text-danger")
+                ),
+                html.Td(p.decision.value if p.decision else html.Span("pending", className="erw-muted")),
             ]
         )
         for p in current.proposals
     ]
-    return dbc.Table([header, html.Tbody(rows)], size="sm", bordered=True)
+    return html.Div(
+        dbc.Table([header, html.Tbody(rows)], size="sm", hover=True), className="table-responsive"
+    )

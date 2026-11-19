@@ -1,40 +1,108 @@
-"""Dash app shell. Run with ``uv run python -m app``."""
+"""Dash app shell. Run with ``uv run python -m app``.
+
+Styling lives in ``app/assets/theme.css`` (served automatically by Dash). The top-level ``dcc.Tabs``
+still holds every page; its own tab strip is hidden and the header buttons set its value.
+"""
 
 from __future__ import annotations
 
 import dash_bootstrap_components as dbc
-from dash import Dash, dcc, html
+from dash import Dash, Input, Output, ctx, dcc, html
 
 from app.registry import TABS
 from erw.config import settings
 
 DISCLAIMER = "Personal research for educational purposes only. Not investment advice."
+FONTS = "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+
+
+def nav_id(tab_id: str) -> str:
+    return f"nav-{tab_id}"
+
+
+def _nav_class(active: bool) -> str:
+    return "erw-nav-link active" if active else "erw-nav-link"
+
+
+def _header() -> html.Header:
+    return html.Header(
+        html.Div(
+            [
+                html.Div(
+                    [
+                        html.Div(html.I(className="bi bi-graph-up-arrow"), className="erw-brand-mark"),
+                        html.Div(
+                            [
+                                html.Div("Equity Research Workbench", className="erw-brand-name"),
+                                html.Div("Research · Model · Value · Decide", className="erw-brand-sub"),
+                            ]
+                        ),
+                    ],
+                    className="erw-brand",
+                ),
+                html.Nav(
+                    [
+                        html.Button(
+                            [html.I(className=f"bi {t.icon}"), t.label],
+                            id=nav_id(t.id),
+                            n_clicks=0,
+                            className=_nav_class(i == 0),
+                        )
+                        for i, t in enumerate(TABS)
+                    ],
+                    className="erw-nav",
+                ),
+                html.Div(
+                    [html.I(className="bi bi-person-circle"), settings().analyst],
+                    className="erw-header-meta",
+                ),
+            ],
+            className="erw-header-inner",
+        ),
+        className="erw-header",
+    )
 
 
 def create_app() -> Dash:
     app = Dash(
         __name__,
         title="Equity Research Workbench",
-        external_stylesheets=[dbc.themes.FLATLY],
+        external_stylesheets=[dbc.themes.BOOTSTRAP, dbc.icons.BOOTSTRAP, FONTS],
         suppress_callback_exceptions=True,
     )
 
     def layout() -> html.Div:
-        return dbc.Container(
+        return html.Div(
             [
-                html.H3("Equity Research Workbench", className="mt-3 mb-0"),
-                html.Small(DISCLAIMER, className="text-muted"),
-                dcc.Tabs(
-                    id="app-tabs",
-                    value=TABS[0].id,
-                    className="mt-2",
-                    children=[dcc.Tab(label=t.label, value=t.id, children=t.layout()) for t in TABS],
+                _header(),
+                html.Main(
+                    dcc.Tabs(
+                        id="app-tabs",
+                        value=TABS[0].id,
+                        className="erw-nav-strip",
+                        children=[dcc.Tab(label=t.label, value=t.id, children=t.layout()) for t in TABS],
+                    ),
+                    className="erw-main",
                 ),
-            ],
-            fluid=True,
+                html.Footer(
+                    [html.I(className="bi bi-info-circle"), DISCLAIMER],
+                    className="erw-footer",
+                ),
+            ]
         )
 
     app.layout = layout
+
+    @app.callback(
+        Output("app-tabs", "value"),
+        *[Output(nav_id(t.id), "className") for t in TABS],
+        *[Input(nav_id(t.id), "n_clicks") for t in TABS],
+        prevent_initial_call=True,
+    )
+    def _navigate(*_clicks):  # type: ignore[no-untyped-def]
+        chosen = str(ctx.triggered_id).removeprefix("nav-")
+        return chosen, *[_nav_class(t.id == chosen) for t in TABS]
+
     for tab in TABS:
         tab.register_callbacks(app)
     return app

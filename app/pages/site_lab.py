@@ -356,8 +356,13 @@ def build_layout() -> html.Div:
     return html.Div(
         [
             html.H2("Site Lab"),
+            html.P(
+                "Improve the workbench: backlog, analyst feedback, methodology and agent quality.",
+                className="erw-page-sub",
+            ),
             dcc.Tabs(
                 id=f"{P}-tabs",
+                mobile_breakpoint=0,
                 value="backlog",
                 children=[
                     dcc.Tab(label="Backlog", value="backlog", children=_backlog_tab()),
@@ -369,7 +374,6 @@ def build_layout() -> html.Div:
             ),
         ],
         id=P,
-        style={"padding": "12px"},
     )
 
 
