@@ -93,16 +93,18 @@ don't apply are left out, never drawn empty.
 
 | Exhibit | Needs | Not offered when |
 |---|---|---|
-| Football field | Stage 5's own rows (`kind` method / broker / 52w) when present, else methods across cases (+ 52-week range, broker targets) | one method, one value |
+| Football field | Stage 5's own rows when present: `football_field` methods (price-target method first, cross-checks pale) then `football_extra` (broker, consensus, 52-week); else methods across cases (+ 52-week range, broker targets) | one method, one value |
 | Scenario values vs price | ≥2 case values | — |
+| Price target: target multiple × forward estimate | Stage 5 `sensitivities.target_multiple_x_metric` | grid absent |
 | Sensitivity grids (WACC × g, exit multiple × WACC, growth × margin) | the Stage 5 grid | grid absent |
 | Reverse DCF | Stage 5 reverse DCF | not solved |
 | Trailing P/E band (±1σ) | ≥52 weekly prices + ≥3 years of positive EPS | financials (P/B instead), no prices |
 | P/B band (±1σ) | prices + equity and shares | non-financials (unless Stage 5 provides a P/B history) |
-| EV/EBITDA band (±1σ) | Stage 5 `multiple_bands.ev_ebitda` | not provided |
+| EV/EBITDA, EV/Sales, EV/FCF, P/FFO bands (±1σ) | Stage 5 `multiple_bands.<key>` (offered by default only as extras; the reason says when it is the price-target multiple) | not provided |
 
 Bands prefer Stage 5's `multiple_bands` (e.g. from a terminal export) over the computed trailing series.
-| Peer multiples | ≥3 peer multiples entered in Stage 5 | — |
+| Peer multiples | ≥3 peers on the price-target multiple in Stage 5 `comps.rows` (peers outside the Stage 2 set left out), else hand-entered `inputs.peers` | — |
+| Peer multiple vs growth | Stage 5 `comps.fits[method]` with ≥3 points: peers, least-squares line, the company at its own growth and the implied multiple | no fit |
 | Discount-rate build (table) | ≥3 WACC inputs | — |
 
 ### Risk

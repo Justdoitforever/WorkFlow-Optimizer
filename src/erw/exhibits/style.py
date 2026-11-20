@@ -58,7 +58,7 @@ def apply(
         legend={
             "orientation": "h",
             "yanchor": "top",
-            "y": -0.12,
+            "y": -0.26 if x_title else -0.12,  # below the x-axis title when there is one
             "x": 0,
             "font": {"size": 11, "color": INK_2},
             "bgcolor": "rgba(0,0,0,0)",

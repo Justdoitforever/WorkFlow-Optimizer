@@ -597,16 +597,33 @@ def broker_views(d: ReportData) -> list[dict[str, Any]]:
     ]
 
 
+def primary_method(d: ReportData) -> str:
+    """Stage 5's price-target method key (``pe``, ``ev_sales``, ``p_b`` ...), or "" on older payloads."""
+    inp = d.valuation.get("inputs") or {}
+    for m in (
+        (inp.get("target") or {}).get("method"),
+        ((inp.get("method") or {}).get("primary") or {}).get("method"),
+        ((d.valuation.get("method_choice") or {}).get("primary") or {}).get("method"),
+    ):
+        if m:
+            return str(m)
+    return ""
+
+
 def _stage5_ff(d: ReportData) -> list[dict[str, Any]]:
-    """Stage 5's own football-field rows (``kind`` method | broker | 52w), when it provides them."""
+    """Stage 5's own football-field rows when it provides them: valuation methods from ``football_field``
+    (the price-target method first, then cross-checks), then market rows (broker and consensus targets,
+    52-week range) from ``football_extra`` (older payloads kept those in ``football_field``)."""
     out = []
-    for r in d.valuation.get("football_field") or []:
-        if not isinstance(r, dict) or r.get("kind") not in ("method", "broker", "52w"):
+    raw = [*(d.valuation.get("football_field") or []), *(d.valuation.get("football_extra") or [])]
+    for r in raw:
+        if not isinstance(r, dict) or r.get("kind") not in ("method", "broker", "consensus", "52w"):
             continue
         lo, hi = _num(r.get("low")), _num(r.get("high"))
         if lo is None or hi is None:
             continue
         label = str(r.get("label") or r.get("method") or r["kind"]).replace("_", " ")
+        case = str(r.get("case") or "")
         out.append(
             {
                 "label": label[:1].upper() + label[1:],
@@ -614,8 +631,11 @@ def _stage5_ff(d: ReportData) -> list[dict[str, Any]]:
                 "high": max(lo, hi),
                 "mid": _num(r.get("mid")) if r.get("mid") is not None else _num(r.get("blended")),
                 "kind": "method" if r["kind"] == "method" else "market",
+                "role": "cross-check" if case == "cross-check" else ("target" if case else ""),
             }
         )
+    rank = {"target": 0, "": 1, "cross-check": 2}
+    out.sort(key=lambda r: (r["kind"] != "method", rank[str(r["role"])]))  # stable: Stage 5's order within
     return out
 
 
@@ -697,7 +717,11 @@ def _ff_build(d: ReportData, o: dict[str, Any]) -> Built:
     rows = _ff_rows(d)[::-1]
     fig = go.Figure()
     for r in rows:
-        color = S.BLUE if r["kind"] == "method" else S.FAINT
+        color = (
+            S.FAINT
+            if r["kind"] != "method"
+            else (S.fade(S.BLUE, 0.55) if r.get("role") == "cross-check" else S.BLUE)
+        )
         fig.add_bar(
             y=[r["label"]],
             x=[r["high"] - r["low"]],
@@ -707,7 +731,11 @@ def _ff_build(d: ReportData, o: dict[str, Any]) -> Built:
             width=0.5,
             showlegend=False,
             hovertemplate=f"{r['label']}: {ps(r['low'])} - {ps(r['high'])}<extra></extra>",
-            text=[f"{r['low']:,.0f} - {r['high']:,.0f}"],
+            text=[
+                f"{r['low']:,.0f}"
+                if round(r["low"]) == round(r["high"])
+                else f"{r['low']:,.0f} - {r['high']:,.0f}"
+            ],
             textposition="outside",
             textfont={"size": 10, "color": S.INK_2},
             cliponaxis=False,
@@ -760,7 +788,8 @@ def _ff_build(d: ReportData, o: dict[str, Any]) -> Built:
     return Built(
         fig=fig,
         takeaway=text,
-        units="$ per share; bars span downside to upside case, tick = base case",
+        units="$ per share; bars span downside to upside case, tick = base case"
+        + ("; pale bars are cross-checks" if any(r.get("role") == "cross-check" for r in rows) else ""),
         source=_src(d, *src),
     )
 
@@ -820,6 +849,8 @@ def _sens_def(key: str, name: str, order: int, default: bool) -> ChartDef:
             "exit_multiple": "exit multiple",
             "growth": "revenue growth",
             "margin": "operating margin",
+            "target_multiple": "target multiple",
+            "metric": "the forward metric vs our model",
         }
         axis_r, axis_c = (
             names.get(axis_r, axis_r.replace("_", " ")),
@@ -1032,7 +1063,39 @@ def _wacc_build(d: ReportData, o: dict[str, Any]) -> Built:
     )
 
 
+def mult_label(m: str) -> str:
+    """ "ev_sales" -> "EV/Sales" (Stage 5 multiple keys)."""
+    ours = {v: k for k, v in BAND_KEYS.items()}.get(m)
+    return BAND_LABEL[ours][1] if ours else m.replace("_", "/").upper()
+
+
+def _comps_method(d: ReportData) -> str:
+    """The multiple to show peers on: the price-target multiple when Stage 5's comps have it, else the
+    multiple with the most peers."""
+    stats = (d.valuation.get("comps") or {}).get("stats") or {}
+    m = primary_method(d)
+    if m in stats:
+        return m
+    return max(stats, key=lambda k: (stats[k] or {}).get("n") or 0) if stats else ""
+
+
 def _comps_rows(d: ReportData) -> list[dict[str, Any]]:
+    """Peers on one multiple: Stage 5's comps table (``payload.comps``) when present, else the older
+    hand-entered ``inputs.peers``."""
+    comps = d.valuation.get("comps") or {}
+    m = _comps_method(d)
+    if m:
+        col = str(((comps.get("stats") or {}).get(m) or {}).get("column") or "")
+        rows = [
+            {"ticker": r.get("ticker"), "value": float(r[col]), "multiple": m}
+            for r in comps.get("rows") or []
+            if isinstance(r, dict)
+            and r.get("in_stage2", True)
+            and isinstance(r.get(col), (int, float))
+            and r[col] > 0
+        ]
+        if rows:
+            return rows
     inp = d.valuation.get("inputs") or {}
     kind = inp.get("comps_multiple") or "ev_ebit"
     return [
@@ -1054,6 +1117,9 @@ def _comps_build(d: ReportData, o: dict[str, Any]) -> Built:
     rows = sorted(_comps_rows(d), key=lambda p: p["value"])
     comps = ((d.valuation.get("results") or {}).get("cases") or {}).get("base", {}).get("comps") or {}
     label = comps.get("label") or "multiple"
+    new = d.valuation.get("comps") or {}
+    if rows and rows[0].get("multiple") in (new.get("stats") or {}):
+        label = mult_label(str(rows[0]["multiple"]))
     names = [str(p.get("ticker") or p.get("name") or "?") for p in rows]
     vals = [float(p["value"]) for p in rows]
     med = statistics.median(vals)
@@ -1075,7 +1141,7 @@ def _comps_build(d: ReportData, o: dict[str, Any]) -> Built:
         fig=fig,
         takeaway=f"Peers trade at a median {med:.1f}x {label} (range {vals[0]:.1f}x-{vals[-1]:.1f}x)",
         units=f"{label}, x",
-        source=_src(d, "peer multiples as entered in Stage 5"),
+        source=_src(d, str(new.get("source") or "") or "peer multiples as entered in Stage 5"),
     )
 
 
@@ -1140,7 +1206,23 @@ def _band_data(d: ReportData, item: str) -> tuple[list[str], list[float]] | None
     return (dates, mult) if len(mult) >= 52 else None
 
 
-BAND_KEYS = {"pe": "pe", "pb": "p_b", "ev_ebitda": "ev_ebitda"}  # ours -> Stage 5 multiple_bands key
+# ours -> Stage 5 multiple_bands key; only P/E and P/B can also be computed from prices and filings
+BAND_KEYS = {
+    "pe": "pe",
+    "pb": "p_b",
+    "ev_ebitda": "ev_ebitda",
+    "ev_sales": "ev_sales",
+    "ev_fcf": "ev_fcf",
+    "p_ffo": "p_ffo",
+}
+BAND_LABEL = {
+    "pe": ("P/E band", "P/E"),
+    "pb": ("Price-to-book band", "P/B"),
+    "ev_ebitda": ("EV/EBITDA band", "EV/EBITDA"),
+    "ev_sales": ("EV/Sales band", "EV/Sales"),
+    "ev_fcf": ("EV/FCF band", "EV/FCF"),
+    "p_ffo": ("P/FFO band", "P/FFO"),
+}
 
 
 def _band(d: ReportData, item: str) -> dict[str, Any] | None:
@@ -1161,9 +1243,9 @@ def _band(d: ReportData, item: str) -> dict[str, Any] | None:
                 else statistics.fmean(mult),
                 "sd": _num(own.get("sd")) if _num(own.get("sd")) is not None else statistics.pstdev(mult),
                 "basis": "Stage 5 multiple history",
-                "source": "multiple history as approved in Stage 5",
+                "source": str(own.get("source") or "multiple history as approved in Stage 5"),
             }
-    if item == "ev_ebitda":
+    if item not in ("pe", "pb"):
         return None
     bd = _band_data(d, item)
     if not bd:
@@ -1180,8 +1262,7 @@ def _band(d: ReportData, item: str) -> dict[str, Any] | None:
 
 
 def _band_def(item: str) -> ChartDef:
-    name = {"pe": "P/E band", "pb": "Price-to-book band", "ev_ebitda": "EV/EBITDA band"}[item]
-    label = {"pe": "P/E", "pb": "P/B", "ev_ebitda": "EV/EBITDA"}[item]
+    name, label = BAND_LABEL[item]
 
     def applies(d: ReportData) -> str | None:
         own = (d.valuation.get("multiple_bands") or {}).get(BAND_KEYS[item])
@@ -1196,7 +1277,8 @@ def _band_def(item: str) -> ChartDef:
             return (
                 f"{len(b['dates'])} weekly prices against reported {'EPS' if item == 'pe' else 'book value'}"
             )
-        return f"{label} history ({len(b['dates'])} points) approved in Stage 5"
+        why = f"{label} history ({len(b['dates'])} points) approved in Stage 5"
+        return why + ("; the price-target multiple" if BAND_KEYS[item] == primary_method(d) else "")
 
     def build(d: ReportData, o: dict[str, Any]) -> Built:
         b = _band(d, item)
@@ -1239,15 +1321,15 @@ def _band_def(item: str) -> ChartDef:
         family="valuation",
         sections=("valuation", "expected return"),
         needs=(
-            "Stage 5 EV/EBITDA history"
-            if item == "ev_ebitda"
+            f"Stage 5 {label} history"
+            if item not in ("pe", "pb")
             else "Stage 5 multiple history, or share prices (free, unofficial) and 3+ years of reported "
             + ("EPS" if item == "pe" else "book value")
         ),
         applies=applies,
         build=build,
-        order=30 if item != "ev_ebitda" else 31,
-        default=item != "ev_ebitda",
+        order=30 if item in ("pe", "pb") else 31,
+        default=item in ("pe", "pb"),
     )
 
 
@@ -1794,6 +1876,101 @@ def _bhist_build(d: ReportData, o: dict[str, Any]) -> Built:
     )
 
 
+# ------------------------------------------------------------------ peer multiple vs growth (comps fit)
+def _lc(t: str) -> str:
+    return t[:1].lower() + t[1:]
+
+
+def _fit(d: ReportData) -> tuple[str, dict[str, Any]] | None:
+    fits = (d.valuation.get("comps") or {}).get("fits") or {}
+    order = [primary_method(d), *sorted(fits)]
+    for m in order:
+        f = fits.get(m)
+        if (
+            isinstance(f, dict)
+            and isinstance(f.get("slope"), (int, float))
+            and len(f.get("points") or []) >= 3
+        ):
+            return m, f
+    return None
+
+
+def _fit_applies(d: ReportData) -> str | None:
+    got = _fit(d)
+    if not got:
+        return None
+    m, f = got
+    lab = mult_label(m)
+    xl = _lc(str(f.get("x_label") or "growth"))
+    return f"{len(f['points'])} peers' {lab} against {xl} in Stage 5 comps"
+
+
+def _fit_build(d: ReportData, o: dict[str, Any]) -> Built:
+    got = _fit(d)
+    assert got is not None
+    m, f = got
+    lab = mult_label(m)
+    pts = [
+        p
+        for p in f["points"]
+        if isinstance(p.get("x"), (int, float)) and isinstance(p.get("y"), (int, float))
+    ]
+    xs = [float(p["x"]) for p in pts]
+    fig = go.Figure(
+        go.Scatter(
+            x=xs,
+            y=[float(p["y"]) for p in pts],
+            mode="markers+text",
+            text=[str(p.get("ticker") or "") for p in pts],
+            textposition="top center",
+            textfont={"size": 9, "color": S.MUTED},
+            marker={"color": S.BLUE, "size": 8},
+            name="Peers",
+            cliponaxis=False,
+            hovertemplate="%{text}: %{x:.1%}, %{y:.1f}x<extra></extra>",
+        )
+    )
+    x0, implied = _num(f.get("x0")), _num(f.get("implied"))
+    lo, hi = min([*xs, *([x0] if x0 is not None else [])]), max([*xs, *([x0] if x0 is not None else [])])
+    a, k = float(f.get("intercept") or 0.0), float(f["slope"])
+    fig.add_scatter(
+        x=[lo, hi],
+        y=[a + k * lo, a + k * hi],
+        mode="lines",
+        line={"color": S.FAINT, "dash": "dash", "width": 1.2},
+        name=f"Fit (R² {f['r2']:.2f})" if isinstance(f.get("r2"), (int, float)) else "Fit",
+        hoverinfo="skip",
+    )
+    if x0 is not None and implied is not None:
+        fig.add_scatter(
+            x=[x0],
+            y=[implied],
+            mode="markers+text",
+            text=[d.ticker or "Company"],
+            textposition="bottom center",
+            textfont={"size": 10, "color": S.ORANGE},
+            marker={"color": S.ORANGE, "size": 11, "symbol": "diamond"},
+            name=f"{d.ticker or 'Company'} (implied)",
+            hovertemplate="%{x:.1%}: implied %{y:.1f}x<extra></extra>",
+        )
+    S.apply(fig, x_title=str(f.get("x_label") or "growth"), y_title=f"{lab}, x")
+    fig.update_xaxes(tickformat=".0%")
+    text = f"{lab} rises {k / 100:.2f}x per point of {_lc(str(f.get('x_label') or 'growth'))} across peers"
+    if k <= 0:
+        text = f"Across peers, {lab} does not rise with {_lc(str(f.get('x_label') or 'growth'))}"
+    if x0 is not None and implied is not None:
+        text += f"; at our {pct(x0, 1)} the fit implies {implied:.1f}x"
+    comps = d.valuation.get("comps") or {}
+    return Built(
+        fig=fig,
+        takeaway=text,
+        units=f"x; least-squares line of {lab} on {_lc(str(f.get('x_label') or 'growth'))}",
+        source=_src(
+            d, str(comps.get("source") or "peer data in Stage 5"), f"{OURS} (Stage 4 model for the company)"
+        ),
+    )
+
+
 # ------------------------------------------------------------------ registry
 SUMMARY = ("investment summary", "summary", "recommendation", "view")
 FINANCIALS = ("estimates", "financial", "earnings", "thesis", "business")
@@ -1954,6 +2131,7 @@ _DEFS: list[ChartDef] = [
         _cases_build,
         order=6,
     ),
+    _sens_def("target_multiple_x_metric", "Price target: target multiple x forward estimate", 7, True),
     _sens_def("wacc_x_terminal_growth", "DCF sensitivity: WACC x terminal growth", 8, True),
     _sens_def("exit_multiple_x_wacc", "DCF sensitivity: exit multiple x WACC", 9, False),
     _sens_def("growth_x_margin", "Sensitivity: revenue growth x margin", 10, False),
@@ -1990,6 +2168,9 @@ _DEFS: list[ChartDef] = [
     _band_def("pe"),
     _band_def("pb"),
     _band_def("ev_ebitda"),
+    _band_def("ev_sales"),
+    _band_def("ev_fcf"),
+    _band_def("p_ffo"),
     ChartDef(
         "comps",
         "Peer multiples",
@@ -1999,6 +2180,17 @@ _DEFS: list[ChartDef] = [
         _comps_applies,
         _comps_build,
         order=14,
+    ),
+    ChartDef(
+        "comps_fit",
+        "Peer multiple vs growth",
+        "valuation",
+        VALUATION,
+        "3+ peers with a multiple and growth (Stage 5 comps)",
+        _fit_applies,
+        _fit_build,
+        order=15,
+        default=False,
     ),
     ChartDef(
         "wacc",

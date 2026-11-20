@@ -555,3 +555,77 @@ def test_broker_history_chart_draws_each_brokers_targets_and_rating_changes():
 def test_broker_history_needs_two_dated_notes():
     one = {"Broker A": [_note("2024-03-01", "Buy", 40.0, "initiate")]}
     assert "broker_history" not in keys(gather(industrial(), broker_history=one))
+
+
+def test_stage5_broker_valuation_payload_target_rows_extra_rows_bands_grid_and_comps():
+    inh = industrial()
+    val = inh[StageId.VALUATION.key]
+    val["inputs"] = {**(val.get("inputs") or {}), "target": {"method": "ev_sales", "multiple": 6.0}}
+    val["football_field"] = [
+        {"kind": "method", "case": "cross-check", "method": "dcf", "label": "DCF", "low": 35.0, "high": 55.0},
+        {
+            "kind": "method",
+            "case": "price target",
+            "method": "ev_sales",
+            "label": "EV/Sales 6x",
+            "low": 40.0,
+            "high": 56.0,
+            "mid": 48.0,
+        },
+    ]
+    val["football_extra"] = [
+        {"kind": "consensus", "label": "Consensus target", "low": 45.0, "high": 45.0, "mid": 45.0},
+        {"kind": "52w", "label": "52-week range", "low": 31.0, "high": 47.0},
+    ]
+    dates = [(date(2022, 1, 1) + timedelta(weeks=i)).isoformat() for i in range(20)]
+    val["multiple_bands"] = {
+        "ev_sales": {
+            "dates": dates,
+            "values": [5 + i * 0.1 for i in range(20)],
+            "mean": 6.0,
+            "sd": 0.5,
+            "source": "Terminal export as of 2026-11-01",
+        },
+    }
+    val["sensitivities"] = {
+        **(val.get("sensitivities") or {}),
+        "target_multiple_x_metric": {
+            "title": "Price target",
+            "grid": {
+                f"{x:.1f}x": {f"REVENUE {c:+.0%}": 8.0 * x * (1 + c) for c in (-0.1, 0.0, 0.1)}
+                for x in (5.0, 6.0, 7.0)
+            },
+        },
+    }
+    pts = [{"ticker": t, "x": g, "y": 2 + 20 * g} for t, g in (("AAA", 0.1), ("BBB", 0.2), ("CCC", 0.3))]
+    val["comps"] = {
+        "rows": [{"ticker": p["ticker"], "ev_sales_ntm": p["y"], "in_stage2": True} for p in pts]
+        + [{"ticker": "ZZZ", "ev_sales_ntm": 50.0, "in_stage2": False}],
+        "stats": {"ev_sales": {"median": 6.0, "n": 3, "column": "ev_sales_ntm"}},
+        "fits": {
+            "ev_sales": {
+                "slope": 20.0,
+                "intercept": 2.0,
+                "r2": 1.0,
+                "x0": 0.25,
+                "implied": 7.0,
+                "x_label": "Revenue growth FY1 to FY2",
+                "points": pts,
+            }
+        },
+        "source": "Terminal export as of 2026-11-01",
+    }
+    d = gather(inh)
+    rows = catalog._ff_rows(d)
+    assert [r["label"] for r in rows] == ["EV/Sales 6x", "DCF", "Consensus target", "52-week range"]
+    assert [r["role"] for r in rows[:2]] == ["target", "cross-check"]
+    ks = keys(d)
+    assert {"band_ev_sales", "sens_target_multiple_x_metric", "comps", "comps_fit"} <= ks
+    assert "price-target multiple" in catalog.get("band_ev_sales").applies(d)
+    assert "Terminal export" in catalog.build("band_ev_sales", d).source
+    comps = catalog.build("comps", d)
+    assert "EV/Sales" in comps.takeaway and "ZZZ" not in str(comps.fig.data[0].x)
+    fit = catalog.build("comps_fit", d)
+    assert "implies 7.0x" in fit.takeaway and "0.20x per point" in fit.takeaway
+    grid = catalog.build("sens_target_multiple_x_metric", d)
+    assert grid.fig is not None and "target multiple" in grid.takeaway
