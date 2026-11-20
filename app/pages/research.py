@@ -8,7 +8,7 @@ from typing import Any
 import dash_bootstrap_components as dbc
 from dash import MATCH, Input, Output, State, ctx, dcc, html, no_update
 
-from app.components import agent_panel
+from app.components import agent_panel, run_box
 from app.components.stage_panel import (
     ACTIONS,
     STATUS_LABEL,
@@ -51,12 +51,16 @@ STAGE_ACTIONS = [a for a in ACTIONS if a not in agent_panel.REPLACED] + agent_pa
 TOOLS = {StageId.BUSINESS: stage2_sentiment.card, StageId.HISTORY: stage2_sentiment.earnings_card}
 
 
-def _run_options() -> list[dict[str, str]]:
-    return [{"label": f"{r.ticker or '-'}: {r.title}", "value": r.run_id} for r in runs().list()]
+def _find_options(query: str | None = None) -> list[dict[str, Any]]:
+    """Run-box options: every run with where it stands, plus "Start a new run" choices for the query."""
+    wf, run_list = workflow(), runs().list()
+    wheres = {r.run_id: run_box.progress(run_box.run_statuses(wf, r.run_id)) for r in run_list}
+    return run_box.options(run_list, wheres, query)
 
 
 def layout() -> html.Div:
-    opts = _run_options()
+    run_list = runs().list()
+    first = run_list[0].run_id if run_list else None
     return html.Div(
         [
             html.Div(
@@ -77,51 +81,64 @@ def layout() -> html.Div:
                 [
                     html.Div(
                         [
-                            html.Div(
-                                [
-                                    html.Span("Current run", className="erw-label"),
-                                    dcc.Dropdown(
-                                        id="research-run",
-                                        options=opts,
-                                        value=opts[0]["value"] if opts else None,
-                                        placeholder="Select a research run",
-                                    ),
-                                ],
-                                className="erw-runbar-pick",
+                            dcc.Dropdown(
+                                id="research-find",
+                                options=_find_options(),
+                                value=first,
+                                clearable=False,
+                                search_order="original",
+                                maxHeight=380,
+                                placeholder="Open or start a run: type a company or ticker",
+                                labels={
+                                    "search": "Type a ticker, company or question…",
+                                    "no_options_found": "Nothing matches.",
+                                },
+                                className="erw-runbox",
                             ),
-                            html.Div(
-                                [
-                                    html.Div(
-                                        [
-                                            html.Span("Start a new run", className="erw-label"),
-                                            dbc.Input(
-                                                id="research-ticker",
-                                                placeholder="Company or ticker, e.g. Costco or COST",
-                                            ),
-                                        ]
-                                    ),
-                                    dbc.Input(
-                                        id="research-title",
-                                        placeholder="Question (optional)",
-                                        className="erw-question-input",
-                                    ),
-                                    dbc.Button(
-                                        [html.I(className="bi bi-plus-lg"), "Start run"],
-                                        id="research-start",
-                                        n_clicks=0,
-                                        color="primary",
-                                    ),
-                                ],
-                                className="erw-runbar-new",
-                            ),
+                            html.Span("Ctrl K", className="erw-kbd", title="Press Ctrl+K to open this box"),
                         ],
-                        className="erw-runbar",
+                        className="erw-runbox-wrap",
+                    ),
+                    # The open run's id, read by every stage callback. The run box above sets it, so typed
+                    # "new run" choices never reach the stage callbacks as a run id.
+                    dcc.Input(id="research-run", type="hidden", value=first),
+                    dbc.Collapse(
+                        html.Div(
+                            [
+                                html.Div(
+                                    [
+                                        html.Span("Company or ticker", className="erw-label"),
+                                        dbc.Input(id="research-ticker", placeholder="e.g. Costco or COST"),
+                                    ],
+                                    className="erw-runbox-company",
+                                ),
+                                html.Div(
+                                    [
+                                        html.Span("Question (optional)", className="erw-label"),
+                                        dbc.Input(
+                                            id="research-title",
+                                            placeholder="e.g. Is membership-fee growth priced in?",
+                                        ),
+                                    ],
+                                    className="erw-runbox-question",
+                                ),
+                                dbc.Button(
+                                    [html.I(className="bi bi-plus-lg"), "Start run"],
+                                    id="research-start",
+                                    n_clicks=0,
+                                    color="primary",
+                                ),
+                                dbc.Button("Cancel", id="research-new-cancel", n_clicks=0, color="link"),
+                            ],
+                            className="erw-runbox-form",
+                        ),
+                        id="research-new",
+                        is_open=False,
                     ),
                     html.Div(id="research-start-msg", className="erw-msg"),
                     html.Small(
-                        "Public data from SEC EDGAR fills the brief; Run agent at Stages 1-3 proposes the "
-                        "company profile and reported history. Add your own articles and documents under "
-                        "Add inputs.",
+                        "Type to find a run, or to start a new one: the company is looked up on SEC EDGAR "
+                        "and its brief pre-filled as a draft for you to review.",
                         className="erw-hint",
                     ),
                 ],
@@ -148,6 +165,45 @@ def layout() -> html.Div:
             ),
         ]
     )
+
+
+def run_box_action(
+    trigger: str | None,  # the triggering "component-id.property"
+    search: str | None,
+    chosen: str | None,
+    current: str | None,
+    company: str | None,
+    question: str | None,
+) -> tuple[Any, ...]:
+    """The run box callback: returns (box options, box value, open run id, question form open, company,
+    question, message). Typing refreshes the options; picking a run opens it; "New run on X" starts a
+    run at once; "...with a question" opens the small form, and its Start button starts the run."""
+    keep = no_update
+    if trigger == "research-find.search_value":
+        return _find_options(search), keep, keep, keep, keep, keep, keep
+    if trigger == "research-new-cancel.n_clicks":
+        return keep, keep, keep, False, keep, keep, keep
+    if trigger in ("research-start.n_clicks", "research-title.n_submit"):
+        if not (company or "").strip() and not (question or "").strip():
+            warn = dbc.Alert("Type a company name or ticker.", color="warning")
+            return keep, keep, keep, keep, keep, keep, warn
+        return _started(company or "", question or "")
+    kind, text = run_box.parse(chosen)
+    if kind == "open":
+        if chosen == current:
+            return _find_options(), keep, keep, keep, keep, keep, keep
+        return _find_options(), keep, chosen, False, keep, keep, None
+    if kind == "new":
+        return _started(text, "")
+    if kind == "ask":
+        return _find_options(), current, keep, True, text, "", None
+    return _find_options(), current, keep, keep, keep, keep, keep
+
+
+def _started(company: str, question: str) -> tuple[Any, ...]:
+    run, message, found = start_run(company, question)
+    alert = dbc.Alert(message, color="success" if found else "warning", duration=12000, dismissable=True)
+    return _find_options(), run.run_id, run.run_id, False, "", "", alert
 
 
 def start_run(company: str, question: str = "") -> tuple[Any, str, bool]:
@@ -257,20 +313,28 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     stage2_sentiment.register_callbacks(app)
 
     @app.callback(
-        Output("research-run", "options"),
+        Output("research-find", "options"),
+        Output("research-find", "value"),
         Output("research-run", "value"),
+        Output("research-new", "is_open"),
+        Output("research-ticker", "value"),
+        Output("research-title", "value"),
         Output("research-start-msg", "children"),
+        Input("research-find", "search_value"),
+        Input("research-find", "value"),
         Input("research-start", "n_clicks"),
-        State("research-title", "value"),
+        Input("research-title", "n_submit"),
+        Input("research-new-cancel", "n_clicks"),
+        State("research-run", "value"),
         State("research-ticker", "value"),
+        State("research-title", "value"),
         prevent_initial_call=True,
     )
-    def _start(_n, title, company):  # type: ignore[no-untyped-def]
-        if not (company or "").strip() and not (title or "").strip():
-            return no_update, no_update, dbc.Alert("Type a company name or ticker.", color="warning")
-        run, message, found = start_run(company or "", title or "")
-        alert = dbc.Alert(message, color="success" if found else "warning", duration=12000)
-        return _run_options(), run.run_id, alert
+    def _run_box(search, chosen, _start, _submit, _cancel, current, company, question):  # type: ignore[no-untyped-def]
+        props = list(ctx.triggered_prop_ids)
+        # Picking an option also clears the search: handle the pick, which refreshes the options too.
+        prop = "research-find.value" if "research-find.value" in props else next(iter(props), None)
+        return run_box_action(prop, search, chosen, current, company, question)
 
     agent_panel.register_callbacks(app)
 

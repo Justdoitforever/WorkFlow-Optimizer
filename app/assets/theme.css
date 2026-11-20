@@ -202,12 +202,7 @@ code { color: var(--erw-ink-2); background: var(--erw-surface-2); padding: 1px 5
 .erw-chip b { color: var(--erw-muted); font-weight: 600; }
 
 /* ------------------------------------------------------------------ research: run header + stepper */
-.erw-runbar { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-end; }
-.erw-runbar-pick { flex: 2 1 320px; }
-.erw-runbar-new { flex: 3 1 420px; display: flex; gap: 8px; align-items: flex-end; padding-left: 16px; border-left: 1px solid var(--erw-border); }
-.erw-runbar-new > div:first-child { flex: 1 1 auto; }
-.erw-runbar-new .erw-ticker-input { width: 96px; text-transform: uppercase; }
-@media (max-width: 860px) { .erw-runbar-new { border-left: 0; padding-left: 0; flex-wrap: wrap; } }
+/* Run box (app/components/run_box.py): styles in run_box.css. */
 
 .erw-steps { border: 0 !important; gap: 8px; flex-wrap: wrap; margin: 16px 0; background: transparent !important; counter-reset: step; }
 .erw-step, .erw-step--selected {
