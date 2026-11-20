@@ -154,7 +154,17 @@ def _component_label(concept: str) -> str:
     return re.sub(r"\s+", " ", words).strip().capitalize()
 
 
-def _kpis(t: HistoryTable, run_id: str | None) -> list[dict[str, Any]]:
+def _canonical(label: str, fallback: str) -> str:
+    """The uploaded-documents key for a measure (erw.ingest.kpi_vocab), so Street values line up."""
+    try:
+        from erw.ingest.kpi_vocab import canonical
+
+        return canonical(label) or fallback
+    except Exception:  # noqa: BLE001 - only links Street values
+        return fallback
+
+
+def _kpis(t: HistoryTable, run_id: str | None, industry: str = "") -> list[dict[str, Any]]:
     """KPI series: Stage 3 lines that are not the filing's own segment lines (Segments & KPIs tab,
     spreadsheet import, uploaded-document KPIs), then KPIs in uploads not yet accepted into Stage 3."""
     out: list[dict[str, Any]] = []
@@ -174,7 +184,7 @@ def _kpis(t: HistoryTable, run_id: str | None) -> list[dict[str, Any]]:
                 "kind": kind,
                 "values": _by_fy(vals),
                 "source": f"Stage 3 line {label}",
-                "street_metric": f"kpi.{slug}",
+                "street_metric": _canonical(label, f"kpi.{slug}"),
                 "evidence": Evidence(
                     source_type="stage3", ref=k, locator=t.sources.get(f"{k}@{max(vals)}", "")
                 ),
@@ -185,16 +195,19 @@ def _kpis(t: HistoryTable, run_id: str | None) -> list[dict[str, Any]]:
         try:
             from erw.services import research_docs as docs
 
-            rows = docs.reported_kpis(run_id)
+            rows = docs.reported_kpis(run_id, industry=industry or None)
         except Exception:  # noqa: BLE001 - uploads are optional
             rows = []
         by_metric: dict[str, dict[str, Any]] = {}
         for r in rows:
-            if not str(r.get("metric", "")).startswith("kpi.") or not re.fullmatch(
+            # kpi.* operating measures and fin.* family lines (a bank's loans, deposits)
+            if not str(r.get("metric", "")).startswith(("kpi.", "fin.")) or not re.fullmatch(
                 r"FY\d{4}", str(r.get("period"))
             ):
                 continue
-            kind = dt.classify_kpi(str(r.get("label") or r["metric"]))
+            kind = dt.classify_kpi(str(r.get("label") or "")) or dt.classify_kpi(
+                str(r["metric"]).split(".", 1)[1].replace("_", " ")
+            )
             if not kind or dt.node_key(str(r.get("label") or "")) in seen:
                 continue
             item = by_metric.setdefault(
@@ -275,14 +288,14 @@ def _hints(effective: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 # ------------------------------------------------------------------ street (broker forecasts)
-def _street_lines(run_id: str | None) -> dict[str, list[str]]:
+def _street_lines(run_id: str | None, industry: str = "") -> dict[str, list[str]]:
     """metric -> brokers that forecast it (uploaded reports)."""
     if not run_id:
         return {}
     try:
         from erw.services import research_docs as docs
 
-        lines = docs.forecast_lines(run_id)
+        lines = docs.forecast_lines(run_id, industry=industry or None)
     except Exception:  # noqa: BLE001
         return {}
     return {str(ln["metric"]): sorted(ln.get("brokers") or {}) for ln in lines}
@@ -324,9 +337,15 @@ class DriverTreeAgent:
         base_fy = dt.fy(base.get("label") or "")
         base_end = base.get("fy_end") or ""
         segs = [s for s in base.get("segments") or [] if dt._f(s.get("value")) is not None]
-        kpis = _kpis(t, ctx.run_id)
+        try:
+            from erw.ingest.kpi_vocab import industry_of
+
+            industry = industry_of(effective.get("business") or {})
+        except Exception:  # noqa: BLE001
+            industry = ""
+        kpis = _kpis(t, ctx.run_id, industry)
         hints = _hints(effective)
-        street = _street_lines(ctx.run_id)
+        street = _street_lines(ctx.run_id, industry)
         gross = base.get("gross_profit") is not None
         proposals: list[Proposal] = []
         targets: list[tuple[str, str, str, float, dict[str, Any] | None]] = []

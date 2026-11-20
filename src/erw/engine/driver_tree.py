@@ -1014,9 +1014,56 @@ def _rationale(tree: dict[str, Any]) -> str:
     return f"{tree.get('label')}: {p.label} (revenue = {formula}). Edit it on the Revenue build panel."
 
 
+COMPILED = "_compiled"  # schedules.driver_trees._compiled: {case: {driver: values}} last written by compile
+
+
+def _same_values(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    if set(a) != set(b):
+        return False
+    return all(
+        (_f(a[k]) is None and _f(b[k]) is None)
+        or (_f(a[k]) is not None and _f(b[k]) is not None and abs(float(a[k]) - float(b[k])) < 1e-6)
+        for k in a
+    )
+
+
+def hand_edited(payload: dict[str, Any], case: str, driver: str) -> bool:
+    """True when the assumption row was changed (grid, slider) after the trees last wrote it."""
+    sched = payload.get("schedules") or {}
+    written = (((sched.get("driver_trees") or {}).get(COMPILED) or {}).get(case) or {}).get(driver)
+    if written is None:
+        return False
+    row = next(
+        (
+            a
+            for a in payload.get("assumptions") or []
+            if a.get("case", "base") == case and a.get("driver") == driver
+        ),
+        None,
+    )
+    return row is not None and not _same_values(row.get("values") or {}, written)
+
+
+def release(payload: dict[str, Any], drivers: list[str]) -> dict[str, Any]:
+    """Copy whose compile record forgets ``drivers`` (every case), so the trees drive them again: called
+    when the analyst edits a tree in the Revenue build panel."""
+    out = copy.deepcopy(payload)
+    rec = ((out.get("schedules") or {}).get("driver_trees") or {}).get(COMPILED) or {}
+    for per_case in rec.values():
+        for d in drivers:
+            per_case.pop(d, None)
+    return out
+
+
 def compile_into(payload: dict[str, Any]) -> dict[str, Any]:
     """Copy of a Stage 4 payload whose segment / total revenue growth (and mix-driven margin) assumptions
-    are rewritten from the active, complete driver trees. Payloads without trees come back unchanged."""
+    are rewritten from the active, complete driver trees. Payloads without trees come back unchanged.
+
+    * Segments drive revenue only when every base segment has a driver (model3.segments_active), so a
+      case's segment rows are written only if, after compiling, every segment has a row.
+    * A row changed by hand (grid, slider) since the trees last wrote it is left as the analyst set it;
+      what was written is recorded in ``schedules.driver_trees._compiled`` (idempotent: compiling twice
+      gives the same payload). Editing the tree in the Revenue build panel releases the row again."""
     sched = payload.get("schedules") or {}
     base = sched.get("base") or {}
     trees = [t for t in trees_of(sched) if usable(t, base)] if base else []
@@ -1031,49 +1078,60 @@ def compile_into(payload: dict[str, Any]) -> dict[str, Any]:
     # a total-revenue tree only drives the model when no segment tree does
     if seg_targets:
         trees = [t for t in trees if t["target"] != TOTAL_TARGET]
+    all_segs = {f"{SEG_PREFIX}{s}" for s in _segment_ids(base)}
     index = {(a.get("case", "base"), a["driver"]): i for i, a in enumerate(assumptions)}
+    record: dict[str, dict[str, Any]] = copy.deepcopy((sched.get("driver_trees") or {}).get(COMPILED) or {})
 
     def put(case: str, driver: str, values: dict[str, float], method: str, why: str) -> None:
-        row = {
-            "driver": driver,
-            "case": case,
-            "values": values,
-            "rationale": why,
-            "method": method,
-            "evidence_ids": [],
-            "is_outlier": False,
-            "outlier_justification": "",
-        }
+        if hand_edited(payload, case, driver):
+            return
+        record.setdefault(case, {})[driver] = dict(values)  # a copy: the row is edited in place
         i = index.get((case, driver))
         if i is None:
             index[(case, driver)] = len(assumptions)
-            assumptions.append(row)
+            assumptions.append(
+                {
+                    "driver": driver,
+                    "case": case,
+                    "values": values,
+                    "rationale": why,
+                    "method": method,
+                    "evidence_ids": [],
+                    "is_outlier": False,
+                    "outlier_justification": "",
+                }
+            )
         else:
-            old = assumptions[i]
-            assumptions[i] = {
-                **old,
-                "values": values,
-                "method": method,
-                "rationale": why,
-            }
+            assumptions[i] = {**assumptions[i], "values": values, "method": method, "rationale": why}
 
     for case in cases:
         results: dict[str, Result] = {}
+        rows: list[tuple[str, dict[str, float], str, str]] = []
         for t in trees:
             r = run(t, case, periods)
             g = growth_path(r, t.get("base_label") or "base", periods) if r.complete else None
             if g is None:
                 continue
-            seg = str(t["target"]).removeprefix(SEG_PREFIX)
-            results[seg] = r
+            results[str(t["target"]).removeprefix(SEG_PREFIX)] = r
             p = PATTERNS.get(t.get("pattern", ""), PATTERNS["growth"])
-            put(case, t["target"], g, f"Driver tree: {p.label}", _rationale(t))
+            rows.append((t["target"], g, f"Driver tree: {p.label}", _rationale(t)))
+        if seg_targets:
+            have = {d for (c, d) in index if c == case} | {r[0] for r in rows}
+            if not all_segs <= have:
+                continue  # partial segment drivers would not drive the model: leave this case alone
+        for target, g, method, why in rows:
+            put(case, target, g, method, why)
         mix = mix_margin(base, results, trees, periods) if seg_targets else None
         if mix:
             driver, vals, method = mix
             put(case, driver, vals, method, "Mix of segment margins from the driver trees (Revenue build).")
     out = dict(payload)
     out["assumptions"] = assumptions
+    sched_out = dict(sched)
+    dts = dict(sched.get("driver_trees") or {})
+    dts[COMPILED] = record
+    sched_out["driver_trees"] = dts
+    out["schedules"] = sched_out
     return out
 
 

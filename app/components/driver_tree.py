@@ -228,7 +228,12 @@ def _pattern_options(tree: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def card(
-    tree: dict[str, Any], case: str, periods: list[str], base: dict[str, Any], street: dict[str, Any]
+    tree: dict[str, Any],
+    case: str,
+    periods: list[str],
+    base: dict[str, Any],
+    street: dict[str, Any],
+    payload: dict[str, Any] | None = None,
 ) -> Any:
     key = tree["key"]
     p = dt.PATTERNS.get(tree.get("pattern", ""), dt.PATTERNS["growth"])
@@ -239,6 +244,11 @@ def card(
         status = html.Span("Off: the plain growth driver in the grid below is used", className="erw-pill")
     elif not usable:
         status = html.Span("Not used: the base year has no such segment", className="erw-pill erw-pill-wait")
+    elif payload is not None and dt.hand_edited(payload, case, str(tree.get("target"))):
+        status = html.Span(
+            "Overridden in the assumptions grid: edit this build to make it drive the model again",
+            className="erw-pill erw-pill-wait",
+        )
     elif result.complete:
         status = html.Span(
             [html.I(className="bi bi-check2"), " Drives the model"], className="erw-pill erw-pill-ok"
@@ -379,7 +389,7 @@ def render(payload: dict[str, Any], case: str, street: dict[str, Any] | None = N
             className="erw-hint",
         )
     periods = list(base.get("periods") or [])
-    return [card(t, case, periods, base, street or {}) for t in trees]
+    return [card(t, case, periods, base, street or {}, payload) for t in trees]
 
 
 def section() -> html.Div:
@@ -402,7 +412,9 @@ def section() -> html.Div:
 
 # ------------------------------------------------------------------ callbacks
 def _with_tree(payload: dict[str, Any], tree: dict[str, Any]) -> dict[str, Any]:
-    out = json.loads(json.dumps(payload))
+    """Payload with ``tree`` stored; the tree's rows (and the mix margin) are released from any hand edit
+    in the grid, so the edited tree drives them again."""
+    out = dt.release(payload, [str(tree.get("target")), "gross_margin", "ebit_margin"])
     out.setdefault("schedules", {}).setdefault("driver_trees", {})[tree["key"]] = tree
     return out
 

@@ -416,3 +416,50 @@ def test_panel_grid_edit_switch_and_custom_formula():
     out = recalc(new)
     assert out["model_checks"]["all_drivers_complete"]
     assert "Incomplete" in str(panel.render(out, "base"))
+
+
+# ------------------------------------------------------------------ hand edits, all-or-none, idempotence
+def _row(payload: dict, case: str, driver: str) -> dict:
+    return next(a for a in payload["assumptions"] if a["case"] == case and a["driver"] == driver)
+
+
+def test_compile_is_idempotent_and_the_approval_rule_passes():
+    from erw.domain.stages.stage4_forecast import ForecastStage, ForecastView
+
+    payload, trees = propose(segmented_company())
+    once = accept(payload, trees)
+    twice = recalc(once)
+    assert twice["assumptions"] == once["assumptions"] and twice["statements"] == once["statements"]
+    issues = ForecastStage().rule_issues(ForecastView.model_validate(once))
+    assert not [i for i in issues if "out of date" in i]
+
+
+def test_a_hand_edit_in_the_grid_survives_until_the_tree_is_edited():
+    payload, trees = propose(segmented_company())
+    out = accept(payload, trees)
+    sw = trees[0].proposed_value
+    target, key = sw["target"], sw["key"]
+    p0 = out["schedules"]["base"]["periods"][0]
+    _row(out, "base", target)["values"][p0] = 0.42  # analyst types in the assumptions grid
+    again = recalc(out)
+    assert _row(again, "base", target)["values"][p0] == 0.42
+    assert dt.hand_edited(again, "base", target)
+    assert "Overridden in the assumptions grid" in str(panel.render(again, "base"))
+    # editing the tree in the Revenue build panel makes it drive the row again
+    rows, _cols = panel.grid(
+        again["schedules"]["driver_trees"][key], "base", again["schedules"]["base"]["periods"]
+    )
+    next(r for r in rows if r["key"] == "growth")[p0] = 30.0
+    new, _msg = panel.edit(again, "base", "grid", key, rows)
+    final = recalc(new)
+    assert _row(final, "base", target)["values"][p0] == pytest.approx(0.30)
+
+
+def test_segment_rows_are_written_all_or_none():
+    payload, trees = propose(segmented_company())
+    # only the first segment's tree, and the case has no row for the second segment
+    second = trees[1].proposed_value["target"]
+    payload["assumptions"] = [a for a in payload["assumptions"] if a["driver"] != second]
+    out = accept(payload, trees[:1])
+    first = trees[0].proposed_value["target"]
+    assert not any(a["driver"] == first and a["method"].startswith("Driver tree") for a in out["assumptions"])
