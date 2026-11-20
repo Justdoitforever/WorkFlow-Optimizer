@@ -87,9 +87,14 @@ def test_default_rules_score_against_a_valuation():
         "wacc_build": {"share_price": {"value": 159.2}},
     }
     results = evaluate(DEFAULT_RULES, valuation)
-    # expected return +3% misses the 15% hurdle; the downside case (-47%) breaches the -40% limit
-    assert [r.status for r in results] == ["not_met", "met"]
-    assert triggered(results) == ["avoid"]
+    # expected return +3% misses the 15% hurdle; the downside case (-47%) stays inside the -50% limit
+    assert [r.status for r in results] == ["not_met", "not_met"]
+    assert triggered(results) == []
+    deeper = {
+        **valuation,
+        "football_field": [{"case": "downside", "blended": 70.0}, valuation["football_field"][1]],
+    }
+    assert triggered(evaluate(DEFAULT_RULES, deeper)) == ["avoid"]  # -56% breaches -50%
 
 
 def test_form_blank_fields_become_defaults_and_note_says_so():

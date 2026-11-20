@@ -105,7 +105,7 @@ DEFAULT_DELIVERABLES = [
 # Default decision rules when the analyst gives none: a return hurdle and a downside limit.
 DEFAULT_RULES: list[dict[str, Any]] = [
     {"metric": "expected_return", "op": ">=", "threshold": 0.15, "action": "own", "label": ""},
-    {"metric": "downside_return", "op": "<=", "threshold": -0.40, "action": "avoid", "label": ""},
+    {"metric": "downside_return", "op": "<=", "threshold": -0.50, "action": "avoid", "label": ""},
 ]
 _DEFAULT_QUESTION = re.compile(r"^Is .+ attractive to own over the next .+\?$")
 
