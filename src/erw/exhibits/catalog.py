@@ -585,8 +585,46 @@ def _kfin_build(d: ReportData, o: dict[str, Any]) -> Built:
 
 
 # ------------------------------------------------------------------ valuation
+def broker_views(d: ReportData) -> list[dict[str, Any]]:
+    """Broker views with a price target. Aggregator views (Capital IQ / Yahoo consensus) are left out so
+    broker statistics count brokers only."""
+    return [
+        v
+        for v in d.broker_views
+        if isinstance(v, dict)
+        and str(v.get("source_kind") or "broker") != "aggregator"
+        and isinstance(v.get("price_target"), (int, float))
+    ]
+
+
+def _stage5_ff(d: ReportData) -> list[dict[str, Any]]:
+    """Stage 5's own football-field rows (``kind`` method | broker | 52w), when it provides them."""
+    out = []
+    for r in d.valuation.get("football_field") or []:
+        if not isinstance(r, dict) or r.get("kind") not in ("method", "broker", "52w"):
+            continue
+        lo, hi = _num(r.get("low")), _num(r.get("high"))
+        if lo is None or hi is None:
+            continue
+        label = str(r.get("label") or r.get("method") or r["kind"]).replace("_", " ")
+        out.append(
+            {
+                "label": label[:1].upper() + label[1:],
+                "low": min(lo, hi),
+                "high": max(lo, hi),
+                "mid": _num(r.get("mid")) if r.get("mid") is not None else _num(r.get("blended")),
+                "kind": "method" if r["kind"] == "method" else "market",
+            }
+        )
+    return out
+
+
 def _ff_rows(d: ReportData) -> list[dict[str, Any]]:
-    """Football-field rows: each method across cases, then the 52-week range and Street targets."""
+    """Football-field rows: Stage 5's own rows when it gives them; else each method across cases, then
+    the 52-week range and Street (broker) targets."""
+    own = _stage5_ff(d)
+    if any(r["kind"] == "method" for r in own):
+        return own
     labels = {
         "dcf_perpetuity": "DCF (perpetuity growth)",
         "dcf_exit_multiple": "DCF (exit multiple)",
@@ -626,7 +664,7 @@ def _ff_rows(d: ReportData) -> list[dict[str, Any]]:
                     "kind": "market",
                 }
             )
-    tg = [float(v["price_target"]) for v in d.broker_views if isinstance(v.get("price_target"), (int, float))]
+    tg = [float(v["price_target"]) for v in broker_views(d)]
     if len(tg) >= 2:
         rows.append(
             {
@@ -718,7 +756,7 @@ def _ff_build(d: ReportData, o: dict[str, Any]) -> Built:
     src = [_est(d) and f"{OURS} (Stage 5 valuation)"]
     if any(r["kind"] == "market" for r in rows):
         src += [d.price_source] if d.prices else []
-        src += ["uploaded broker reports"] if d.broker_views else []
+        src += ["broker reports (uploaded)"] if broker_views(d) else []
     return Built(
         fig=fig,
         takeaway=text,
@@ -1102,34 +1140,74 @@ def _band_data(d: ReportData, item: str) -> tuple[list[str], list[float]] | None
     return (dates, mult) if len(mult) >= 52 else None
 
 
+BAND_KEYS = {"pe": "pe", "pb": "p_b", "ev_ebitda": "ev_ebitda"}  # ours -> Stage 5 multiple_bands key
+
+
+def _band(d: ReportData, item: str) -> dict[str, Any] | None:
+    """Band series: Stage 5's ``multiple_bands`` (e.g. from a terminal export) when it has one for this
+    multiple, else trailing multiples from the price history and reported EPS / book value."""
+    own = (d.valuation.get("multiple_bands") or {}).get(BAND_KEYS[item])
+    if isinstance(own, dict):
+        dates = [str(x)[:10] for x in own.get("dates") or []]
+        vals = [_num(v) for v in own.get("values") or []]
+        pts = [(t, v) for t, v in zip(dates, vals, strict=False) if v is not None]
+        if len(pts) >= 8:
+            mult = [v for _, v in pts]
+            return {
+                "dates": [t for t, _ in pts],
+                "mult": mult,
+                "mean": _num(own.get("mean"))
+                if _num(own.get("mean")) is not None
+                else statistics.fmean(mult),
+                "sd": _num(own.get("sd")) if _num(own.get("sd")) is not None else statistics.pstdev(mult),
+                "basis": "Stage 5 multiple history",
+                "source": "multiple history as approved in Stage 5",
+            }
+    if item == "ev_ebitda":
+        return None
+    bd = _band_data(d, item)
+    if not bd:
+        return None
+    dates, mult = bd
+    return {
+        "dates": dates,
+        "mult": mult,
+        "mean": statistics.fmean(mult),
+        "sd": statistics.pstdev(mult),
+        "basis": f"trailing reported {'diluted EPS' if item == 'pe' else 'book value per share'}",
+        "source": "",
+    }
+
+
 def _band_def(item: str) -> ChartDef:
-    name = {"pe": "Trailing P/E band", "pb": "Price-to-book band"}[item]
-    label = {"pe": "P/E", "pb": "P/B"}[item]
+    name = {"pe": "P/E band", "pb": "Price-to-book band", "ev_ebitda": "EV/EBITDA band"}[item]
+    label = {"pe": "P/E", "pb": "P/B", "ev_ebitda": "EV/EBITDA"}[item]
 
     def applies(d: ReportData) -> str | None:
-        if item == "pb" and not d.financial:
-            return None  # P/B bands are the convention for banks and insurers
-        if item == "pe" and d.financial and _band_data(d, "pb"):
+        own = (d.valuation.get("multiple_bands") or {}).get(BAND_KEYS[item])
+        b = _band(d, item)
+        if not b:
             return None
-        bd = _band_data(d, item)
-        return (
-            f"{len(bd[0])} weekly prices against reported {'EPS' if item == 'pe' else 'book value per share'}"
-            if bd
-            else None
-        )
+        if not own:  # computed bands follow the convention: P/B for financials, P/E for the rest
+            if item == "pb" and not d.financial:
+                return None
+            if item == "pe" and d.financial and _band(d, "pb"):
+                return None
+            return (
+                f"{len(b['dates'])} weekly prices against reported {'EPS' if item == 'pe' else 'book value'}"
+            )
+        return f"{label} history ({len(b['dates'])} points) approved in Stage 5"
 
     def build(d: ReportData, o: dict[str, Any]) -> Built:
-        bd = _band_data(d, item)
-        assert bd is not None
-        dates, mult = bd
-        mean = statistics.fmean(mult)
-        sd = statistics.pstdev(mult)
+        b = _band(d, item)
+        assert b is not None
+        dates, mult, mean, sd = b["dates"], b["mult"], b["mean"], b["sd"]
         fig = go.Figure(
             go.Scatter(
                 x=dates,
                 y=mult,
                 mode="lines",
-                name=f"{label} (trailing)",
+                name=label,
                 line={"color": S.BLUE, "width": 1.6},
                 hovertemplate="%{x}: %{y:.1f}x<extra></extra>",
             )
@@ -1151,31 +1229,30 @@ def _band_def(item: str) -> ChartDef:
         now = mult[-1]
         z = (now - mean) / sd if sd else 0.0
         years = len({t[:4] for t in dates})
-        text = f"Trades at {now:.1f}x trailing {label} vs a {years}-year mean of {mean:.1f}x ({z:+.1f}σ)"
-        return Built(
-            fig=fig,
-            takeaway=text,
-            units=f"x; trailing reported {'diluted EPS' if item == 'pe' else 'book value per share'}",
-            source=_src(d, d.price_source, d.filings),
-        )
+        text = f"Trades at {now:.1f}x {label} vs a {years}-year mean of {mean:.1f}x ({z:+.1f}σ)"
+        src = [b["source"]] if b["source"] else [d.price_source, d.filings]
+        return Built(fig=fig, takeaway=text, units=f"x; {b['basis']}", source=_src(d, *src))
 
     return ChartDef(
         key=f"band_{item}",
         name=name,
         family="valuation",
         sections=("valuation", "expected return"),
-        needs="share-price history (free, unofficial) and 3+ years of reported "
-        + ("EPS" if item == "pe" else "book value"),
+        needs=(
+            "Stage 5 EV/EBITDA history"
+            if item == "ev_ebitda"
+            else "Stage 5 multiple history, or share prices (free, unofficial) and 3+ years of reported "
+            + ("EPS" if item == "pe" else "book value")
+        ),
         applies=applies,
         build=build,
-        order=30,
+        order=30 if item != "ev_ebitda" else 31,
+        default=item != "ev_ebitda",
     )
 
 
 def _brokers_applies(d: ReportData) -> str | None:
-    pts = [
-        v for v in d.broker_views if isinstance(v.get("price_target"), (int, float)) and v.get("report_date")
-    ]
+    pts = [v for v in broker_views(d) if v.get("report_date")]
     return f"{len(pts)} broker price targets from uploaded reports or Street data" if len(pts) >= 2 else None
 
 
@@ -1183,7 +1260,7 @@ def _brokers_build(d: ReportData, o: dict[str, Any]) -> Built:
     pts = sorted(
         (
             v
-            for v in d.broker_views
+            for v in broker_views(d)
             if isinstance(v.get("price_target"), (int, float)) and v.get("report_date")
         ),
         key=lambda v: str(v["report_date"]),
@@ -1492,6 +1569,111 @@ def _cat_build(d: ReportData, o: dict[str, Any]) -> Built:
     )
 
 
+# ------------------------------------------------------------------ revenue build (Stage 4 driver trees)
+def _build_tree(d: ReportData) -> dict[str, Any] | None:
+    """The first active driver tree that builds revenue from operating drivers (not plain growth %)."""
+    try:
+        from erw.engine import driver_tree as dt
+    except ImportError:
+        return None
+    for t in dt.trees_of(d.forecast):
+        if t.get("active") and t.get("pattern") not in ("growth", "", None):
+            inputs = [n for n in t.get("nodes") or [] if n.get("role", "input") == "input"]
+            if inputs and any(n.get("history") for n in inputs):
+                return t
+    return None
+
+
+def _build_series(d: ReportData, t: dict[str, Any]) -> tuple[list[str], int, list[dict[str, Any]]]:
+    """(periods short, n_hist, [{label, unit, values}]) for the tree's input nodes, history then base case."""
+    from erw.engine import driver_tree as dt
+
+    periods = [str(p) for p in ((d.forecast.get("schedules") or {}).get("base") or {}).get("periods") or []]
+    res = dt.run(t, "base", periods) if periods else None
+    inputs = [n for n in t.get("nodes") or [] if n.get("role", "input") == "input"]
+    hist_years = sorted({str(y) for n in inputs for y in (n.get("history") or {})})
+    labels = [short_year(y) for y in hist_years] + [short_year(p) for p in periods]
+    series = []
+    for n in inputs:
+        h = n.get("history") or {}
+        vals: list[float | None] = [_num(h.get(y)) for y in hist_years]
+        vals += [_num((res.nodes.get(p) or {}).get(n["key"])) if res else None for p in periods]
+        if len(_ok(vals)) >= 2:
+            series.append(
+                {"label": str(n.get("label") or n["key"]), "unit": str(n.get("unit") or ""), "values": vals}
+            )
+    return labels, len(hist_years), series
+
+
+def _tree_applies(d: ReportData) -> str | None:
+    t = _build_tree(d)
+    if not t:
+        return None
+    from erw.engine import driver_tree as dt
+
+    pat = dt.PATTERNS.get(str(t.get("pattern")))
+    how = pat.label if pat else t.get("pattern")
+    return f"Stage 4 builds {t.get('label') or 'revenue'} as {how} ({t.get('formula')})"
+
+
+def _fmt_unit(v: float | None, unit: str) -> str:
+    if v is None:
+        return "n/a"
+    if unit == "pct":
+        return pct(v, 1)
+    if unit == "usd_m":
+        return money(v)
+    if unit == "usd_m_per_unit":
+        return f"${v * 1e6:,.0f}" if abs(v) < 1 else f"${v:,.2f}m"
+    return f"{v:,.1f}"
+
+
+def _tree_build(d: ReportData, o: dict[str, Any]) -> Built:
+    from erw.engine import driver_tree as dt
+
+    t = _build_tree(d)
+    assert t is not None
+    labels, n_hist, series = _build_series(d, t)
+    if not series:
+        return Built(missing="The driver tree has no history or values to chart yet.")
+    fig = go.Figure()
+    first = series[0]
+    fig.add_bar(
+        x=labels,
+        y=first["values"],
+        name=first["label"],
+        marker_color=_bar_colors(n_hist, len(labels), S.BLUE),
+    )
+    y2 = ""
+    if len(series) > 1:
+        sec = series[1]
+        y2 = sec["label"]
+        fig.add_scatter(
+            x=labels,
+            y=sec["values"],
+            name=f"{sec['label']} (rhs)",
+            yaxis="y2",
+            mode="lines+markers",
+            line={"color": S.ORANGE, "width": 2},
+        )
+    _fc_shade(fig, labels, n_hist)
+    S.apply(fig, y_title=first["unit"].replace("usd_m", "$m").replace("count", "units"), y2_title=y2)
+    if len(series) > 1 and series[1]["unit"] != "pct":
+        fig.update_layout(yaxis2={"tickformat": ",.2s"})
+    pat = dt.PATTERNS.get(str(t.get("pattern")))
+    v = [x for x in first["values"] if x is not None]
+    text = (
+        f"{t.get('label') or 'Revenue'} = {t.get('formula')}: {first['label'].lower()} from "
+        f"{_fmt_unit(v[0], first['unit'])} to {_fmt_unit(v[-1], first['unit'])} by {labels[-1]}"
+    )
+    return Built(
+        fig=fig,
+        takeaway=text,
+        units=f"{pat.label if pat else 'driver'} build; history then our base case",
+        source=_src(d, "company filings and documents as cited in Stage 4", f"{OURS} (Stage 4 driver tree)"),
+    )
+
+
 # ------------------------------------------------------------------ registry
 SUMMARY = ("investment summary", "summary", "recommendation", "view")
 FINANCIALS = ("estimates", "financial", "earnings", "thesis", "business")
@@ -1665,8 +1847,19 @@ _DEFS: list[ChartDef] = [
         _rdcf_build,
         order=12,
     ),
+    ChartDef(
+        "revenue_build",
+        "Revenue build (driver tree)",
+        "financials",
+        ("estimates", "thesis", "business") + FINANCIALS,
+        "an active Stage 4 driver tree with operating drivers (e.g. units x price)",
+        _tree_applies,
+        _tree_build,
+        order=13,
+    ),
     _band_def("pe"),
     _band_def("pb"),
+    _band_def("ev_ebitda"),
     ChartDef(
         "comps",
         "Peer multiples",

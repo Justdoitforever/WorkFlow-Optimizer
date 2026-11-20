@@ -79,24 +79,28 @@ don't apply are left out, never drawn empty.
 | Shareholder returns | dividends or buybacks in ≥3 years | none paid |
 | Reported KPI trend | a company KPI with ≥3 periods from uploaded documents (e.g. ARR) | no such KPI |
 | Revenue scenarios | ≥2 approved forecast cases | — |
+| Revenue build (driver tree) | an active Stage 4 driver tree with operating drivers (units × price, stores × sales, subscribers × ARPU …) | growth-% trees, inactive trees |
 
 ### Street
 
 | Exhibit | Needs | Not offered when |
 |---|---|---|
 | Our estimates vs consensus (table) | Street consensus (uploads, Capital IQ, Yahoo) + forecast | no Street data |
-| Street price targets over time | ≥2 dated broker targets | — |
+| Street price targets over time | ≥2 dated broker targets (aggregator views such as Capital IQ / Yahoo excluded) | — |
 
 ### Valuation
 
 | Exhibit | Needs | Not offered when |
 |---|---|---|
-| Football field | methods across cases (+ 52-week range, Street targets) | one method, one value |
+| Football field | Stage 5's own rows (`kind` method / broker / 52w) when present, else methods across cases (+ 52-week range, broker targets) | one method, one value |
 | Scenario values vs price | ≥2 case values | — |
 | Sensitivity grids (WACC × g, exit multiple × WACC, growth × margin) | the Stage 5 grid | grid absent |
 | Reverse DCF | Stage 5 reverse DCF | not solved |
 | Trailing P/E band (±1σ) | ≥52 weekly prices + ≥3 years of positive EPS | financials (P/B instead), no prices |
-| P/B band (±1σ) | prices + equity and shares | non-financials |
+| P/B band (±1σ) | prices + equity and shares | non-financials (unless Stage 5 provides a P/B history) |
+| EV/EBITDA band (±1σ) | Stage 5 `multiple_bands.ev_ebitda` | not provided |
+
+Bands prefer Stage 5's `multiple_bands` (e.g. from a terminal export) over the computed trailing series.
 | Peer multiples | ≥3 peer multiples entered in Stage 5 | — |
 | Discount-rate build (table) | ≥3 WACC inputs | — |
 
@@ -122,7 +126,7 @@ All of these are data-gated, so they can be added without touching the report:
 
 - **Estimate revisions (old vs new):** needs a previous approved forecast.
 - **Quarterly estimates:** the model is annual.
-- **Market size / TAM and unit × price builds:** wait for the Stage 4 driver trees.
+- **Market size / TAM charts:** the revenue-build exhibit charts a market × share tree; a standalone TAM chart needs market data.
 - **Comps scatter (EV/Sales vs growth):** needs peer growth.
 - **ESG scorecard and Porter's five forces:** qualitative; no structured data yet.
 - **Monte Carlo.**

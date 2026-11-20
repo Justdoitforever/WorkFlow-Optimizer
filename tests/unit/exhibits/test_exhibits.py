@@ -423,3 +423,92 @@ def test_editor_exhibit_cards_render():
     text = json.dumps([c.to_plotly_json() for c in out], default=str)
     assert "Exhibit 1" in text and "rep-ex-title" in text and "Rate the risks first" in text
     assert "Football field" not in text or "Why:" in text
+
+
+# ------------------------------------------------------------------ data from sibling stages (round 2)
+def test_street_target_stats_count_brokers_only():
+    views = [
+        {"broker": "A", "report_date": "2026-09-01", "price_target": 50.0},
+        {"broker": "B", "report_date": "2026-10-01", "price_target": 60.0, "source_kind": "broker"},
+        {"broker": "Yahoo", "report_date": "2026-11-01", "price_target": 999.0, "source_kind": "aggregator"},
+    ]
+    d = gather(industrial(), {"price_target": 55.0}, broker_views=views)
+    assert [v["broker"] for v in catalog.broker_views(d)] == ["A", "B"]
+    b = catalog.build("broker_targets", d)
+    assert "across 2 brokers" in b.takeaway and "999" not in b.takeaway
+
+
+def test_stage5_football_field_rows_and_multiple_bands_are_used():
+    inh = industrial()
+    val = inh[StageId.VALUATION.key]
+    val["football_field"] = [
+        *val["football_field"],
+        {
+            "kind": "method",
+            "method": "pe_target",
+            "label": "P/E 25x NTM",
+            "low": 38.0,
+            "high": 52.0,
+            "mid": 45.0,
+        },
+        {"kind": "broker", "label": "Broker targets", "low": 40.0, "high": 60.0, "mid": 50.0},
+        {"kind": "52w", "label": "52-week range", "low": 31.0, "high": 47.0},
+    ]
+    dates = [(date(2022, 1, 1) + timedelta(weeks=i)).isoformat() for i in range(20)]
+    val["multiple_bands"] = {
+        "ev_ebitda": {"dates": dates, "values": [10 + i * 0.1 for i in range(20)], "mean": 11.0, "sd": 0.6}
+    }
+    d = gather(inh)
+    rows = catalog._ff_rows(d)
+    assert [r["label"] for r in rows] == ["P/E 25x NTM", "Broker targets", "52-week range"]
+    assert "band_ev_ebitda" in keys(d) and "band_pe" not in keys(d)  # no prices: only Stage 5's band
+    b = catalog.build("band_ev_ebitda", d)
+    assert "11.0x" in b.takeaway and "Stage 5" in b.source
+
+
+def test_driver_tree_revenue_build_chart():
+    inh = industrial()
+    fc = inh[StageId.FORECAST.key]
+    periods = ["FY2026E", "FY2027E"]
+    fc["schedules"] = {
+        "base": {"periods": periods},
+        "driver_trees": {
+            "alpha": {
+                "key": "alpha",
+                "target": "seg:alpha",
+                "label": "Alpha",
+                "order": 1,
+                "pattern": "units_price",
+                "formula": "units * price",
+                "active": True,
+                "base_label": "FY2025",
+                "base_revenue": 600.0,
+                "nodes": [
+                    {
+                        "key": "units",
+                        "label": "Units",
+                        "unit": "count",
+                        "role": "input",
+                        "history": {"FY2024": 100.0, "FY2025": 120.0},
+                        "values": {"base": {"FY2026E": 140.0, "FY2027E": 160.0}},
+                    },
+                    {
+                        "key": "price",
+                        "label": "Price",
+                        "unit": "usd_m_per_unit",
+                        "role": "input",
+                        "history": {"FY2024": 5.0, "FY2025": 5.0},
+                        "values": {"base": {"FY2026E": 5.2, "FY2027E": 5.4}},
+                    },
+                ],
+            }
+        },
+    }
+    d = gather(inh)
+    assert "revenue_build" in keys(d)
+    b = catalog.build("revenue_build", d)
+    assert b.fig is not None and b.takeaway.startswith(
+        "Alpha = units * price: units from 100.0 to 160.0 by FY27E"
+    )
+    fc["schedules"]["driver_trees"]["alpha"]["active"] = False
+    assert "revenue_build" not in keys(gather(inh))
