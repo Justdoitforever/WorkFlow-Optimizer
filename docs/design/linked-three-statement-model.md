@@ -28,6 +28,21 @@ Checks per year and case: balance sheet balances, cash ties, retained earnings r
 FCF reconciles, cash never negative, plus every driver set. The page shows them as a strip; any failure
 blocks approval and the issue names the failing years.
 
+## Any company: detection, not company rules
+
+Checked on NVDA (product segments), ADBE (subscription / services / product, no inventory), COST
+(net sales / membership fees; tags cost of sales but not gross profit) and JPM (bank).
+
+- Segments: the filing's `co.segments.*` axis that adds up to revenue, else analyst-imported
+  `user.segments.revenue.*` lines (Bloomberg) at the top of their heading.
+- Gross profit is derived as revenue - cost of revenue when only the cost is tagged.
+- Working-capital days only for balances the company reports; lines with no history are left at zero
+  instead of invented (other working capital, SBC, capex; capex falls back to D&A when D&A is reported).
+- Financial companies (no operating income or gross profit, interest expense > 10% of revenue) are
+  detected: the pre-tax margin drives profit and interest on debt / cash is set to zero, since it is
+  already in revenue and costs. A proper bank model (net interest income, provisions, loans, deposits,
+  capital ratios; P/TBV or excess-return valuation) is still a separate step.
+
 ## Stage 5
 
 Stage 5 reads unlevered FCF (EBIT x (1 - t) + D&A - capex - increase in NWC; SBC is treated as a cash

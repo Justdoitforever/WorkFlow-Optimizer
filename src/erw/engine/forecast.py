@@ -150,8 +150,22 @@ def default_value(driver: str, base: dict[str, Any], rates: dict[str, Any]) -> t
             # net change = issuance - buybacks; gross issuance is at least the net increase
             return round(_clip(max(r["avg3"], 0.0) + 0.005, 0.0, 0.05), 4), "3-yr net share change + 0.5%"
         return 0.01, "Default 1%"
+    if driver in ("debt_rate", "cash_yield") and base.get("interest_in_operations"):
+        return 0.0, "Financial company: interest is in revenue and operating costs, not financing"
     fallback, lo, hi, key = DEFAULTS.get(driver, (0.0, -1e9, 1e9, "avg3"))
     hist = rates.get(driver)
+    if not hist:
+        # no reported history: borrow a related ratio, or leave the line out (zero) rather than invent it
+        alt = {"ebit_margin": "pretax_margin", "capex_pct": "da_pct"}.get(driver)
+        if alt and rates.get(alt):
+            v = _clip(rates[alt]["avg3"], lo, hi)
+            why = {
+                "ebit_margin": "Pre-tax margin, 3-yr average (no operating income reported)",
+                "capex_pct": "Capex = D&A, 3-yr average (no capex reported)",
+            }[driver]
+            return round(v, 4), why
+        if driver in ("nwc_pct", "other_ca_pct", "other_cl_pct", "capex_pct", "sbc_pct"):
+            return 0.0, "Not reported: left at zero"
     if hist:
         years = hist.get("years") or []
         span = f"{years[0]}-{years[-1]}" if len(years) > 1 else (years[0] if years else "")

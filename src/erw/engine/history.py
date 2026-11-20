@@ -22,6 +22,8 @@ FY_LABEL = re.compile(r"^FY\s?(\d{2}|\d{4})$")
 FY_END_LABEL = re.compile(r"^FY\s?(\d{2}|\d{4})\s+end\s*\((\d{4}-\d{2}-\d{2})\)$")
 SHARE_UNITS = {"shares"}
 SEGMENT_PREFIX = "co.segments."
+USER_SEGMENT_REVENUE = "user.segments.revenue."  # Bloomberg / analyst imports (erw.ingest.user_import)
+USER_SEGMENT_HEADING = "user.segments.h."
 # axis preference for segment drivers: products / markets, then reportable segments, then geography
 SEGMENT_AXES = ("product", "segment", "geography")
 
@@ -112,6 +114,14 @@ def history_table(facts: list[dict[str, Any]]) -> HistoryTable:
         dates = set(parts[0]) | set(parts[1])
         if dates:
             t.stocks["debt"] = {d: parts[0].get(d, 0.0) + parts[1].get(d, 0.0) for d in dates}
+    # gross profit = revenue - cost of revenue when the company tags only the cost (e.g. COST)
+    gp, cogs = t.flows.setdefault("gross_profit", {}), t.flows.get("cogs", {})
+    for end, rev in t.flows.get("revenue", {}).items():
+        if end not in gp and end in cogs:
+            gp[end] = rev - cogs[end]
+            t.sources.setdefault(f"gross_profit@{end}", "derived: revenue - cost of revenue")
+    if not gp:
+        del t.flows["gross_profit"]
     t.fy_ends = sorted(t.flows.get("revenue", {}))
     return t
 
@@ -160,6 +170,7 @@ def base_rates(t: HistoryTable) -> dict[str, dict[str, Any]]:
         put("gross_margin", end, _ratio(gp, rev))
         put("opex_pct", end, _ratio(gp - oi, rev) if gp is not None and oi is not None else None)
         put("ebit_margin", end, _ratio(oi, rev))
+        put("pretax_margin", end, _ratio(t.flow("pretax_income", end), rev))
         rd, sga = t.flow("rd", end), t.flow("sga", end)
         put("rd_pct", end, _ratio(rd, rev))
         put("sga_pct", end, _ratio(sga, rev))
@@ -255,10 +266,32 @@ def segment_lines(t: HistoryTable, end: str) -> list[dict[str, Any]]:
                     "source": t.sources.get(f"{k}@{end}", ""),
                 }
             )
-        for _head, lines in sorted(by_head.items()):
-            total = sum(x["value"] for x in lines)
-            if len(lines) >= 2 and abs(total / rev - 1) <= 0.02:
-                return sorted(lines, key=lambda x: -x["value"])
+        found = _adds_up(by_head, rev)
+        if found:
+            return found
+    # analyst-imported breakdowns (Bloomberg and other exports): "user.segments.revenue.<slug>" lines at
+    # the top of their heading ("user.segments.h.*"); parts under another line are not drivers
+    by_head = {}
+    for k, ln in t.lines.items():
+        parent = str(ln.get("parent") or "")
+        v = t.flow(k, end)
+        label = str(ln.get("label") or k)
+        if not k.startswith(USER_SEGMENT_REVENUE) or v is None or "total" in label.lower():
+            continue
+        if parent and not parent.startswith(USER_SEGMENT_HEADING):
+            continue
+        by_head.setdefault(parent, []).append(
+            {"line_id": k, "label": label, "value": round(v, 4), "source": t.sources.get(f"{k}@{end}", "")}
+        )
+    return _adds_up(by_head, rev)
+
+
+def _adds_up(by_head: dict[str, list[dict[str, Any]]], rev: float) -> list[dict[str, Any]]:
+    """The first heading's lines (two or more) that add up to total revenue within 2%, largest first."""
+    for _head, lines in sorted(by_head.items()):
+        total = sum(x["value"] for x in lines)
+        if len(lines) >= 2 and abs(total / rev - 1) <= 0.02:
+            return sorted(lines, key=lambda x: -x["value"])
     return []
 
 
@@ -329,6 +362,15 @@ def base_year(t: HistoryTable, years: int = 5) -> dict[str, Any] | None:
         base[k] = t.flow(k, end)
     base["other_current_assets"] = _other_ca(t, end)
     base["other_current_liabilities"] = _other_cl(t, end)
+    # financial companies (banks, brokers) report no operating income or gross profit and carry interest
+    # expense that is a large share of revenue: interest is part of their operations, not financing
+    ie = base.get("interest_expense")
+    base["interest_in_operations"] = bool(
+        base["operating_income"] is None
+        and base["gross_profit"] is None
+        and ie
+        and ie > 0.1 * base["revenue"]
+    )
     segs = segment_lines(t, end)
     if segs:
         base["segments"] = segs

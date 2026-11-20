@@ -297,3 +297,80 @@ def test_page_tabs_checks_and_settings(facts_payload):
     changed = recalc(page.apply_grid(payload, "base", rows))
     a = next(x for x in changed["assumptions"] if x["case"] == "base" and x["driver"] == "dso")
     assert a["values"]["FY2027E"] == 90.0
+
+
+def _seg_fact(line_id, value, period, parent="", label=None):
+    return {
+        "line_item": line_id,
+        "period": period,
+        "value": value,
+        "unit": "USD",
+        "scale": 1_000_000,
+        "statement": "segments",
+        "parent": parent,
+        "line_label": label or line_id.rsplit(".", 1)[-1].title(),
+    }
+
+
+def test_imported_segment_lines_drive_revenue():
+    """Bloomberg-imported breakdowns (user.segments.revenue.*) are used when the filing has none; parts
+    under another line are not drivers; non-GAAP lines are ignored."""
+    p0, p1 = "FY 2024-01-01..2024-12-31", "FY 2025-01-01..2025-12-31"
+    facts = [
+        {"line_item": "revenue", "period": p0, "value": 90.0, "unit": "USD", "scale": 1_000_000},
+        {"line_item": "revenue", "period": p1, "value": 100.0, "unit": "USD", "scale": 1_000_000},
+        {"line_item": "equity", "period": "at 2025-12-31", "value": 50.0, "unit": "USD", "scale": 1_000_000},
+        _seg_fact("user.segments.revenue.subscription", 70.0, p0, "user.segments.h.revenue"),
+        _seg_fact("user.segments.revenue.subscription", 80.0, p1, "user.segments.h.revenue"),
+        _seg_fact("user.segments.revenue.services", 20.0, p1, "user.segments.h.revenue"),
+        _seg_fact("user.segments.revenue.cloud", 60.0, p1, "user.segments.revenue.subscription"),
+        _seg_fact("user.segments.adjusted_ebit", 40.0, p1, "user.segments.h.adjusted_results"),
+    ]
+    base = base_year(history_table(facts))
+    assert base is not None
+    assert [s["line_id"] for s in base["segments"]] == [
+        "user.segments.revenue.subscription",
+        "user.segments.revenue.services",
+    ]
+    assert base["segment_growth"]["user.segments.revenue.subscription"] == pytest.approx(
+        80 / 70 - 1, abs=1e-4
+    )
+
+
+def test_detection_for_dissimilar_companies():
+    """Retailer tagging only cost of sales: gross profit derived. Bank: no operating income, interest in
+    operations, pre-tax margin drives profit, missing lines left at zero rather than invented."""
+    p0, p1 = "FY 2024-01-01..2024-12-31", "FY 2025-01-01..2025-12-31"
+
+    def f(item, period, v):
+        return {"line_item": item, "period": period, "value": v, "unit": "USD", "scale": 1_000_000}
+
+    retail = [f("revenue", p0, 100.0), f("revenue", p1, 110.0), f("cogs", p0, 88.0), f("cogs", p1, 97.0)]
+    retail += [f("operating_income", p1, 4.0), f("equity", "at 2025-12-31", 30.0)]
+    t = history_table(retail)
+    assert t.flow("gross_profit", "2025-12-31") == pytest.approx(13.0)
+    assert "gross_margin" in required_drivers(base_year(t))
+
+    bank = [f("revenue", p0, 170.0), f("revenue", p1, 180.0), f("pretax_income", p0, 60.0)]
+    bank += [
+        f("pretax_income", p1, 72.0),
+        f("interest_expense", p1, 95.0),
+        f("equity", "at 2025-12-31", 350.0),
+    ]
+    t = history_table(bank)
+    base, rates = base_year(t), base_rates(t)
+    assert base["interest_in_operations"] is True
+    cases = {a["driver"]: a for a in default_cases(base, rates) if a["case"] == "base"}
+    assert cases["ebit_margin"]["values"]["FY2026E"] == pytest.approx((60 / 170 + 72 / 180) / 2, abs=1e-4)
+    assert cases["debt_rate"]["values"]["FY2026E"] == 0.0 and cases["cash_yield"]["values"]["FY2026E"] == 0.0
+    assert cases["nwc_pct"]["values"]["FY2026E"] == 0.0 and cases["capex_pct"]["method"].startswith(
+        "Not reported"
+    )
+    out = recalc({"schedules": {"base": base, "base_rates": rates}, "assumptions": list(cases.values())})
+    assert out["statements"]["base"]["income_statement"]["pretax_income"][1] == pytest.approx(
+        180
+        * cases["ebit_margin"]["values"]["FY2026E"]
+        * 1.03**0
+        * (1 + cases["revenue_growth"]["values"]["FY2026E"]),
+        rel=1e-3,
+    )
