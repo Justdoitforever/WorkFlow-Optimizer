@@ -681,10 +681,19 @@ def _apply_matches(
         line.parent = matched.get(line.parent, line.parent)
         parent_of[line.key] = line.parent
     under: dict[str, int] = {}
+    # a statement the run already lays out from the filing keeps that layout; the file's order is used
+    # only for statements the run has no layout for
+    laid_out = {
+        str(ln.get("statement"))
+        for ln in current_lines or []
+        if isinstance(ln.get("order"), (int, float)) and ln.get("status", "approved") != "rejected"
+    }
     layout = []
     for spec in table.layout:
         if spec["line_id"] in matched:
             continue  # the run's line keeps its place
+        if spec.get("statement") != "segments" and spec.get("statement") in laid_out:
+            continue
         parent = parent_of.get(spec["line_id"], "")
         if parent in matched.values():
             if parent not in placed:

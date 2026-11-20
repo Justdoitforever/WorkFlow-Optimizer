@@ -119,7 +119,7 @@ def test_reads_sections_and_leaves_out_forecasts_and_ratios():
 
 def test_segments_breakdowns_nesting_and_checks():
     t = table()
-    headings = [s["label"] for s in t.layout if s["style"] == "heading"]
+    headings = [s["label"] for s in t.layout if s.get("style") == "heading"]
     assert "Revenue by business breakdown" in headings
     assert "Cost of revenue by business breakdown" in headings
     assert "Revenue by prior disclosure" in headings and "Revenue by regional breakdown" in headings
@@ -218,3 +218,105 @@ def test_forecast_label_above_a_date_header_in_a_plain_table():
     ]
     t = U.read_rows(rows, "plain.xlsx / Sheet1")
     assert t is not None and [p.end for p in t.periods] == ["2024-12-31"]
+
+
+# ---------------------------------------------------------------- other industries (no company is special)
+HEAD = [
+    ["Co (CO US Equity)"],
+    ["In Millions of USD", None, None, None, "2023 A (Rep)", "2024 A (Rep)", "2025 A (Fwd)"],
+    [
+        "12 Months Ending",
+        "Field Expression",
+        "Calcrt Field",
+        "Segment Id",
+        datetime(2023, 12, 31),
+        datetime(2024, 12, 31),
+        datetime(2025, 12, 31),
+    ],
+]
+
+
+def L(label, code, *v):  # noqa: N802
+    return [label, code, "X", None, *v]
+
+
+def G(label, code, sid, *v):  # noqa: N802
+    return [label, code, "X", sid, *v]
+
+
+def test_a_bank_keeps_its_own_lines_in_its_own_order():
+    grid = HEAD + [
+        ["  Segment Breakdown"],
+        ["  Consumer Banking"],
+        G("    Revenue", SALES, "S1", 70_000, 72_000, 75_000),
+        G("    Net Income", "NET_INCOME", "S1", 21_000, 22_000, 23_000),
+        ["  Investment Bank"],
+        G("    Revenue", SALES, "S2", 86_000, 91_600, 96_000),
+        G("    Net Income", "NET_INCOME", "S2", 28_600, 36_500, 29_000),
+        ["  Company Operating Metrics"],
+        L("  Net Interest Margin (%)", "NET_INT_MARGIN", 2.7, 2.6, 2.5),
+        ["  Income Statement"],
+        L("  Total Revenue", SALES, 156_000, 163_600, 171_000),
+        L("    Net Interest Income", "IS_NET_INTEREST_INCOME", 89_000, 92_600, 95_000),
+        L("    Non-Interest Income", "IS_TOTAL_NON_INTEREST_INCOME", 67_000, 71_000, 76_000),
+        L("  Provision for Credit Losses", "IS_PROV_FOR_LOAN_LOSS", 9_300, 10_700, 11_000),
+        L("  Non-Interest Expense", "IS_TOTAL_NON_INTEREST_EXPENSE", 87_000, 91_800, 95_000),
+        L("  Pre-Tax Income", "PRETAX_INC", 60_000, 61_100, 65_000),
+        L("  Net Income", "NET_INCOME", 49_600, 58_500, 52_000),
+        ["  Condensed Balance Sheet"],
+        L("    Loans, Net", "BS_LOAN_MTG", 1_300_000, 1_320_000, 1_350_000),
+        L("    Total Assets", "BS_TOT_ASSET", 3_875_000, 4_003_000, 4_100_000),
+    ]
+    t = B.read(grid, "MODL_BANK.xlsx / Multiple Periods")
+    assert t is not None
+    props, _ = U.import_proposals([t], [], "MODL_BANK.xlsx", current_lines=[])
+    facts = [r for p in props if p.target_path == "facts[]" for r in p.proposed_value]
+    layout = [r for p in props if p.target_path == "lines[]" for r in p.proposed_value]
+    inc = S.build(facts, lines=layout)["income"]
+    shown = [(r.label, r.depth) for r in inc.rows if r.style != "ratio"]
+    assert shown[:7] == [
+        ("Total Revenue", 0),
+        ("Net Interest Income", 1),
+        ("Non-Interest Income", 1),
+        ("Provision for Credit Losses", 0),
+        ("Non-Interest Expense", 0),
+        ("Pre-Tax Income", 0),
+        ("Net Income", 0),
+    ]  # the file's order; no cost of revenue or gross profit is made up
+    assert inc.row("revenue").style == "subtotal"  # type: ignore[union-attr]
+    checks = " | ".join(t.checks)
+    assert "Revenue by segment breakdown: the 2 lines add up to the reported total in FY2023-FY2024" in checks
+    assert (
+        "Net Income by segment breakdown: the 2 lines add up to the reported total in FY2023-FY2024" in checks
+    )
+
+
+def test_a_retailer_breakdown_of_net_sales_and_two_revenue_rows():
+    grid = HEAD + [
+        ["  Regional Breakdown"],
+        ["  Net Sales"],
+        G("    United States", SALES, "R1", 176_000, 186_000, 196_000),
+        G("    International", SALES, "R2", 66_000, 68_400, 72_000),
+        ["  Company Operating Metrics"],
+        L("  Number of Warehouses", "STORE_COUNT", 871, 891, 914),
+        ["  Income Statement"],
+        L("  Total Revenue", SALES, 246_580, 259_228, 273_200),
+        L("    Net Sales", "IS_NET_SALES", 242_000, 254_400, 268_000),
+        L("    Membership Fees", "IS_MEMBERSHIP_FEES", 4_580, 4_828, 5_200),
+        L("  Merchandise Costs", COGS, 216_000, 227_000, 239_000),
+    ]
+    t = B.read(grid, "MODL_SHOP.xlsx / Multiple Periods")
+    assert t is not None
+    lines = by_key(t)
+    assert lines["revenue"].values == {0: 246_580, 1: 259_228}  # the coded total, not Net Sales
+    assert lines["user.income.net_sales"].parent == "revenue"
+    assert lines["user.segments.number_of_warehouses"].unit == "count"
+    assert "Revenue by regional breakdown: the 2 lines add up to the reported Net Sales in FY2023-FY2024" in (
+        t.checks
+    )
+    # with a filing layout for the income statement, the file's order is not proposed for it
+    props, _ = U.import_proposals(
+        [t], [], "MODL_SHOP.xlsx", current_lines=[{"line_id": "revenue", "statement": "income", "order": 0}]
+    )
+    layout = [r for p in props if p.target_path == "lines[]" for r in p.proposed_value]
+    assert layout and not [s for s in layout if s["statement"] == "income"]

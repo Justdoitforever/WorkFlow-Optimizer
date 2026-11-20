@@ -253,9 +253,16 @@ def read(rows: list[list[Any]], source: str) -> U.Table | None:
     members = _members([r for r in parsed if r.seg], cols, sheet)
     lines, layout = _plain_lines(plain, cols, sheet)
     total = {
-        m: next((ln.values for ln in lines if ln.key == m), {}) for m in ("revenue", "cogs", "gross_profit")
+        m: next((ln.values for ln in lines if ln.key == m), {})
+        for m in ("revenue", "cogs", "gross_profit", "operating_income", "net_income")
     }
-    seg_lines, seg_layout, checks = _segment_lines(members, total, periods, {ln.key for ln in lines})
+    # revenue lines a breakdown may add up to instead of total revenue (net sales, product revenue ...)
+    alts = [
+        (ln.label, ln.values)
+        for ln in lines
+        if ln.statement == "income" and not ln.standard and ln.parent == "revenue" and ln.unit == "USD"
+    ]
+    seg_lines, seg_layout, checks = _segment_lines(members, total, periods, {ln.key for ln in lines}, alts)
     lines += seg_lines
     for n, spec in enumerate(layout + seg_layout):
         spec["order"] = LAYOUT_ORDER + n
@@ -299,6 +306,20 @@ def _plain_lines(rows: list[_Row], cols: list[int], sheet: str) -> tuple[list[U.
     for r in rows:
         r.statement = _statement_of(r)
         r.std = _standard_of(r, r.statement)
+    # two rows claiming one standard row with different figures (Total Revenue and Net Sales): the row
+    # whose field code maps there keeps it, else the first; the other becomes a company line
+    claims: dict[str, list[_Row]] = {}
+    for r in rows:
+        if r.std:
+            claims.setdefault(r.std, []).append(r)
+    for std, rs in claims.items():
+        if len({tuple(sorted(r.values.items())) for r in rs}) < 2:
+            continue
+        by_code = [r for r in rs if CASH_FLOW_CODES.get(r.code.upper(), CODES.get(r.code.upper())) == std]
+        winner = (by_code or rs)[0]
+        for r in rs:
+            if r.values != winner.values:
+                r.std = None
     # the same figure in two places: keep the last
     ident: dict[int, tuple[Any, ...]] = {}
     last: dict[tuple[Any, ...], _Row] = {}
@@ -360,6 +381,12 @@ def _plain_lines(rows: list[_Row], cols: list[int], sheet: str) -> tuple[list[U.
                 mnemonic=r.code,
             )
         )
+        line_statement = U.STD_STATEMENT.get(r.std, r.statement) if r.std else r.statement
+        if r.statement in STANDARD_STATEMENTS and line_statement == r.statement:
+            layout.append(
+                {"line_id": key, "statement": r.statement, "label": r.label, "depth": depth}
+                | ({} if r.std else {"style": "item"})  # a standard row keeps its own style (subtotals)
+            )
         if r.statement == "segments" and not r.std:
             title = r.section_title or "Company figures"
             if title not in heading_for:
@@ -422,30 +449,36 @@ def _close(a: float, b: float) -> bool:
 
 
 def _partitions(
-    members: list[_Member], total: dict[int, float]
-) -> tuple[list[list[_Member]], dict[str, list[_Member]], list[_Member]]:
-    """Breakdowns that add up to total revenue (consecutive segments first), segments that add up to
-    another segment, and what is left."""
+    members: list[_Member], totals: list[tuple[str, dict[int, float]]]
+) -> tuple[
+    list[list[_Member]], dict[str, list[_Member]], list[_Member], dict[int, tuple[str, dict[int, float]]]
+]:
+    """Breakdowns that add up to a revenue total (total revenue first, then other revenue lines such as net
+    sales; consecutive segments first), segments that add up to another segment, what is left, and which
+    total each breakdown adds up to (by ``id`` of the group)."""
     tops = [m for m in members if not m.parent and m.values.get("revenue")]
-    years = sorted(total, reverse=True)
     groups: list[list[_Member]] = []
+    against: dict[int, tuple[str, dict[int, float]]] = {}
     remaining = list(tops)
-    for y in years:
-        while True:
-            cand = [m for m in remaining if y in m.values["revenue"]]
-            found: list[_Member] | None = None
-            for size in range(2, len(cand) + 1):
-                for s in range(len(cand) - size + 1):
-                    w = cand[s : s + size]
-                    if _close(sum(m.values["revenue"][y] for m in w), total[y]):
-                        found = w
+    for name, total in totals:
+        for y in sorted(total, reverse=True):
+            while True:
+                cand = [m for m in remaining if y in m.values["revenue"]]
+                found: list[_Member] | None = None
+                for size in range(2, len(cand) + 1):
+                    for s in range(len(cand) - size + 1):
+                        w = cand[s : s + size]
+                        if _close(sum(m.values["revenue"][y] for m in w), total[y]):
+                            found = w
+                            break
+                    if found:
                         break
-                if found:
+                if not found:
                     break
-            if not found:
-                break
-            groups.append(found)
-            remaining = [m for m in remaining if m not in found]
+                groups.append(found)
+                against[id(found)] = (name, total)
+                remaining = [m for m in remaining if m not in found]
+    years = sorted({y for _, t in totals for y in t}, reverse=True)
     nested: dict[str, list[_Member]] = {}
     grouped = [m for g in groups for m in g]
     for y in years:
@@ -466,7 +499,7 @@ def _partitions(
                     nested[p.seg] = list(hit)
                     remaining = [m for m in remaining if m not in hit]
                     break
-    return groups, nested, remaining
+    return groups, nested, remaining, against
 
 
 def _years(periods: list[U.Period], ks: list[int]) -> str:
@@ -477,10 +510,14 @@ def _years(periods: list[U.Period], ks: list[int]) -> str:
 
 
 def _segment_lines(
-    members: dict[str, _Member], total: dict[str, dict[int, float]], periods: list[U.Period], taken: set[str]
+    members: dict[str, _Member],
+    total: dict[str, dict[int, float]],
+    periods: list[U.Period],
+    taken: set[str],
+    alts: list[tuple[str, dict[int, float]]] = (),  # type: ignore[assignment]
 ) -> tuple[list[U.Line], list[dict[str, Any]], list[str]]:
     ordered = sorted(members.values(), key=lambda m: m.order)
-    groups, nested, rest = _partitions(ordered, total.get("revenue", {}))
+    groups, nested, rest, against = _partitions(ordered, [("revenue", total.get("revenue", {})), *alts])
     children: dict[str, list[_Member]] = {}
     for m in ordered:
         if m.parent and m.parent in members:
@@ -565,7 +602,10 @@ def _segment_lines(
             for m in g:
                 add(m, 1, "")
             tot = total.get(ms)
-            if tot and g is not leftover:
+            name, alt = against.get(id(g), ("revenue", {}))
+            if ms == "revenue" and name != "revenue":
+                checks.append(_group_check(heading, g, ms, alt, periods, name))
+            elif tot and g is not leftover:
                 checks.append(_group_check(heading, [m for m in g if ms in m.values], ms, tot, periods))
             elif tot:
                 checks.append(_coverage(heading, [m for m in g if ms in m.values], ms, tot, periods))
@@ -573,14 +613,23 @@ def _segment_lines(
 
 
 def _group_check(
-    heading: str, g: list[_Member], ms: str, tot: dict[int, float], periods: list[U.Period]
+    heading: str,
+    g: list[_Member],
+    ms: str,
+    tot: dict[int, float],
+    periods: list[U.Period],
+    total_name: str = "",
 ) -> str:
     full = [y for y in tot if g and all(y in m.values[ms] for m in g)]
     ok = [y for y in full if _close(sum(m.values[ms][y] for m in g), tot[y])]
     bad = [y for y in full if y not in ok]
-    text = f"{heading}: the {len(g)} lines add up to the reported total in {_years(periods, ok)}"
+    what = f"the reported {total_name}" if total_name else "the reported total"
+    if ok:
+        text = f"{heading}: the {len(g)} lines add up to {what} in {_years(periods, ok)}"
+    else:
+        text = f"{heading}: the {len(g)} lines don't add up to {what}"
     if bad:
-        text += "; not in " + ", ".join(
+        text += ("; not in " if ok else ": ") + ", ".join(
             f"{_years(periods, [y])} ({sum(m.values[ms][y] for m in g) / tot[y]:.1%})" for y in sorted(bad)
         )
     return text
