@@ -139,3 +139,64 @@ def test_set_rate_updates_table_and_readout():
     assert "11.50%" in text  # 4% + 1.5 x 5% (no size premium by default)
     blank = page.set_rate(rows, "target_debt_weight", None)
     assert page.rate_values(blank)[page.RATE_KEYS.index("target_debt_weight")] is None
+
+
+# ------------------------------------------------------------------ live recompute
+def _form_from(payload, forecast):
+    from app.pages import stage5_valuation as page
+
+    return page.form_values(payload, forecast)
+
+
+def test_recompute_writes_valuation_then_settles():
+    from app.pages import stage5_valuation as page
+    from tests.unit.stage5.test_valuation_engine import forecast
+
+    f = forecast()
+    form = _form_from({}, f)
+    form["price"], form["price_date"], form["price_source"] = 40.0, "2026-01-01", "test"
+    first, msg = page.recompute(form, {}, f)
+    assert first is not None and first["results"] and msg.startswith("Updated.")
+    # round trip: the form rebuilt from the new payload gives the same valuation -> no write (no loop)
+    again, _ = page.recompute(_form_from(first, f), first, f)
+    assert again is None
+
+
+def test_recompute_reacts_to_a_slider_change():
+    from app.pages import stage5_valuation as page
+    from tests.unit.stage5.test_valuation_engine import forecast
+
+    f = forecast()
+    form = _form_from({}, f)
+    form["price"], form["price_date"], form["price_source"] = 40.0, "2026-01-01", "test"
+    base, _ = page.recompute(form, {}, f)
+    form = _form_from(base, f)
+    form["rates"] = page.set_rate(form["rates"], "beta", 1.8)  # what the beta slider does
+    higher, _ = page.recompute(form, base, f)
+    assert higher is not None
+    assert higher["inputs"]["beta"]["value"] == 1.8
+    assert higher["results"]["weighted_value"] < base["results"]["weighted_value"]  # higher beta, lower value
+
+
+def test_recompute_without_forecast_explains():
+    from app.pages import stage5_valuation as page
+
+    merged, msg = page.recompute({}, {}, {})
+    assert merged is None and "approve Stage 4" in msg
+
+
+def test_live_callback_is_wired(db_url, monkeypatch):
+    monkeypatch.setenv("ERW_DB_URL", db_url)
+    from app.main import create_app
+    from app.services import _factory
+
+    _factory.cache_clear()
+    app = create_app()
+    live = [
+        cb
+        for cb in app.callback_map.values()
+        if any(i["id"] == "val-rates" for i in cb["inputs"])
+        and any(i["id"] == "val-price" for i in cb["inputs"])
+    ]
+    assert live, "no callback recomputes on input changes"
+    _factory.cache_clear()

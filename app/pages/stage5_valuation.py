@@ -10,6 +10,12 @@ Results: summary tiles, football field, method values per case, the DCF schedule
 sensitivity heatmaps, the reverse DCF, the value bridge vs the previous valuation, and the checks (with an
 override reason for any that fail).
 
+Results update live: any input change (sliders, boxes, tables, price, weights, bridge, peers, overrides)
+recomputes the valuation into the draft payload, which redraws the results. The compute is fast (tens of
+ms) and deterministic, so the loop payload -> form -> recompute stops as soon as the result is unchanged.
+Calculate valuation stays as an explicit recalculate. Only a draft is recomputed; an approved version is
+left as it is.
+
 Stage 5 owns the discount rate, capital structure and terminal value. They are set with sliders and boxes
 at the top of the work area (live cost of equity / WACC readout); the sliders write into the rates table
 below, which holds each input's source, so Calculate reads one record.
@@ -27,7 +33,7 @@ from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html, no_updat
 
 from app.components import valuation_charts as charts
 from app.components.stage_panel import pid
-from app.services import session_factory
+from app.services import session_factory, workflow
 from erw.domain.models import StageId
 from erw.engine import discount as disc
 from erw.engine import valuation as val
@@ -1060,8 +1066,9 @@ def work_area() -> html.Div:
     return html.Div(
         [
             html.Small(
-                "Calculate writes the valuation into this stage's draft; press Save draft on the review-gate "
-                "bar to keep it. The JSON is under “Advanced” below.",
+                "Results update as you change any input (sliders, boxes, tables); Calculate valuation "
+                "recalculates on demand. Press Save draft on the review-gate bar to keep them. "
+                "The JSON is under “Advanced” below.",
                 className="erw-hint d-block mb-3",
             ),
             rates_panel(),
@@ -1213,6 +1220,32 @@ def rate_readout(rows: list[dict[str, Any]]) -> list[Any]:
     ]
 
 
+# ------------------------------------------------------------------ live recompute (pure, tested)
+def recompute(
+    form: dict[str, Any],
+    payload: dict[str, Any],
+    forecast: dict[str, Any],
+    prev: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any] | None, str]:
+    """The draft payload with the valuation recomputed from the form, or None when nothing changed.
+
+    Returns (new payload or None, message). None means "leave the payload alone", which is what stops the
+    payload -> form -> recompute loop."""
+    if not forecast:
+        return None, "No approved forecast: approve Stage 4 first."
+    out = val.compute(forecast, inputs_from_form(form, forecast), prev)
+    merged = {**payload, **out}
+    fails = sum(c["status"] == "fail" for c in out["checks"])
+    msg = (
+        f"Updated. {fails} check{'s' if fails != 1 else ''} failing."
+        if fails
+        else "Updated. All checks pass."
+    ) + " Press Save draft to keep it."
+    if json.dumps(merged, sort_keys=True, default=str) == json.dumps(payload, sort_keys=True, default=str):
+        return None, msg
+    return merged, msg
+
+
 # ------------------------------------------------------------------ callbacks
 FORM_IDS = [
     ("price", "value"),
@@ -1331,6 +1364,45 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             else "Calculated. All checks pass."
         )
         return json.dumps(merged, indent=2, default=str), msg + " Press Save draft to keep it."
+
+    @app.callback(
+        Output(payload_id, "value", allow_duplicate=True),
+        Output(f"{P}-msg", "children", allow_duplicate=True),
+        Output(f"{P}-results", "children", allow_duplicate=True),
+        *[Input(f"{P}-{i}", prop) for i, prop in FORM_IDS],
+        State(payload_id, "value"),
+        State(inherited_id, "children"),
+        State("research-run", "value"),
+        prevent_initial_call=True,
+    )
+    def _live(*args):  # type: ignore[no-untyped-def]
+        """Recompute on every input change (sliders write the rates table, so they count too) and draw
+        the results here: Dash does not re-run ``_render`` for a payload this callback wrote, because
+        that would close the loop payload -> form -> recompute."""
+        form = dict(zip(FORM_KEYS, args[: len(FORM_KEYS)], strict=True))
+        payload_text, inherited_text, run_id = args[len(FORM_KEYS) :]
+        if not run_id or payload_text is None:
+            return no_update, no_update, no_update
+        try:
+            if workflow().status(run_id, STAGE) != "draft":
+                return no_update, "Not a draft: start a new draft to change the valuation.", no_update
+        except Exception:  # noqa: BLE001 - no run or stage yet: nothing to recompute
+            return no_update, no_update, no_update
+        inherited = load(inherited_text)
+        forecast = inherited.get(StageId.FORECAST.key) or {}
+        ticker = ((inherited.get(StageId.BRIEF.key) or {}).get("company") or {}).get("ticker", "")
+        try:
+            prev = previous_valuation(ticker, run_id)
+        except Exception:  # noqa: BLE001 - the bridge is optional; never block on it
+            prev = None
+        payload = load(payload_text)
+        try:
+            merged, msg = recompute(form, payload, forecast, prev)
+        except Exception as exc:  # noqa: BLE001 - half-typed inputs: show, don't crash
+            return no_update, f"Not updated: {exc}", no_update
+        if merged is None:
+            return no_update, msg, results(payload) if payload.get("results") else no_update
+        return json.dumps(merged, indent=2, default=str), msg, results(merged)
 
     @app.callback(
         Output({"type": SL, "key": ALL}, "value"),
