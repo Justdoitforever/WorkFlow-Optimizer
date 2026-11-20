@@ -362,15 +362,19 @@ def rows_from_views(views: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for metric, unit in (("wacc", "pct"), ("terminal_growth", "pct"), ("exit_multiple", "x")):
             if _f(v.get(metric)) is None:
                 continue
+            # each input's own page and sentence when the extractor gives them, else the view's
+            page = v.get(f"{metric}_page") or v.get("valuation_method_page") or v.get("page")
+            quote = (v.get("field_quotes") or {}).get(metric) or v.get("valuation_method") or v.get("quote")
             out.append(
                 {
-                    **{k: v.get(k) for k in ("broker", "doc_id", "doc_title", "report_date", "page")},
+                    **{k: v.get(k) for k in ("broker", "doc_id", "doc_title", "report_date")},
+                    "page": page,
                     "source_kind": "broker",
                     "metric": metric,
                     "period": "",
                     "value": v[metric],
                     "unit": unit,
-                    "quote": str(v.get("valuation_method") or v.get("quote") or "")[:200],
+                    "quote": str(quote or "")[:200],
                 }
             )
     return out

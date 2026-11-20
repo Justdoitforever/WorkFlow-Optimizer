@@ -220,3 +220,21 @@ def test_stage5_rates_from_broker_views():
 def test_single_broker_wording():
     c = cons.consensus("growth_y1", BROKERS[:1], PERIODS, 4, AS_OF)
     assert "(one broker only: DB 10.0%)" in cons.why(c)
+
+
+def test_stage5_rows_cite_each_inputs_own_page():
+    view = {
+        "broker": "Deutsche Bank",
+        "report_date": "2026-09-11",
+        "page": 1,
+        "wacc": 0.12,
+        "wacc_page": 3,
+        "terminal_growth": 0.02,
+        "valuation_method_page": 3,
+        "valuation_method": "DCF",
+        "field_quotes": {"wacc": "Our DCF is based on a WACC of 12%"},
+    }
+    rows = {r["metric"]: r for r in cons.rows_from_views([view])}
+    assert rows["wacc"]["page"] == 3 and rows["wacc"]["quote"].startswith("Our DCF")
+    assert rows["terminal_growth"]["page"] == 3 and rows["terminal_growth"]["quote"] == "DCF"
+    assert cons.rows_from_views([{**view, "wacc_page": None, "valuation_method_page": None}])[0]["page"] == 1
