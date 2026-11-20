@@ -16,6 +16,7 @@ dependencies = [
     "alembic>=1.13",
     "openpyxl>=3.1.5",
     "dash-ag-grid>=35.3.0",
+    "reportlab>=5.1.0",
 ]
 
 [dependency-groups]

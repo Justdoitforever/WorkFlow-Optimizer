@@ -19,6 +19,7 @@ from app.components.report_view import report_view
 from app.services import session_factory
 from erw.domain.models import StageId
 from erw.export.excel import master_model_xlsx, model_filename, report_filename, report_markdown
+from erw.export.report_pdf import report_pdf
 from erw.services import coverage as cov
 
 P = "cov"
@@ -343,7 +344,11 @@ def _report_card(co: cov.Company, run: cov.CompletedRun) -> list[Any]:
                 ]
             ),
             html.Div(
-                [picker, _dl_button("report", run.run.run_id, "Download report", "bi-download", at="viewer")],
+                [
+                    picker,
+                    _dl_button("report", run.run.run_id, "Markdown", "bi-download", at="viewer"),
+                    _dl_button("report_pdf", run.run.run_id, "PDF", "bi-file-earmark-pdf", at="viewer"),
+                ],
                 className="d-flex gap-2 align-items-center",
             ),
         ],
@@ -415,6 +420,17 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         co, run = found
         if trig["kind"] == "model":
             return dcc.send_bytes(master_model_xlsx(co, run), model_filename(co, run))
+        if trig["kind"] == "report_pdf":
+            meta = (
+                f"{co.name} ({co.ticker}) · completed {run.approved_at:%d %b %Y} · "
+                f"model v{run.model_version} · approved by {run.approved_by or '-'}"
+                if run.approved_at
+                else ""
+            )
+            return dcc.send_bytes(
+                report_pdf(run.view, co.name, co.ticker, meta),
+                report_filename(co, run).removesuffix(".md") + ".pdf",
+            )
         return dict(content=report_markdown(co, run), filename=report_filename(co, run), type="text/markdown")
 
     @app.callback(

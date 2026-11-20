@@ -1,0 +1,519 @@
+"""Stage 6 report editor logic (blueprint 2.2 F, 6.2). Pure functions on the Stage 6 payload (dicts).
+
+* Sections: the report is edited as a title plus sections (``sections`` in the payload). Older payloads
+  only have ``report_doc``; :func:`ensure_sections` splits it into sections once (on "## " headings, else
+  on paragraphs that open with a bold lead such as ``**View.**``). :func:`assemble` rebuilds
+  ``report_doc`` from the sections so every reader of ``report_doc`` (Coverage, exports) keeps working.
+* Claims: a claim tags an exact sentence of a section (``claim.section_id`` + ``claim.text``).
+  :func:`highlight` marks tagged sentences for the preview; :func:`unanchored_claims` lists tagged text
+  that no longer appears in its section.
+* Checks: :func:`editor_checks` lists what blocks approval or needs a look: unsupported claims, unanswered
+  key questions, numbers in the text that do not match the approved valuation, missing disclaimer, decision
+  scorecard result.
+* Insert helpers: Markdown tables built only from approved Stage 3-5 outputs, each returned with the
+  claims that tag its numbers.
+"""
+
+from __future__ import annotations
+
+import html
+import re
+from dataclasses import dataclass, field
+from typing import Any
+from uuid import uuid4
+
+from erw.domain.models import ClaimType, StageId
+from erw.domain.stages import STAGES
+from erw.services import scorecard as sc
+
+DEFAULT_SECTIONS = [
+    "Summary & view",
+    "Key questions",
+    "Thesis",
+    "Valuation",
+    "Earnings quality",
+    "Risks & thesis breaks",
+    "Catalysts",
+    "Pre-mortem",
+]
+CLAIM_TYPES = [c.value for c in ClaimType]
+REF_STAGES = {
+    "stage3:history": "Stage 3 history (approved)",
+    "stage4:forecast": "Stage 4 forecast (approved)",
+    "stage5:valuation": "Stage 5 valuation (approved)",
+    "stage2:business": "Stage 2 business (approved)",
+    "stage1:brief": "Stage 1 brief (approved)",
+}
+
+
+def new_id() -> str:
+    return f"sec_{uuid4().hex[:8]}"
+
+
+# ------------------------------------------------------------------ sections <-> report_doc
+_BOLD_LEAD = re.compile(r"^\*\*(?P<title>[^*\n]{2,60}?)[.:]?\*\*\s*(?P<rest>.*)", re.S)
+
+
+def split_report_doc(doc: str) -> tuple[str, list[dict[str, str]]]:
+    """(title, sections) from a Markdown report. Headings "## X" start sections; otherwise paragraphs
+    that open with a bold lead ("**Risks.** ...") do. Text before the first section is "Summary"."""
+    lines = (doc or "").strip().splitlines()
+    title = ""
+    if lines and lines[0].startswith("# "):
+        title = lines[0][2:].strip()
+        lines = lines[1:]
+    body = "\n".join(lines).strip()
+    if not body:
+        return title, []
+    sections: list[dict[str, str]] = []
+    if re.search(r"^## ", body, re.M):
+        current: dict[str, str] | None = None
+        intro: list[str] = []
+        for line in body.splitlines():
+            if line.startswith("## "):
+                current = {"id": new_id(), "title": line[3:].strip(), "body": ""}
+                sections.append(current)
+            elif current is None:
+                intro.append(line)
+            else:
+                current["body"] += line + "\n"
+        if "\n".join(intro).strip():
+            sections.insert(0, {"id": new_id(), "title": "Summary", "body": "\n".join(intro).strip()})
+    else:
+        current = None
+        for para in re.split(r"\n\s*\n", body):
+            m = _BOLD_LEAD.match(para.strip())
+            if m:
+                current = {"id": new_id(), "title": m["title"].strip().rstrip("."), "body": m["rest"].strip()}
+                sections.append(current)
+            elif current is None:
+                current = {"id": new_id(), "title": "Summary", "body": para.strip()}
+                sections.append(current)
+            else:
+                current["body"] = (current["body"] + "\n\n" + para.strip()).strip()
+    for i, s in enumerate(sections, start=1):
+        s["body"] = s["body"].strip()
+        s["id"] = f"s{i}"  # stable ids: the same report_doc always splits into the same ids
+    return title, sections
+
+
+def ensure_sections(view: dict[str, Any], company: str = "") -> dict[str, Any]:
+    """Payload with ``sections`` (and ``report_title``) filled: split from ``report_doc`` for older
+    payloads, or the default outline for an empty report. Returns a new dict."""
+    out = dict(view or {})
+    if out.get("sections"):
+        return out
+    title, sections = split_report_doc(out.get("report_doc") or "")
+    if not sections:
+        sections = [{"id": f"s{i}", "title": t, "body": ""} for i, t in enumerate(DEFAULT_SECTIONS, start=1)]
+    out["sections"] = sections
+    out["report_title"] = (
+        out.get("report_title") or title or (f"{company}: research report" if company else "")
+    )
+    return out
+
+
+def assemble(view: dict[str, Any]) -> str:
+    """``report_doc`` Markdown from the title and sections (empty sections are left out)."""
+    parts = []
+    if (view.get("report_title") or "").strip():
+        parts.append(f"# {view['report_title'].strip()}")
+    for s in view.get("sections") or []:
+        body = (s.get("body") or "").strip()
+        if body:
+            parts.append(f"## {s.get('title', '').strip()}\n\n{body}")
+    return "\n\n".join(parts).strip() + ("\n" if parts else "")
+
+
+def with_doc(view: dict[str, Any]) -> dict[str, Any]:
+    """Payload with ``report_doc`` rebuilt from the sections (only when there are sections)."""
+    out = dict(view)
+    if out.get("sections"):
+        out["report_doc"] = assemble(out)
+    return out
+
+
+def move_section(view: dict[str, Any], sid: str, delta: int) -> dict[str, Any]:
+    out = dict(view)
+    secs = list(out.get("sections") or [])
+    idx = next((i for i, s in enumerate(secs) if s.get("id") == sid), None)
+    if idx is None:
+        return out
+    j = max(0, min(len(secs) - 1, idx + delta))
+    secs.insert(j, secs.pop(idx))
+    out["sections"] = secs
+    return with_doc(out)
+
+
+def remove_section(view: dict[str, Any], sid: str) -> dict[str, Any]:
+    out = dict(view)
+    out["sections"] = [s for s in out.get("sections") or [] if s.get("id") != sid]
+    out["claims"] = [c for c in out.get("claims") or [] if c.get("section_id") != sid]
+    return with_doc(out)
+
+
+def add_section(view: dict[str, Any], title: str, body: str = "") -> tuple[dict[str, Any], str]:
+    out = dict(view)
+    sid = new_id()
+    out["sections"] = [
+        *(out.get("sections") or []),
+        {"id": sid, "title": title.strip() or "New section", "body": body},
+    ]
+    return with_doc(out), sid
+
+
+def section_by_title(view: dict[str, Any], title: str) -> dict[str, Any] | None:
+    t = title.lower()
+    return next((s for s in view.get("sections") or [] if str(s.get("title", "")).lower() == t), None)
+
+
+def append_to_section(view: dict[str, Any], title: str, text: str) -> tuple[dict[str, Any], str]:
+    """Append ``text`` to the section titled ``title`` (created at the end if missing)."""
+    out = dict(view)
+    secs = [dict(s) for s in out.get("sections") or []]
+    target = next((s for s in secs if str(s.get("title", "")).lower() == title.lower()), None)
+    if target is None:
+        out["sections"] = secs
+        return add_section(out, title, text)
+    target["body"] = ((target.get("body") or "").rstrip() + "\n\n" + text).strip()
+    out["sections"] = secs
+    return with_doc(out), str(target["id"])
+
+
+# ------------------------------------------------------------------ claims
+def tag_claim(
+    view: dict[str, Any], section_id: str, text: str, claim_type: str, refs: list[str]
+) -> tuple[dict[str, Any], str]:
+    """Add a claim tagging ``text`` in a section. Returns (payload, error message or "")."""
+    text = " ".join((text or "").split())
+    if not text:
+        return view, "Paste the sentence to tag."
+    sec = next((s for s in view.get("sections") or [] if s.get("id") == section_id), None)
+    if sec is None:
+        return view, "Pick the section the sentence is in."
+    if text not in " ".join((sec.get("body") or "").split()):
+        return view, "That exact text is not in the section; copy it from the section text."
+    if claim_type not in CLAIM_TYPES:
+        claim_type = ClaimType.AI_GENERATED.value
+    out = dict(view)
+    out["claims"] = [
+        *(out.get("claims") or []),
+        {
+            "text": text,
+            "claim_type": claim_type,
+            "evidence_ids": [r for r in refs if r.startswith("http")],
+            "object_refs": [r for r in refs if not r.startswith("http")],
+            "section_id": section_id,
+        },
+    ]
+    return out, ""
+
+
+def unanchored_claims(view: dict[str, Any]) -> list[int]:
+    """Indexes of claims tied to a section whose text no longer contains the claim."""
+    bodies = {s.get("id"): " ".join((s.get("body") or "").split()) for s in view.get("sections") or []}
+    out = []
+    for i, c in enumerate(view.get("claims") or []):
+        sid = c.get("section_id") or ""
+        if sid and " ".join(str(c.get("text", "")).split()) not in bodies.get(sid, ""):
+            out.append(i)
+    return out
+
+
+def highlight(body: str, claims: list[dict[str, Any]]) -> str:
+    """Section Markdown with tagged sentences wrapped in ``<mark class="erw-hl erw-hl-<type>">``. The
+    body is HTML-escaped first so only these marks are HTML (render with dangerously_allow_html)."""
+    text = html.escape(body or "", quote=False)
+    for c in sorted(claims, key=lambda c: -len(str(c.get("text", "")))):
+        t = html.escape(" ".join(str(c.get("text", "")).split()), quote=False)
+        if not t:
+            continue
+        ct = str(c.get("claim_type") or "ai_generated")
+        pattern = r"\s+".join(re.escape(w) for w in t.split())
+        open_tag = f'<mark class="erw-hl erw-hl-{ct}" title="{ct.replace("_", " ")}">'
+        m = re.search(pattern, text)
+        if m and "<mark" not in text[max(0, m.start() - 60) : m.start()]:
+            text = text[: m.start()] + open_tag + m.group(0) + "</mark>" + text[m.end() :]
+    return text
+
+
+# ------------------------------------------------------------------ evidence options
+_URL = re.compile(r"https?://[^\s\"'<>)\]]+")
+
+
+def evidence_options(inherited: dict[str, Any]) -> list[dict[str, str]]:
+    """Evidence choices: the approved upstream stage outputs, then every source URL they cite."""
+    opts = [
+        {"label": label, "value": ref} for ref, label in REF_STAGES.items() if ref.split(":")[1] in inherited
+    ]
+    seen: set[str] = set()
+    text = repr(inherited)
+    for url in _URL.findall(text):
+        url = url.rstrip(".,;'\\")
+        if url not in seen:
+            seen.add(url)
+            short = url.split("//", 1)[-1]
+            opts.append({"label": short if len(short) < 70 else short[:67] + "…", "value": url})
+    return opts
+
+
+# ------------------------------------------------------------------ number check
+_MONEY = re.compile(r"\$\s?(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)(?!\s?[BbMmKkTt%])")
+_KEYWORDS = re.compile(r"\b(value|target|price|fair|worth|per share)\b", re.I)
+
+
+def approved_values(valuation: dict[str, Any], forecast: dict[str, Any], view: dict[str, Any]) -> list[float]:
+    vals: list[float] = []
+    for v in (
+        sc.share_price(valuation),
+        sc.weighted_value(valuation, forecast),
+        *(sc.case_value(valuation, c) for c in ("base", "upside", "downside")),
+    ):
+        if v is not None:
+            vals.append(float(v))
+    for row in valuation.get("football_field") or []:
+        if isinstance(row, dict):
+            for k in ("low", "high", "blended"):
+                if isinstance(row.get(k), (int, float)):
+                    vals.append(float(row[k]))
+    for m in valuation.get("methods") or []:
+        if isinstance(m, dict) and isinstance(m.get("value_per_share"), (int, float)):
+            vals.append(float(m["value_per_share"]))
+    if isinstance(view.get("price_target"), (int, float)):
+        vals.append(float(view["price_target"]))
+    for x in view.get("fair_value_range") or []:
+        if isinstance(x, (int, float)):
+            vals.append(float(x))
+    return vals
+
+
+def number_mismatches(
+    view: dict[str, Any], valuation: dict[str, Any], forecast: dict[str, Any]
+) -> list[tuple[str, float]]:
+    """Per-share dollar amounts in sentences about value / target / price that match no approved
+    valuation figure (within 1% or $0.50). Returns (section title, amount)."""
+    known = approved_values(valuation, forecast, view)
+    if not known:
+        return []
+    out = []
+    for s in view.get("sections") or []:
+        for sentence in re.split(r"(?<=[.!?])\s+|\n", s.get("body") or ""):
+            if not _KEYWORDS.search(sentence):
+                continue
+            for m in _MONEY.finditer(sentence):
+                amount = float(m.group(1).replace(",", ""))
+                if amount < 1:
+                    continue
+                if not any(abs(amount - k) <= max(0.5, 0.01 * k) for k in known):
+                    out.append((str(s.get("title", "")), amount))
+    return out
+
+
+# ------------------------------------------------------------------ checks
+@dataclass
+class Check:
+    level: str  # "block" | "warn" | "ok" | "info"
+    text: str
+    target: str = ""  # section id / "claims" / "questions" / "fields"
+
+
+@dataclass
+class EditorChecks:
+    items: list[Check] = field(default_factory=list)
+
+    @property
+    def blocking(self) -> list[Check]:
+        return [c for c in self.items if c.level == "block"]
+
+
+def editor_checks(view: dict[str, Any], inherited: dict[str, Any]) -> EditorChecks:
+    """Everything the checks panel shows. "block" items are exactly the Stage 6 approval issues."""
+    spec = STAGES[StageId.VIEW]
+    out = EditorChecks()
+    issues = list(spec.approval_issues(view))
+    ctx_fn = getattr(spec, "context_issues", None)
+    if ctx_fn is not None:
+        try:
+            model = spec.parse(view)
+            issues += list(ctx_fn(model, inherited))
+        except Exception:  # noqa: BLE001 - invalid payload is already reported by approval_issues
+            pass
+    for text in issues:
+        target = "claims" if "claim" in text else "questions" if "question" in text else "fields"
+        out.items.append(Check("block", text, target))
+    claims = view.get("claims") or []
+    for i in unanchored_claims(view):
+        out.items.append(
+            Check(
+                "warn",
+                f"Claim {i + 1} text is no longer in its section: '{str(claims[i].get('text', ''))[:50]}'",
+                "claims",
+            )
+        )
+    valuation = inherited.get(StageId.VALUATION.key) or {}
+    forecast = inherited.get(StageId.FORECAST.key) or {}
+    for title, amount in number_mismatches(view, valuation, forecast):
+        out.items.append(
+            Check("warn", f"${amount:,.2f} in '{title}' matches no approved Stage 5 value", "sections")
+        )
+    brief = inherited.get(StageId.BRIEF.key) or {}
+    rules = brief.get("decision_rules") or []
+    if rules:
+        results = sc.evaluate(rules, valuation, forecast)
+        out.items.append(Check("info", "Scorecard: " + sc.summary(results), "fields"))
+    untagged = [
+        s
+        for s in view.get("sections") or []
+        if (s.get("body") or "").strip() and not any(c.get("section_id") == s.get("id") for c in claims)
+    ]
+    if untagged:
+        names = ", ".join(str(s.get("title", "")) for s in untagged[:4])
+        out.items.append(Check("info", f"No tagged claims yet in: {names}", "sections"))
+    if not out.items or not out.blocking:
+        out.items.insert(0, Check("ok", "Nothing blocks approval.", ""))
+    return out
+
+
+# ------------------------------------------------------------------ insert helpers
+def _money(v: float | None) -> str:
+    return f"${v:,.2f}" if v is not None else "-"
+
+
+def valuation_table(inherited: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+    """Markdown table of value per case, weighted value and price, with its claims ("" if no data)."""
+    val = inherited.get(StageId.VALUATION.key) or {}
+    fc = inherited.get(StageId.FORECAST.key) or {}
+    weights = {str(k).lower(): v for k, v in (fc.get("case_weights") or {}).items()}
+    rows = []
+    for case in ("base", "upside", "downside"):
+        v = sc.case_value(val, case)
+        if v is not None:
+            w = weights.get(case)
+            rows.append(
+                f"| {case.title()} | {f'{w:.0%}' if isinstance(w, (int, float)) else '-'} | {_money(v)} |"
+            )
+    if not rows:
+        return "", []
+    weighted, price = sc.weighted_value(val, fc), sc.share_price(val)
+    lines = ["| Case | Weight | Value per share |", "|---|---|---|", *rows]
+    if weighted is not None:
+        lines.append(f"| **Probability-weighted** | 100% | **{_money(weighted)}** |")
+    text = "\n".join(lines)
+    claims = []
+    if weighted is not None and price:
+        sentence = (
+            f"Probability-weighted value is {_money(weighted)} per share vs a {_money(price)} price "
+            f"({weighted / price - 1:+.0%})."
+        )
+        text += "\n\n" + sentence
+        claims.append(
+            {
+                "text": sentence,
+                "claim_type": ClaimType.ANALYST_ASSUMPTION.value,
+                "object_refs": ["stage5:valuation"],
+                "evidence_ids": [],
+            }
+        )
+    return text, claims
+
+
+def scenario_table(inherited: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+    """Revenue and operating income by case for the forecast years, from the approved forecast."""
+    fc = inherited.get(StageId.FORECAST.key) or {}
+    stmts = fc.get("statements") or {}
+    if not isinstance(stmts, dict) or not stmts:
+        return "", []
+    lines: list[str] = []
+    years: list[str] = []
+    for case, by_year in stmts.items():
+        if not isinstance(by_year, dict):
+            continue
+        rows = {y: r for y, r in by_year.items() if isinstance(r, dict)}
+        if not rows:
+            continue
+        if not years:
+            years = list(rows)[:6]
+            lines = ["| Case | Item | " + " | ".join(years) + " |", "|---|---|" + "---|" * len(years)]
+        for item in ("revenue", "ebit", "operating_income", "fcf"):
+            if any(item in rows.get(y, {}) for y in years):
+                vals = [rows.get(y, {}).get(item) for y in years]
+                cells = [f"{v:,.0f}" if isinstance(v, (int, float)) else "-" for v in vals]
+                lines.append(
+                    f"| {case.title()} | {item.replace('_', ' ')} ($m) | " + " | ".join(cells) + " |"
+                )
+    if len(lines) <= 2:
+        return "", []
+    weights = fc.get("case_weights") or {}
+    text = "\n".join(lines)
+    claims = []
+    if weights:
+        parts = ", ".join(f"{k} {v:.0%}" for k, v in weights.items() if isinstance(v, (int, float)))
+        sentence = f"Forecast case weights are {parts}."
+        text += "\n\n" + sentence
+        claims.append(
+            {
+                "text": sentence,
+                "claim_type": ClaimType.ANALYST_ASSUMPTION.value,
+                "object_refs": ["stage4:forecast"],
+                "evidence_ids": [],
+            }
+        )
+    return text, claims
+
+
+def key_financials(inherited: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+    """Last three fiscal years of headline reported numbers from approved Stage 3 facts."""
+    hist = inherited.get(StageId.HISTORY.key) or {}
+    facts = [
+        f
+        for f in hist.get("facts") or []
+        if isinstance(f, dict) and f.get("status", "approved") == "approved"
+    ]
+    items = ["Revenue", "Gross profit", "Operating income", "Net income", "Cash from operations"]
+    annual = sorted(
+        {str(f.get("period")) for f in facts if re.fullmatch(r"FY\d{2,4}", str(f.get("period", "")))}
+    )[-3:]
+    if not annual:
+        return "", []
+    table = {(str(f.get("line_item")), str(f.get("period"))): f for f in facts}
+    lines = ["| $ millions | " + " | ".join(annual) + " |", "|---|" + "---|" * len(annual)]
+    for item in items:
+        cells = []
+        for p in annual:
+            f = table.get((item, p))
+            v = f.get("value") if f else None
+            scale = (f or {}).get("scale") or 1
+            if isinstance(v, (int, float)) and scale and scale != 1_000_000:
+                v = v * scale / 1_000_000
+            cells.append(f"{v:,.0f}" if isinstance(v, (int, float)) else "-")
+        if any(c != "-" for c in cells):
+            lines.append(f"| {item} | " + " | ".join(cells) + " |")
+    if len(lines) <= 2:
+        return "", []
+    sources = sorted({str(table[(i, p)].get("source", "")) for i in items for p in annual if (i, p) in table})
+    urls = sorted({u for s in sources for u in _URL.findall(s)})
+    text = "\n".join(lines) + f"\n\nSource: approved Stage 3 history ({len(sources)} filing references)."
+    rev = [table.get(("Revenue", p)) for p in annual]
+    claims = []
+    if all(r and isinstance(r.get("value"), (int, float)) for r in rev[-2:]) and len(annual) >= 2:
+        a, b = rev[-2]["value"], rev[-1]["value"]  # type: ignore[index]
+        sentence = f"Revenue grew {b / a - 1:+.0%} in {annual[-1]} (reported)."
+        text += " " + sentence
+        claims.append(
+            {
+                "text": sentence,
+                "claim_type": ClaimType.REPORTED_FACT.value,
+                "object_refs": ["stage3:history"],
+                "evidence_ids": urls[:3],
+            }
+        )
+    return text, claims
+
+
+def insert_block(
+    view: dict[str, Any], section_title: str, text: str, claims: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Append a helper's text to a section and add its claims tied to that section."""
+    out, sid = append_to_section(view, section_title, text)
+    out["claims"] = [*(out.get("claims") or []), *({**c, "section_id": sid} for c in claims if c.get("text"))]
+    return out

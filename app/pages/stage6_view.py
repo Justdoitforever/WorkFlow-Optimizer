@@ -1,27 +1,32 @@
-"""Stage 6 work area: the research report rendered in the app (blueprint 2.2 F).
+"""Stage 6 work area: the report editor (blueprint 2.2 F, 6.2).
 
-Shows the Stage 6 output as a formatted report (summary, decision scorecard, key questions with their
-answers, report text, catalysts, risks, claims with their types and evidence) instead of raw JSON. The
-scorecard checks the brief's decision rules against the approved valuation; the key questions come from
-the approved brief (both read from this stage's inherited input). The JSON stays under "Advanced" in the
-center card and is still what the review gate saves; this view refreshes whenever it changes.
+Outline (add / reorder / remove sections) · editor tabs (Write: sections + claim tagger; View & fields;
+Key questions; Claims; Preview) · checks, insert helpers and export. The stage payload JSON (under
+"Advanced") stays the single source the review gate saves: editor edits rebuild it (``report_doc`` is
+assembled from the sections, so Coverage and exports keep working), and a payload change from elsewhere
+(run picked, draft created, saved, agent proposal accepted) re-renders the editor. A ``rep-origin`` store
+holds the hash of the last payload the editor wrote, so the editor does not re-render under the
+analyst's cursor after its own edit.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
 
-import dash_bootstrap_components as dbc
-from dash import Input, Output, State, html, no_update
+from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
-from app.components.plan_view import answers_by_question, key_questions
+from app.components import report_editor as ed
+from app.components.plan_view import key_questions
 from app.components.plan_view import load as load_json
 from app.components.report_view import report_view
 from app.components.stage_panel import pid
 from erw.domain.models import StageId
-from erw.domain.stages.stage1_brief import is_default
-from erw.domain.stages.stage6_view import norm_question
+from erw.domain.stages.stage6_view import DEFAULT_DISCLAIMER, norm_question
+from erw.export.report_pdf import report_pdf
+from erw.services import report_doc as rd
+from erw.services import scorecard as sc
 
 STAGE = StageId.VIEW
 PREVIEW = "view-preview"
@@ -34,6 +39,14 @@ def parse(payload_text: str | None) -> dict[str, Any]:
     except json.JSONDecodeError:
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def dump(view: dict[str, Any]) -> str:
+    return json.dumps(view, indent=2, default=str)
+
+
+def digest(text: str | None) -> str:
+    return hashlib.sha1((text or "").encode("utf-8")).hexdigest()
 
 
 def add_answer_slots(payload_text: str | None, brief: dict[str, Any]) -> str | None:
@@ -55,94 +68,387 @@ def add_answer_slots(payload_text: str | None, brief: dict[str, Any]) -> str | N
     if not added:
         return None
     data["key_question_answers"] = answers + added
-    return json.dumps(data, indent=2, default=str)
+    return dump(data)
 
 
-def work_area() -> html.Div:
-    return html.Div(
-        [
-            html.Div(
-                [
-                    html.Small(
-                        "The report as it will be archived in Coverage. Edit it under "
-                        "“Advanced: stage output as JSON” below, then Save draft. Answer each key "
-                        "question under key_question_answers (claim_type and evidence like a claim).",
-                        className="erw-hint",
-                    ),
-                    dbc.Button(
-                        [html.I(className="bi bi-input-cursor-text"), "Add answer slots"],
-                        id=STUBS,
-                        n_clicks=0,
-                        size="sm",
-                        color="outline-secondary",
-                        title="Adds an empty answer to the JSON for each unanswered key question",
-                    ),
-                ],
-                className="erw-kq-head mb-3",
-            ),
-            html.Div(id=PREVIEW),
-        ]
+def _company(inherited: dict[str, Any]) -> tuple[str, str]:
+    company = (inherited.get(StageId.BRIEF.key) or {}).get("company") or {}
+    return str(company.get("name") or ""), str(company.get("ticker") or "")
+
+
+def editor_view(payload_text: str | None, inherited: dict[str, Any]) -> dict[str, Any]:
+    """The payload as the editor sees it: sections filled (split from report_doc for older payloads)."""
+    name, ticker = _company(inherited)
+    label = f"{name} ({ticker})" if name and ticker else name or ticker
+    view = rd.ensure_sections(parse(payload_text), label)
+    view.setdefault("disclaimer", DEFAULT_DISCLAIMER)
+    return view
+
+
+# ------------------------------------------------------------------ fields <-> payload
+def _split_refs(refs: list[str] | None, evidence: list[str] | None = None) -> tuple[list[str], list[str]]:
+    """(evidence_ids, object_refs) from one evidence picker: URLs and refs that were already evidence ids
+    go to evidence_ids, everything else (approved stage outputs) to object_refs."""
+    refs = [r for r in refs or [] if r]
+    ev = set(evidence or [])
+    is_ev = [r.startswith("http") or r in ev for r in refs]
+    return [r for r, e in zip(refs, is_ev, strict=True) if e], [
+        r for r, e in zip(refs, is_ev, strict=True) if not e
+    ]
+
+
+def _num(v: Any) -> float | None:
+    try:
+        return float(v) if v not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def field_values(view: dict[str, Any]) -> list[Any]:
+    """Values for the static form fields, in ``ed.FIELDS`` order."""
+    rng = view.get("fair_value_range") or [None, None]
+    cats = "\n".join(
+        f"{c.get('event', '')}{' | ' + c['date'] if c.get('date') else ''}"
+        for c in view.get("catalysts") or []
+        if isinstance(c, dict)
     )
+    values = {
+        "rating_or_conviction": view.get("rating_or_conviction", ""),
+        "price_target": view.get("price_target"),
+        "fair_value_range_low": rng[0] if len(rng) > 0 else None,
+        "fair_value_range_high": rng[1] if len(rng) > 1 else None,
+        "position_size": view.get("position_size", ""),
+        "market_view": view.get("market_view", ""),
+        "variant_view": view.get("variant_view", ""),
+        "catalysts": cats,
+        "risks": "\n".join(view.get("risks") or []),
+        "thesis_breaks": "\n".join(view.get("thesis_breaks") or []),
+        "kpis_to_monitor": "\n".join(view.get("kpis_to_monitor") or []),
+        "premortem": view.get("premortem", ""),
+        "disclaimer": view.get("disclaimer", ""),
+        "report_title": view.get("report_title", ""),
+    }
+    return [values[key] for _, key in ed.FIELDS]
+
+
+def apply_edits(
+    view: dict[str, Any],
+    brief: dict[str, Any],
+    sections: dict[str, dict[str, str]],
+    fields: list[Any],
+    kq: list[tuple[str, str, list[str]]],
+    claims: list[tuple[str, list[str]]],
+) -> dict[str, Any]:
+    """New payload from the editor's current values.
+
+    ``sections``: section id -> {"title", "body"}; ``fields``: values in ``ed.FIELDS`` order; ``kq``:
+    (answer, claim type, refs) per row of ``ed.kq_rows``; ``claims``: (claim type, refs) per claim.
+    """
+    out = dict(view)
+    out["sections"] = [
+        {**s, **{k: v for k, v in (sections.get(str(s.get("id"))) or {}).items() if v is not None}}
+        for s in out.get("sections") or []
+    ]
+    f = dict(zip([key for _, key in ed.FIELDS], fields, strict=True))
+    lines = lambda key: [x.strip() for x in str(f[key] or "").splitlines() if x.strip()]  # noqa: E731
+    cats = []
+    for line in lines("catalysts"):
+        event, _, when = line.partition("|")
+        cats.append({"event": event.strip(), "date": when.strip()})
+    low, high = _num(f["fair_value_range_low"]), _num(f["fair_value_range_high"])
+    out.update(
+        rating_or_conviction=str(f["rating_or_conviction"] or "").strip(),
+        price_target=_num(f["price_target"]),
+        fair_value_range=[low, high] if low is not None and high is not None else None,
+        position_size=str(f["position_size"] or "").strip(),
+        market_view=str(f["market_view"] or "").strip(),
+        variant_view=str(f["variant_view"] or "").strip(),
+        catalysts=cats,
+        risks=lines("risks"),
+        thesis_breaks=lines("thesis_breaks"),
+        kpis_to_monitor=lines("kpis_to_monitor"),
+        premortem=str(f["premortem"] or "").strip(),
+        disclaimer=str(f["disclaimer"] or "").strip(),
+        report_title=str(f["report_title"] or "").strip(),
+    )
+    existing = {
+        norm_question(a.get("question", ""))
+        for a in view.get("key_question_answers") or []
+        if isinstance(a, dict)
+    }
+    answers = []
+    for i, row in enumerate(ed.kq_rows(view, brief)):
+        if i < len(kq):
+            ans, ctype, refs = kq[i]
+            urls, objs = _split_refs(refs, row.get("evidence_ids"))
+        else:
+            ans, ctype = row.get("answer", ""), row.get("claim_type")
+            urls, objs = list(row.get("evidence_ids") or []), list(row.get("object_refs") or [])
+        # keep a row once it has an answer or was already in the payload (e.g. an "Add answer slots" slot);
+        # never invent empty answers, which the approval rule would count as unanswered
+        if str(ans or "").strip() or norm_question(row.get("question", "")) in existing:
+            answers.append(
+                {
+                    "question": row.get("question", ""),
+                    "answer": str(ans or ""),
+                    "claim_type": ctype or "analyst_judgment",
+                    "evidence_ids": urls,
+                    "object_refs": objs,
+                }
+            )
+    out["key_question_answers"] = answers
+    new_claims = []
+    for i, c in enumerate(view.get("claims") or []):
+        if i < len(claims):
+            ctype, refs = claims[i]
+            urls, objs = _split_refs(refs, c.get("evidence_ids"))
+        else:
+            ctype, urls, objs = c.get("claim_type"), c.get("evidence_ids", []), c.get("object_refs", [])
+        new_claims.append(
+            {**c, "claim_type": ctype or c.get("claim_type"), "evidence_ids": urls, "object_refs": objs}
+        )
+    out["claims"] = new_claims
+    return rd.with_doc(out)
+
+
+def from_valuation(view: dict[str, Any], inherited: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """Price target and fair value range from the approved Stage 5 valuation."""
+    val = inherited.get(StageId.VALUATION.key) or {}
+    fc = inherited.get(StageId.FORECAST.key) or {}
+    weighted = sc.weighted_value(val, fc)
+    cases = [v for v in (sc.case_value(val, c) for c in ("downside", "base", "upside")) if v is not None]
+    if weighted is None and not cases:
+        return view, "No approved Stage 5 valuation to take values from."
+    out = dict(view)
+    if weighted is not None:
+        out["price_target"] = round(weighted, 2)
+    if cases:
+        out["fair_value_range"] = [round(min(cases), 2), round(max(cases), 2)]
+    price = sc.share_price(val)
+    note = f"From Stage 5: value {weighted:,.2f}" if weighted is not None else "From Stage 5"
+    if price and weighted is not None:
+        note += f" vs price {price:,.2f} ({weighted / price - 1:+.0%})"
+    return out, note + "."
+
+
+# ------------------------------------------------------------------ page
+def work_area() -> html.Div:
+    return ed.layout()
+
+
+def _framing(inherited: dict[str, Any]) -> str:
+    return str((inherited.get(StageId.BRIEF.key) or {}).get("framing") or "buy_side")
 
 
 def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     payload = pid("payload", STAGE)
+    inherited_id = pid("inherited", STAGE)
+    field_ids = [ed.fid(name) for name, _ in ed.FIELDS]
 
+    # -------------------------------------------------- render: payload -> editor
     @app.callback(
+        Output("rep-outline", "children"),
+        Output("rep-sections", "children"),
+        Output("rep-kq", "children"),
+        Output("rep-claims", "children"),
         Output(PREVIEW, "children"),
+        Output("rep-checks", "children"),
+        Output("rep-tag-section", "options"),
+        Output("rep-tag-refs", "options"),
+        Output("rep-rating-list", "children"),
+        Output("rep-l-rating", "children"),
+        Output("rep-l-target", "children"),
+        Output("rep-l-position", "children"),
+        *[Output(i, "value") for i in field_ids],
         Input(payload, "value"),
-        Input(pid("inherited", STAGE), "children"),
+        Input(inherited_id, "children"),
+        State("rep-origin", "data"),
     )
-    def _preview(payload_text, inherited_text):  # type: ignore[no-untyped-def]
+    def _render(payload_text, inherited_text, origin):  # type: ignore[no-untyped-def]
         inherited = load_json(inherited_text)
-        view = parse(payload_text)
         brief = inherited.get(StageId.BRIEF.key) or {}
-        missing = [
-            q["question"]
-            for q in key_questions(brief)
-            if norm_question(q["question"]) not in answers_by_question(view)
-        ]
-        optional = is_default(brief, "key_questions")
-        note = (
-            html.Div(
-                [
-                    html.I(
-                        className="bi bi-info-circle me-1" if optional else "bi bi-exclamation-triangle me-1"
-                    ),
-                    f"{len(missing)} key question{'s' if len(missing) != 1 else ''} still unanswered; "
-                    + (
-                        "these are default questions, so answering them is optional."
-                        if optional
-                        else "approval is blocked until each has an answer with evidence."
-                    ),
-                ],
-                className="erw-plan-note mb-3",
-            )
-            if missing
-            else None
+        view = editor_view(payload_text, inherited)
+        checks = ed.checks_view(rd.editor_checks(view, inherited))
+        preview = report_view(
+            view,
+            "Start a draft for this stage to write the report.",
+            brief=brief,
+            valuation=inherited.get(StageId.VALUATION.key) or {},
+            forecast=inherited.get(StageId.FORECAST.key) or {},
         )
-        return html.Div(
-            [
-                note,
-                report_view(
-                    view,
-                    "Start a draft for this stage to write the report.",
-                    brief=brief,
-                    valuation=inherited.get(StageId.VALUATION.key) or {},
-                    forecast=inherited.get(StageId.FORECAST.key) or {},
-                ),
-            ]
+        mine = origin is not None and origin == digest(payload_text) and ctx.triggered_id == payload
+        if mine:  # the editor wrote this payload: keep inputs as they are, refresh read-only parts
+            return (
+                ed.outline(view),
+                no_update,
+                no_update,
+                ed.claim_editors(view, rd.evidence_options(inherited)),
+                preview,
+                checks,
+                [{"label": s.get("title", ""), "value": s.get("id")} for s in view.get("sections") or []],
+                no_update,
+                no_update,
+                no_update,
+                no_update,
+                no_update,
+                *[no_update] * len(field_ids),
+            )
+        options = rd.evidence_options(inherited)
+        sell = _framing(inherited) == "sell_side"
+        ratings = ed.SELL_SIDE_RATINGS if sell else ed.BUY_SIDE_VIEWS
+        return (
+            ed.outline(view),
+            ed.section_editors(view),
+            ed.kq_editors(view, brief, options),
+            ed.claim_editors(view, options),
+            preview,
+            checks,
+            [{"label": s.get("title", ""), "value": s.get("id")} for s in view.get("sections") or []],
+            options,
+            [html.Option(value=r) for r in ratings],
+            "Rating (sell-side)" if sell else "View / conviction (buy-side)",
+            "Price target" if sell else "Value per share",
+            "Position size (n/a for sell-side)" if sell else "Position size",
+            *field_values(view),
         )
 
+    # -------------------------------------------------- edits: editor -> payload
     @app.callback(
         Output(payload, "value", allow_duplicate=True),
-        Input(STUBS, "n_clicks"),
+        Output("rep-origin", "data", allow_duplicate=True),
+        Input({"type": "rep-sec-title", "sid": ALL}, "value"),
+        Input({"type": "rep-sec-body", "sid": ALL}, "value"),
+        *[Input(i, "value") for i in field_ids],
+        Input({"type": "rep-kq-ans", "i": ALL}, "value"),
+        Input({"type": "rep-kq-type", "i": ALL}, "value"),
+        Input({"type": "rep-kq-refs", "i": ALL}, "value"),
+        Input({"type": "rep-cl-type", "i": ALL}, "value"),
+        Input({"type": "rep-cl-refs", "i": ALL}, "value"),
         State(payload, "value"),
-        State(pid("inherited", STAGE), "children"),
+        State(inherited_id, "children"),
         prevent_initial_call=True,
     )
-    def _stubs(n, payload_text, inherited_text):  # type: ignore[no-untyped-def]
-        if not n:
+    def _edit(titles, bodies, *rest):  # type: ignore[no-untyped-def]
+        n = len(field_ids)
+        fields = list(rest[:n])
+        kq_ans, kq_type, kq_refs, cl_type, cl_refs, payload_text, inherited_text = rest[n:]
+        inherited = load_json(inherited_text)
+        view = editor_view(payload_text, inherited)
+        sec_ids = [x["id"]["sid"] for x in ctx.inputs_list[0]]
+        sections = {sid: {"title": t, "body": b} for sid, t, b in zip(sec_ids, titles, bodies, strict=False)}
+        kq = list(zip(kq_ans, kq_type, kq_refs, strict=False))
+        claims = list(zip(cl_type, cl_refs, strict=False))
+        new = apply_edits(view, inherited.get(StageId.BRIEF.key) or {}, sections, fields, kq, claims)
+        text = dump(new)
+        if parse(text) == parse(payload_text):
+            return no_update, no_update
+        return text, digest(text)
+
+    # -------------------------------------------------- structural actions
+    @app.callback(
+        Output(payload, "value", allow_duplicate=True),
+        Output("rep-origin", "data", allow_duplicate=True),
+        Output("rep-tag-msg", "children"),
+        Output("rep-val-note", "children"),
+        Input("rep-add-sec", "n_clicks"),
+        Input({"type": "rep-sec-up", "sid": ALL}, "n_clicks"),
+        Input({"type": "rep-sec-down", "sid": ALL}, "n_clicks"),
+        Input({"type": "rep-sec-del", "sid": ALL}, "n_clicks"),
+        Input({"type": "rep-cl-del", "i": ALL}, "n_clicks"),
+        Input("rep-tag-btn", "n_clicks"),
+        Input("rep-ins-val", "n_clicks"),
+        Input("rep-ins-scen", "n_clicks"),
+        Input("rep-ins-fin", "n_clicks"),
+        Input("rep-f-fromval", "n_clicks"),
+        Input(STUBS, "n_clicks"),
+        State(payload, "value"),
+        State(inherited_id, "children"),
+        State("rep-new-title", "value"),
+        State("rep-tag-section", "value"),
+        State("rep-tag-text", "value"),
+        State("rep-tag-type", "value"),
+        State("rep-tag-refs", "value"),
+        State("rep-tag-url", "value"),
+        prevent_initial_call=True,
+    )
+    def _action(*args):  # type: ignore[no-untyped-def]
+        payload_text, inherited_text, new_title, tag_sec, tag_text, tag_type, tag_refs, tag_url = args[-8:]
+        trig = ctx.triggered_id
+        if trig is None or not ctx.triggered or not ctx.triggered[0].get("value"):
+            return no_update, no_update, no_update, no_update
+        inherited = load_json(inherited_text)
+        brief = inherited.get(StageId.BRIEF.key) or {}
+        view = editor_view(payload_text, inherited)
+        msg: Any = no_update
+        note: Any = no_update
+        kind = trig.get("type") if isinstance(trig, dict) else trig
+        if kind == "rep-add-sec":
+            view, _ = rd.add_section(view, new_title or "New section")
+        elif kind == "rep-sec-up":
+            view = rd.move_section(view, trig["sid"], -1)
+        elif kind == "rep-sec-down":
+            view = rd.move_section(view, trig["sid"], 1)
+        elif kind == "rep-sec-del":
+            view = rd.remove_section(view, trig["sid"])
+        elif kind == "rep-cl-del":
+            claims = list(view.get("claims") or [])
+            if 0 <= trig["i"] < len(claims):
+                claims.pop(trig["i"])
+            view = {**view, "claims": claims}
+        elif kind == "rep-tag-btn":
+            refs = [*(tag_refs or []), *([tag_url.strip()] if tag_url and tag_url.strip() else [])]
+            view, err = rd.tag_claim(view, tag_sec or "", tag_text or "", tag_type or "", refs)
+            msg = (
+                html.Div(err, className="text-danger small")
+                if err
+                else html.Div("Claim tagged.", className="text-success small")
+            )
+            if err:
+                return no_update, no_update, msg, no_update
+        elif kind in ("rep-ins-val", "rep-ins-scen", "rep-ins-fin"):
+            builder, section = {
+                "rep-ins-val": (rd.valuation_table, "Valuation"),
+                "rep-ins-scen": (rd.scenario_table, "Valuation"),
+                "rep-ins-fin": (rd.key_financials, "Earnings quality"),
+            }[kind]
+            text, claims = builder(inherited)
+            if not text:
+                return (
+                    no_update,
+                    no_update,
+                    html.Div("No approved data for that table yet.", className="text-danger small"),
+                    no_update,
+                )
+            view = rd.insert_block(view, section, text, claims)
+            msg = html.Div(f"Inserted into “{section}”.", className="text-success small")
+        elif kind == "rep-f-fromval":
+            view, note = from_valuation(view, inherited)
+        elif kind == STUBS:
+            out = add_answer_slots(dump(view), brief)
+            if out is None:
+                return no_update, no_update, no_update, no_update
+            view = parse(out)
+        return dump(rd.with_doc(view)), None, msg, note
+
+    # -------------------------------------------------- export
+    @app.callback(
+        Output("rep-download", "data"),
+        Input("rep-exp-md", "n_clicks"),
+        Input("rep-exp-pdf", "n_clicks"),
+        State(payload, "value"),
+        State(inherited_id, "children"),
+        prevent_initial_call=True,
+    )
+    def _export(_md, _pdf, payload_text, inherited_text):  # type: ignore[no-untyped-def]
+        if not ctx.triggered or not ctx.triggered[0].get("value"):
             return no_update
-        out = add_answer_slots(payload_text, load_json(inherited_text).get(StageId.BRIEF.key) or {})
-        return out if out is not None else no_update
+        inherited = load_json(inherited_text)
+        view = rd.with_doc(editor_view(payload_text, inherited))
+        name, ticker = _company(inherited)
+        stem = f"{ticker or 'report'}_research_report_draft"
+        if ctx.triggered_id == "rep-exp-pdf":
+            return dcc.send_bytes(report_pdf(view, name, ticker), f"{stem}.pdf")
+        md = (
+            view.get("report_doc") or ""
+        ).rstrip() + f"\n\n---\n\n*{view.get('disclaimer') or DEFAULT_DISCLAIMER}*\n"
+        return dict(content=md, filename=f"{stem}.md", type="text/markdown")

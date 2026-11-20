@@ -20,6 +20,18 @@ class Claim(BaseModel):
     claim_type: ClaimType = ClaimType.AI_GENERATED
     evidence_ids: list[str] = Field(default_factory=list)
     object_refs: list[str] = Field(default_factory=list)  # approved stage outputs / model objects
+    # Report editor: the section whose text contains this claim (the claim's ``text`` is the exact
+    # sentence tagged in that section). Empty for claims that are not tied to report text.
+    section_id: str = ""
+
+
+class ReportSection(BaseModel):
+    """One section of the report as edited in the Stage 6 editor. ``report_doc`` is assembled from these
+    (title line + sections) whenever they change, so readers of ``report_doc`` keep working."""
+
+    id: str
+    title: str
+    body: str = ""  # Markdown
 
 
 class KeyQuestionAnswer(BaseModel):
@@ -56,6 +68,9 @@ class ViewOutput(BaseModel):
     claims: list[Claim] = Field(default_factory=list)
     key_question_answers: list[KeyQuestionAnswer] = Field(default_factory=list)
     report_doc: str = ""  # markdown
+    # Report editor: report title and sections; when present, report_doc is built from them
+    report_title: str = ""
+    sections: list[ReportSection] = Field(default_factory=list)
     disclaimer: str = DEFAULT_DISCLAIMER
 
 

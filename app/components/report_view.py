@@ -14,6 +14,7 @@ from dash import dcc, html
 from app.components.plan_view import questions_block, scorecard_block
 from app.components.stage_panel import CLAIM_LABEL
 from erw.domain.models import ClaimType
+from erw.services import report_doc as rd
 
 
 def _money(v: Any) -> str:
@@ -68,6 +69,41 @@ def _claim(c: dict[str, Any]) -> html.Li:
     )
 
 
+CLAIM_LEGEND = [
+    (ClaimType.REPORTED_FACT, "Fact"),
+    (ClaimType.GUIDANCE, "Guidance"),
+    (ClaimType.CONSENSUS, "Consensus"),
+    (ClaimType.ANALYST_ASSUMPTION, "Assumption"),
+    (ClaimType.ANALYST_JUDGMENT, "Judgment"),
+    (ClaimType.AI_GENERATED, "AI draft"),
+]
+
+
+def _sections_view(view: dict[str, Any]) -> html.Div:
+    """Report text from the editor's sections, with tagged claims highlighted by claim type."""
+    claims = [c for c in view.get("claims") or [] if isinstance(c, dict)]
+    blocks: list[Any] = []
+    if (view.get("report_title") or "").strip():
+        blocks.append(html.H1(view["report_title"]))
+    if any(c.get("section_id") for c in claims):
+        blocks.append(
+            html.Div(
+                [html.Span(label, className=f"erw-hl erw-hl-{ct.value}") for ct, label in CLAIM_LEGEND],
+                className="erw-hl-legend",
+            )
+        )
+    for s in view.get("sections") or []:
+        body = (s.get("body") or "").strip()
+        if not body:
+            continue
+        mine = [c for c in claims if c.get("section_id") == s.get("id")]
+        blocks += [
+            html.H2(s.get("title", "")),
+            dcc.Markdown(rd.highlight(body, mine), dangerously_allow_html=True, link_target="_blank"),
+        ]
+    return html.Div(blocks or [html.P("No report text yet.", className="erw-muted")], className="erw-report")
+
+
 def report_view(
     view: dict[str, Any] | None,
     empty_hint: str = "",
@@ -119,7 +155,9 @@ def report_view(
             html.Div(
                 [
                     html.Div(
-                        dcc.Markdown(
+                        _sections_view(view)
+                        if view.get("sections")
+                        else dcc.Markdown(
                             doc or "_No report text yet._", className="erw-report", link_target="_blank"
                         ),
                         className="erw-report-main",

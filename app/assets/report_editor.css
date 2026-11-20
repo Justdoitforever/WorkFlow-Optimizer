@@ -1,0 +1,50 @@
+/* Stage 6 report editor (app/components/report_editor.py). Uses the theme tokens from theme.css. */
+
+.erw-rep-grid { display: grid; grid-template-columns: 220px minmax(0, 1fr) 300px; gap: 16px; align-items: start; }
+@media (max-width: 1200px) { .erw-rep-grid { grid-template-columns: 200px minmax(0, 1fr); } .erw-rep-side { grid-column: 1 / -1; } }
+@media (max-width: 760px) { .erw-rep-grid { grid-template-columns: 1fr; } }
+.erw-rep-outline { position: sticky; top: 80px; }
+.erw-rep-side { display: flex; flex-direction: column; gap: 14px; position: sticky; top: 80px; }
+@media (max-width: 1200px) { .erw-rep-side, .erw-rep-outline { position: static; } }
+
+.erw-rep-ol-row { display: flex; align-items: center; gap: 6px; padding: 4px 0; border-top: 1px solid var(--erw-border); font-size: 13px; }
+.erw-rep-ol-row:first-child { border-top: 0; }
+.erw-rep-ol-link { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--erw-ink); }
+.erw-rep-ol-actions { display: none; gap: 2px; }
+.erw-rep-ol-row:hover .erw-rep-ol-actions, .erw-rep-ol-row:focus-within .erw-rep-ol-actions { display: inline-flex; }
+.erw-icon-btn { background: transparent; border: 0; padding: 2px 4px; color: var(--erw-muted); border-radius: 4px; cursor: pointer; line-height: 1; }
+.erw-icon-btn:hover { background: var(--erw-surface-2); color: var(--erw-ink); }
+
+.erw-rep-tabs { margin-bottom: 12px; }
+.erw-rep-tabs .nav-link { font-size: 13px; padding: 6px 12px; color: var(--erw-muted); }
+.erw-rep-tabs .nav-link.active { color: var(--erw-primary); font-weight: 600; }
+.erw-rep-sec { margin-bottom: 14px; scroll-margin-top: 90px; }
+.erw-rep-sec-title { font-weight: 600; color: var(--erw-ink); border-color: transparent; padding-left: 4px; }
+.erw-rep-sec-title:hover, .erw-rep-sec-title:focus { border-color: var(--erw-border-strong); }
+.erw-rep-sec textarea, .erw-rep textarea { font-family: var(--erw-font); font-size: 13.5px; line-height: 1.55; }
+.erw-rep-kq, .erw-rep-claim { padding: 10px 0; border-top: 1px solid var(--erw-border); }
+.erw-rep-kq:first-child, .erw-rep-claim:first-child { border-top: 0; }
+.erw-rep-kq-q { font-weight: 600; color: var(--erw-ink); margin-bottom: 6px; }
+.erw-rep-refs { font-size: 12.5px; }
+
+/* checks panel */
+.erw-chk-head { font-weight: 600; font-size: 13px; padding: 6px 10px; border-radius: var(--erw-radius-sm); margin-bottom: 8px; }
+.erw-chk-head.erw-chk-block { background: var(--erw-danger-soft); color: var(--erw-danger); }
+.erw-chk-head.erw-chk-ok { background: var(--erw-success-soft); color: var(--erw-success); }
+.erw-chk-list { list-style: none; padding: 0; margin: 0; font-size: 12.5px; }
+.erw-chk-list li { padding: 4px 0; }
+.erw-chk-list li.erw-chk-block { color: var(--erw-danger); }
+.erw-chk-list li.erw-chk-warn { color: var(--erw-warning); }
+.erw-chk-list li.erw-chk-ok { color: var(--erw-success); }
+.erw-chk-list li.erw-chk-info { color: var(--erw-muted); }
+
+/* claim highlights in the preview and Coverage */
+mark.erw-hl, span.erw-hl { padding: 0 2px; border-radius: 3px; color: inherit; }
+.erw-hl-reported_fact { background: #e3f4ee; box-shadow: inset 0 -2px 0 #0f7b5f; }
+.erw-hl-guidance { background: #e8efff; box-shadow: inset 0 -2px 0 #1d4ed8; }
+.erw-hl-consensus { background: #f1e9fe; box-shadow: inset 0 -2px 0 #7c3aed; }
+.erw-hl-analyst_assumption { background: #fdf3e2; box-shadow: inset 0 -2px 0 #b45309; }
+.erw-hl-analyst_judgment { background: #fce7f3; box-shadow: inset 0 -2px 0 #be185d; }
+.erw-hl-ai_generated { background: #eef1f5; box-shadow: inset 0 -2px 0 #64748b; }
+.erw-hl-legend { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11.5px; margin: 0 0 12px; }
+.erw-hl-legend .erw-hl { padding: 1px 6px; }
