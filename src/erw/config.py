@@ -1,6 +1,11 @@
 """Settings, read from environment variables (see .env.example).
 
-Values in ``<repo>/.env`` are loaded once as defaults; real environment variables win.
+Values in ``<home>/.env`` are loaded once as defaults; real environment variables win.
+
+``<home>`` is the repo folder unless ``ERW_HOME`` (a real environment variable, not a .env value) names
+another folder: then ``.env``, ``data/erw.db`` and ``data/cache`` all come from there. The live server
+(``scripts/live_server.py``) runs code from its own clean clone with ``ERW_HOME`` set to the user's main
+checkout, so it uses the real database and settings without copying them.
 """
 
 from __future__ import annotations
@@ -18,13 +23,19 @@ DEFAULT_SEC_USER_AGENT = "WorkFlow-Optimizer personal research tool"
 _dotenv_loaded = False
 
 
+def home() -> Path:
+    """Folder holding ``.env`` and ``data/``: ``ERW_HOME`` if set, else the repo."""
+    value = os.environ.get("ERW_HOME", "").strip()
+    return Path(value).expanduser().resolve() if value else PROJECT_ROOT
+
+
 def load_dotenv(path: Path | None = None) -> None:
     """Minimal .env reader: KEY=VALUE lines, # comments, optional quotes. Never overrides os.environ."""
     global _dotenv_loaded
     if _dotenv_loaded and path is None:
         return
     _dotenv_loaded = True
-    env_file = path or PROJECT_ROOT / ".env"
+    env_file = path or home() / ".env"
     if not env_file.is_file():
         return
     # utf-8-sig: Windows Notepad may save .env with a byte-order mark, which would hide the first key
@@ -57,9 +68,9 @@ def _env(name: str, default: str) -> str:
 
 
 def _repo_path(value: str) -> Path:
-    """Relative paths in .env are relative to the repo, not to wherever the app was started from."""
+    """Relative paths in .env are relative to the repo (or ERW_HOME), not to wherever the app started."""
     path = Path(value).expanduser()
-    return path if path.is_absolute() else PROJECT_ROOT / path
+    return path if path.is_absolute() else home() / path
 
 
 def _db_url(value: str) -> str:

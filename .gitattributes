@@ -1,7 +1,14 @@
-# Keep line endings right on every OS, whatever core.autocrlf is set to on the cloning computer.
-* text=auto
-*.sh text eol=lf
+# Line endings: LF in the repository and in every checkout, on every OS, whatever core.autocrlf says.
+# (Claude sessions and editors write LF; CRLF checkouts made `git pull --rebase` trip over phantom edits.)
+* text=auto eol=lf
+# Windows launchers need CRLF
 *.cmd text eol=crlf
+*.bat text eol=crlf
 *.ps1 text eol=crlf
+# Binary files
 *.png binary
+*.jpg binary
+*.ico binary
+*.pdf binary
 *.xlsx binary
+*.db binary

@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
 from dash import no_update
 
 from app.components import run_box
+from erw.domain import models
 from erw.domain.models import StageId, Status
+from erw.services.repository import Repository
 from tests.fixtures_payloads import VALID
 
 
@@ -148,6 +152,16 @@ def test_picking_a_run_opens_it_and_clears_the_old_message(page):
     same = page.run_box_action("research-find.value", None, a.run_id, a.run_id, None, None)
     assert all(v is no_update for v in same[1:])  # only the options refresh (dropping typed choices)
     assert [o["value"] for o in same[0]] == ["head:open", b.run_id, a.run_id]
+
+
+def test_runs_started_in_one_clock_tick_list_newest_first(runs, session_factory):
+    # Windows clocks tick every ~15 ms, so two quick starts can share created_at: insertion order decides
+    tick = datetime(2026, 1, 2, tzinfo=UTC)
+    made = [models.ResearchRun(title=q, created_by="t", created_at=tick) for q in ("A?", "B?", "C?")]
+    for run in made:
+        with session_factory.begin() as s:
+            Repository(s).add_run(run)
+    assert [r.run_id for r in runs.list()] == [r.run_id for r in reversed(made)]
 
 
 def test_new_run_choice_starts_at_once(page):

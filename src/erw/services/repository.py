@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import func, select
+from sqlalchemy import Integer, func, literal_column, select
 from sqlalchemy.orm import Session
 
 from erw.db.tables import EvidenceRow, FeedbackLogRow, ProposalRow, ResearchRunRow, StageOutputRow
@@ -37,7 +37,10 @@ class Repository:
         return ResearchRun.model_validate(row, from_attributes=True)
 
     def list_runs(self) -> list[ResearchRun]:
-        rows = self.s.scalars(select(ResearchRunRow).order_by(ResearchRunRow.created_at.desc()))
+        # Newest first. Runs started within one clock tick (about 15 ms on Windows) share created_at,
+        # so SQLite's insertion order (rowid) breaks the tie; without it the order was arbitrary.
+        tie_break = literal_column("research_run.rowid", Integer).desc()
+        rows = self.s.scalars(select(ResearchRunRow).order_by(ResearchRunRow.created_at.desc(), tie_break))
         return [ResearchRun.model_validate(r, from_attributes=True) for r in rows]
 
     # outputs

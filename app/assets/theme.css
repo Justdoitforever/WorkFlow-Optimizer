@@ -112,6 +112,7 @@ code { color: var(--erw-ink-2); background: var(--erw-surface-2); padding: 1px 5
   max-width: 1480px; margin: 0 auto; padding: 14px 24px 28px; color: var(--erw-muted); font-size: 12px;
   border-top: 1px solid var(--erw-border); display: flex; gap: 8px; align-items: center;
 }
+.erw-footer-version { margin-left: auto; font-variant-numeric: tabular-nums; }
 
 /* ------------------------------------------------------------------ building blocks */
 .erw-card {

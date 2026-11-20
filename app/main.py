@@ -9,6 +9,7 @@ from __future__ import annotations
 import dash_bootstrap_components as dbc
 from dash import Dash, Input, Output, ctx, dcc, html
 
+from app import version
 from app.components import agent_dropdown, inherited_view, plan_view, table_editor, version_diff
 from app.registry import TABS
 from erw.config import settings
@@ -89,13 +90,23 @@ def create_app() -> Dash:
                     className="erw-main",
                 ),
                 html.Footer(
-                    [html.I(className="bi bi-info-circle"), DISCLAIMER],
+                    [
+                        html.I(className="bi bi-info-circle"),
+                        DISCLAIMER,
+                        html.Span(version.current().line(), id="app-version", className="erw-footer-version"),
+                    ],
                     className="erw-footer",
                 ),
             ]
         )
 
     app.layout = layout
+
+    @app.server.route("/healthz")
+    def _healthz():  # type: ignore[no-untyped-def]
+        # The live-server supervisor checks a new server answers, and on which commit, before switching
+        v = version.current()
+        return {"ok": True, "commit": v.commit, "started": v.started}
 
     @app.callback(
         Output("app-tabs", "value"),

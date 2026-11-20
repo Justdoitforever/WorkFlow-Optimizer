@@ -62,3 +62,17 @@ def test_dotenv_with_byte_order_mark(monkeypatch, tmp_path):
     finally:  # load_dotenv writes os.environ directly; don't leak into later tests
         os.environ.pop("ERW_ANALYST", None)
         os.environ.pop("ERW_PORT", None)
+
+
+def test_erw_home_moves_env_database_and_cache(monkeypatch, tmp_path):
+    # the live server runs code from a clean clone but keeps the user's own database and .env
+    _clear(monkeypatch)
+    monkeypatch.setattr(config, "_dotenv_loaded", False)
+    (tmp_path / ".env").write_text("ERW_ANALYST=from-home", encoding="utf-8")
+    monkeypatch.setenv("ERW_HOME", str(tmp_path))
+    monkeypatch.delenv("ERW_ANALYST", raising=False)
+    s = config.settings()
+    monkeypatch.delenv("ERW_ANALYST", raising=False)  # set by the .env read above
+    assert s.db_url == f"sqlite:///{(tmp_path.resolve() / 'data' / 'erw.db').as_posix()}"
+    assert s.cache_dir == tmp_path.resolve() / "data" / "cache"
+    assert s.analyst == "from-home"
