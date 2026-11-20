@@ -86,7 +86,8 @@ don't apply are left out, never drawn empty.
 | Exhibit | Needs | Not offered when |
 |---|---|---|
 | Our estimates vs consensus (table) | Street consensus (uploads, Capital IQ, Yahoo) + forecast | no Street data |
-| Street price targets over time | ≥2 dated broker targets (aggregator views such as Capital IQ / Yahoo excluded) | — |
+| Street price targets over time | ≥2 dated broker targets (aggregator views such as Capital IQ / Yahoo excluded) | the rating / target history chart applies |
+| Broker rating and price-target history | ≥2 dated broker notes with a price target in the uploaded reports (`research_docs.broker_history`) | fewer notes |
 
 ### Valuation
 
@@ -201,7 +202,7 @@ to the PDF for charts), source and caption.
 
 - Only the run's approved Stage 2-5 outputs.
 - **Optional context** is labelled in each source line:
-  - Street consensus and broker views (`erw.services.street`, `erw.services.research_docs`);
+  - Street consensus and broker views (`erw.services.street`, `erw.services.research_docs`), and each broker's dated rating / target notes (`research_docs.broker_history`);
   - reported KPIs from uploaded documents;
   - share prices.
 - **Share prices:** weekly split-adjusted closes from Yahoo Finance's public chart JSON. It is free and

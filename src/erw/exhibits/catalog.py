@@ -1252,6 +1252,8 @@ def _band_def(item: str) -> ChartDef:
 
 
 def _brokers_applies(d: ReportData) -> str | None:
+    if _bhist_applies(d):
+        return None  # the rating / target history chart covers the same notes in more detail
     pts = [v for v in broker_views(d) if v.get("report_date")]
     return f"{len(pts)} broker price targets from uploaded reports or Street data" if len(pts) >= 2 else None
 
@@ -1290,7 +1292,7 @@ def _brokers_build(d: ReportData, o: dict[str, Any]) -> Built:
             line={"color": S.INK, "width": 1.2, "dash": "dot"},
         )
     if d.target:
-        S.ref_line(fig, d.target, f"Our target {ps(d.target)}", color=S.ORANGE, dash="dash")
+        S.ref_line(fig, d.target, f"Our target {ps(d.target)}", dash="dash")
     S.apply(fig, y_title="$ per share")
     latest: dict[str, float] = {}
     for v in pts:
@@ -1674,6 +1676,124 @@ def _tree_build(d: ReportData, o: dict[str, Any]) -> Built:
     )
 
 
+# ------------------------------------------------------------------ broker rating / target history
+ACTION_SYMBOL = {"upgrade": "triangle-up", "downgrade": "triangle-down", "initiate": "diamond"}
+
+
+def _history(d: ReportData) -> dict[str, list[dict[str, Any]]]:
+    """Each broker's dated notes with a price target, oldest first (uploaded broker reports)."""
+    out: dict[str, list[dict[str, Any]]] = {}
+    for broker, entries in d.broker_history.items():
+        rows = [
+            e
+            for e in entries or []
+            if isinstance(e, dict)
+            and isinstance(e.get("price_target"), (int, float))
+            and re.match(r"\d{4}-\d{2}-\d{2}", str(e.get("report_date") or ""))
+        ]
+        if rows:
+            out[broker] = sorted(rows, key=lambda e: str(e["report_date"]))
+    return out
+
+
+def _bhist_applies(d: ReportData) -> str | None:
+    h = _history(d)
+    n = sum(len(v) for v in h.values())
+    if n < 2:
+        return None
+    return f"{n} dated broker notes from {len(h)} broker(s) in the uploaded reports"
+
+
+def _bhist_build(d: ReportData, o: dict[str, Any]) -> Built:
+    h = _history(d)
+    fig = go.Figure()
+    first = min(str(e["report_date"])[:10] for v in h.values() for e in v)
+    if d.prices:
+        pts = [(t, p) for t, p in d.prices if t >= first]
+        if pts:
+            fig.add_scatter(
+                x=[t for t, _ in pts],
+                y=[p for _, p in pts],
+                name="Share price",
+                mode="lines",
+                line={"color": S.INK, "width": 1.3},
+                hovertemplate="%{x}: $%{y:,.2f}<extra>price</extra>",
+            )
+    end = d.prices[-1][0] if d.prices else d.as_of_date().isoformat()
+    for i, (broker, rows) in enumerate(sorted(h.items())):
+        color = S.series_color(i)
+        xs = [str(e["report_date"])[:10] for e in rows]
+        ys = [float(e["price_target"]) for e in rows]
+        fig.add_scatter(  # the target holds until the next note: a step line to today
+            x=[*xs, max(end, xs[-1])],
+            y=[*ys, ys[-1]],
+            name=broker,
+            mode="lines",
+            line={"color": color, "width": 1.6, "shape": "hv"},
+            hoverinfo="skip",
+            legendgroup=broker,
+        )
+        fig.add_scatter(
+            x=xs,
+            y=ys,
+            mode="markers",
+            showlegend=False,
+            legendgroup=broker,
+            marker={
+                "color": color,
+                "size": 9,
+                "symbol": [ACTION_SYMBOL.get(str(e.get("rating_action") or ""), "circle") for e in rows],
+                "line": {"color": "#ffffff", "width": 1},
+            },
+            hovertext=[
+                f"{broker} {str(e['report_date'])[:10]}: {e.get('rating') or 'rating n/a'}, "
+                f"target ${float(e['price_target']):,.0f}"
+                + (f" ({e['pt_action']})" if e.get("pt_action") else "")
+                for e in rows
+            ],
+            hoverinfo="text",
+        )
+    if d.target:
+        S.ref_line(fig, d.target, f"Our target {ps(d.target)}", dash="dash")
+    S.apply(fig, y_title="$ per share")
+    fig.update_xaxes(tickformat="%b %y")
+    # what changed over the last 12 months
+    cut = date.fromordinal(date.fromisoformat(end[:10]).toordinal() - 365).isoformat()
+    recent = [e for v in h.values() for e in v if str(e["report_date"]) >= cut]
+    count = {
+        k: sum(1 for e in recent if e.get(f) == k)
+        for f, k in (
+            ("pt_action", "raise"),
+            ("pt_action", "cut"),
+            ("rating_action", "upgrade"),
+            ("rating_action", "downgrade"),
+        )
+    }
+    parts = [f"{count[k]} target {k}{'s' if count[k] != 1 else ''}" for k in ("raise", "cut") if count[k]]
+    parts += [f"{count[k]} {k}{'s' if count[k] != 1 else ''}" for k in ("upgrade", "downgrade") if count[k]]
+    latest = max(((b, v[-1]) for b, v in h.items()), key=lambda x: str(x[1]["report_date"]))
+    text = f"{len(h)} broker{'s' if len(h) != 1 else ''}"
+    text += (
+        f": {', '.join(parts)} in the last 12 months"
+        if parts
+        else ", no target changes in the last 12 months"
+    )
+    lb, le = latest
+    lt = f"${float(le['price_target']):,.0f}"
+    text += f"; latest {lb} {le.get('rating') or ''} at {lt} ({str(le['report_date'])[:10]})"
+    note = "Markers: ▲ upgrade, ▼ downgrade, ◆ initiation, ● other note. " + "; ".join(
+        f"{b}: {v[-1].get('rating') or '-'} ${float(v[-1]['price_target']):,.0f}"
+        for b, v in sorted(h.items())
+    )
+    return Built(
+        fig=fig,
+        takeaway=" ".join(text.split()),
+        units="$ per share; each broker's target held until its next note",
+        note=note,
+        source=_src(d, "broker reports uploaded to the run", d.price_source if d.prices else ""),
+    )
+
+
 # ------------------------------------------------------------------ registry
 SUMMARY = ("investment summary", "summary", "recommendation", "view")
 FINANCIALS = ("estimates", "financial", "earnings", "thesis", "business")
@@ -1856,6 +1976,16 @@ _DEFS: list[ChartDef] = [
         _tree_applies,
         _tree_build,
         order=13,
+    ),
+    ChartDef(
+        "broker_history",
+        "Broker rating and price-target history",
+        "street",
+        VALUATION + ("key debates", "estimates"),
+        "2+ dated broker notes with price targets in the uploaded reports",
+        _bhist_applies,
+        _bhist_build,
+        order=21,
     ),
     _band_def("pe"),
     _band_def("pb"),

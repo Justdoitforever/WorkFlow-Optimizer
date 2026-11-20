@@ -60,6 +60,8 @@ class ReportData:
     view: dict[str, Any] = field(default_factory=dict)
     street_rows: list[dict[str, Any]] = field(default_factory=list)
     broker_views: list[dict[str, Any]] = field(default_factory=list)
+    # each broker's rating / target notes, oldest first (erw.services.research_docs.broker_history)
+    broker_history: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     street_sources: list[str] = field(default_factory=list)
     kpis: list[dict[str, Any]] = field(default_factory=list)
     prices: list[tuple[str, float]] = field(default_factory=list)
@@ -277,6 +279,7 @@ def gather(
     run_id: str | None = None,
     street: Any = None,
     broker_views: list[dict[str, Any]] | None = None,
+    broker_history: dict[str, list[dict[str, Any]]] | None = None,
     kpis: list[dict[str, Any]] | None = None,
     prices: list[tuple[str, float]] | None = None,
     price_source: str = "",
@@ -297,6 +300,7 @@ def gather(
         valuation=inherited.get(StageId.VALUATION.key) or {},
         view=view or {},
         broker_views=list(broker_views or []),
+        broker_history={str(k): list(v or []) for k, v in (broker_history or {}).items()},
         kpis=list(kpis or []),
         prices=list(prices or []),
         price_source=price_source,
@@ -322,6 +326,12 @@ def load_context(ticker: str, run_id: str | None) -> dict[str, Any]:
         from erw.services import research_docs
 
         out["kpis"] = research_docs.reported_kpis(run_id)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from erw.services import research_docs
+
+        out["broker_history"] = research_docs.broker_history(run_id)
     except Exception:  # noqa: BLE001
         pass
     try:

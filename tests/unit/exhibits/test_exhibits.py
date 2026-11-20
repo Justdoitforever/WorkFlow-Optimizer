@@ -512,3 +512,46 @@ def test_driver_tree_revenue_build_chart():
     )
     fc["schedules"]["driver_trees"]["alpha"]["active"] = False
     assert "revenue_build" not in keys(gather(inh))
+
+
+def _note(
+    date_: str, rating: str, pt: float, action: str = "reiterate", pt_action: str = ""
+) -> dict[str, object]:
+    return {
+        "report_date": date_,
+        "rating": rating,
+        "price_target": pt,
+        "rating_action": action,
+        "pt_action": pt_action or None,
+    }
+
+
+def test_broker_history_chart_draws_each_brokers_targets_and_rating_changes():
+    history = {
+        "Broker A": [
+            _note("2024-03-01", "Hold", 40.0, "initiate"),
+            _note("2024-09-01", "Buy", 48.0, "upgrade", "raise"),
+        ],
+        "Broker B": [
+            _note("2024-06-15", "Buy", 50.0, "initiate"),
+            _note("2024-12-01", "Hold", 44.0, "downgrade", "cut"),
+        ],
+        "Broker C": [{"report_date": "n/a", "price_target": 30.0}],  # undated: ignored
+    }
+    prices = weekly_prices()
+    d = gather(industrial(), broker_history=history, prices=prices, price_source="test")
+    ks = keys(d)
+    assert "broker_history" in ks and "broker_targets" not in ks
+    b = catalog.build("broker_history", d, {})
+    assert b.fig is not None and not b.missing
+    names = [t.name for t in b.fig.data if t.name]
+    assert names[0] == "Share price" and "Broker A" in names and "Broker C" not in names
+    marks = [t for t in b.fig.data if t.mode == "markers"]
+    assert list(marks[0].marker.symbol) == ["diamond", "triangle-up"]
+    assert list(marks[1].marker.symbol) == ["diamond", "triangle-down"]
+    assert "2 brokers" in b.takeaway and "latest Broker B Hold at $44" in b.takeaway
+
+
+def test_broker_history_needs_two_dated_notes():
+    one = {"Broker A": [_note("2024-03-01", "Buy", 40.0, "initiate")]}
+    assert "broker_history" not in keys(gather(industrial(), broker_history=one))

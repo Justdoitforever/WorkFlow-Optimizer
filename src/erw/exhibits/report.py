@@ -225,6 +225,7 @@ def data_key(d: ReportData) -> str:
             {k: d.view.get(k) for k in VIEW_KEYS},
             d.street_rows,
             d.broker_views,
+            d.broker_history,
             d.kpis,
             d.prices[-1:] + [len(d.prices)] if d.prices else [],  # type: ignore[operator]
         ],
