@@ -97,3 +97,17 @@ def test_page_wires_into_the_app(db_url, monkeypatch):
     outputs = " ".join(app.callback_map)
     assert "val-results.children" in outputs and "val-msg.children" in outputs
     _factory.cache_clear()
+
+
+def test_form_records_only_changed_inputs_as_overrides():
+    f = forecast()
+    f["discount_inputs"] = {
+        "beta": {"value": 1.5, "source": "Stage 4 slider", "claim_type": "analyst_assumption"}
+    }
+    form = page.form_values({}, f)
+    assert {r["key"]: r for r in form["rates"]}["beta"]["value"] == 1.5  # prefilled from Stage 4
+    assert page.inputs_from_form(form, f)["override_keys"] == []
+    for r in form["rates"]:
+        if r["key"] == "erp":
+            r["value"], r["source"] = 6.0, "my ERP"
+    assert page.inputs_from_form(form, f)["override_keys"] == ["erp"]

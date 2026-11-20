@@ -48,6 +48,9 @@ MULTIPLES = {
     "pe": ("P / E", "net_income"),
 }
 WACC_KEYS = ("risk_free", "erp", "beta", "terminal_beta", "cost_of_debt", "tax_rate")
+OPTIONAL_RATE_KEYS = ("size_premium", "target_debt_weight")
+# discount-rate and terminal inputs a Stage 4 forecast may carry in ``discount_inputs``
+DISCOUNT_KEYS = (*WACC_KEYS, *OPTIONAL_RATE_KEYS, "terminal_growth", "exit_multiple", "exit_metric")
 TERMINAL_KEYS = ("terminal_growth", "exit_multiple", "exit_metric")
 TV_SHARE_LIMIT = 0.75
 EXIT_GAP_LIMIT = 0.25
@@ -83,6 +86,16 @@ DEFAULT_INPUTS: dict[str, Any] = {
     "tax_rate": {
         "value": 0.21,
         "source": "Default: US federal statutory rate",
+        "claim_type": "analyst_assumption",
+    },
+    "size_premium": {
+        "value": 0.0,
+        "source": "Default: none (added to the cost of equity)",
+        "claim_type": "analyst_assumption",
+    },
+    "target_debt_weight": {
+        "value": None,
+        "source": "Default: market values (debt vs share price x diluted shares)",
         "claim_type": "analyst_assumption",
     },
     "terminal_growth": {
@@ -138,8 +151,29 @@ def _date(v: Any) -> date | None:
         return None
 
 
-def merge_inputs(inputs: dict[str, Any] | None, base: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Defaults, then the forecast's base-year balances for the bridge, then the analyst's inputs."""
+def _layer(out: dict[str, Any], src: dict[str, Any], keys: Any = None) -> None:
+    for k, v in src.items():
+        if keys is not None and k not in keys:
+            continue
+        if isinstance(v, dict) and isinstance(out.get(k), dict) and k != "check_overrides":
+            merged = dict(out[k])
+            merged.update({kk: vv for kk, vv in v.items() if vv is not None or kk not in merged})
+            out[k] = merged
+        elif v is not None:
+            out[k] = v
+
+
+def merge_inputs(
+    inputs: dict[str, Any] | None,
+    base: dict[str, Any] | None = None,
+    forecast_inputs: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Inputs in layers: defaults -> the forecast's base-year balances (bridge) -> the Stage 4 forecast's
+    ``discount_inputs`` -> the Stage 5 analyst's inputs.
+
+    For the discount-rate and terminal inputs, Stage 5 inputs that carry ``override_keys`` win only for
+    those keys, so a later change at Stage 4 still flows through every input Stage 5 did not change.
+    Inputs without ``override_keys`` (older payloads) win for every key they hold."""
     out = copy.deepcopy(DEFAULT_INPUTS)
     base = base or {}
     for k, v in (
@@ -151,13 +185,15 @@ def merge_inputs(inputs: dict[str, Any] | None, base: dict[str, Any] | None = No
             out["bridge"][k] = v
     if base.get("cash") is not None:
         out["bridge"]["source"] = f"Stage 4 base year {base.get('label', '')} balance sheet".strip()
-    for k, v in (inputs or {}).items():
-        if isinstance(v, dict) and isinstance(out.get(k), dict) and k not in ("check_overrides",):
-            merged = dict(out[k])
-            merged.update({kk: vv for kk, vv in v.items() if vv is not None or kk not in merged})
-            out[k] = merged
-        elif v is not None:
-            out[k] = v
+    _layer(out, {k: v for k, v in (forecast_inputs or {}).items() if k in DISCOUNT_KEYS})
+    inputs = inputs or {}
+    overrides = inputs.get("override_keys")
+    if isinstance(overrides, list):
+        _layer(out, {k: v for k, v in inputs.items() if k not in DISCOUNT_KEYS})
+        _layer(out, {k: v for k, v in inputs.items() if k in DISCOUNT_KEYS and k in overrides})
+        out["override_keys"] = list(overrides)
+    else:
+        _layer(out, inputs)
     return out
 
 
@@ -286,6 +322,9 @@ def reproject(
 
 # ------------------------------------------------------------------ WACC + timing
 def wacc_rates(inp: dict[str, Any]) -> dict[str, float]:
+    """Cost of equity rf + beta x ERP + size premium (terminal: terminal beta); debt weight from
+    ``target_debt_weight`` when set, else market values (debt + leases vs price x diluted shares).
+    ``inp`` is a merged input dict (see ``merge_inputs``); Stage 4 uses the same function for its readout."""
     rf, erp = _num(inp["risk_free"]) or 0.0, _num(inp["erp"]) or 0.0
     beta, tbeta = _num(inp["beta"]) or 1.0, _num(inp["terminal_beta"]) or 1.0
     kd, tax = _num(inp["cost_of_debt"]) or 0.0, _num(inp["tax_rate"]) or 0.0
@@ -294,7 +333,11 @@ def wacc_rates(inp: dict[str, Any]) -> dict[str, float]:
     price, shares = _num(inp["share_price"]), _num(b.get("diluted_shares"))
     equity = price * shares if price and shares else None
     w_d = debt / (equity + debt) if equity and equity + debt > 0 else 0.0
-    ke, ke_t = rf + beta * erp, rf + tbeta * erp
+    size = _num(inp.get("size_premium")) or 0.0
+    target = _num(inp.get("target_debt_weight"))
+    if target is not None:
+        w_d = min(max(target, 0.0), 1.0)
+    ke, ke_t = rf + beta * erp + size, rf + tbeta * erp + size
     kd_at = kd * (1 - tax)
     return {
         "cost_of_equity": ke,
@@ -802,7 +845,9 @@ def bridge_steps(
             },
             {"step": "This valuation", "value": cur, "kind": "total"},
         ]
-    prev_full = merge_inputs(prev_inputs)
+    prev_full = merge_inputs(
+        prev_inputs, (prev_forecast.get("schedules") or {}).get("base"), prev_forecast.get("discount_inputs")
+    )
     cur_full = cur_inputs
     stages = [
         ("Forecast (Stage 4)", lambda i: (cur_forecast, i)),
@@ -810,7 +855,11 @@ def bridge_steps(
             "Discount rate",
             lambda i: (
                 cur_forecast,
-                {**i, **{k: cur_full[k] for k in WACC_KEYS}, "share_price": cur_full["share_price"]},
+                {
+                    **i,
+                    **{k: cur_full[k] for k in (*WACC_KEYS, *OPTIONAL_RATE_KEYS)},
+                    "share_price": cur_full["share_price"],
+                },
             ),
         ),
         ("Terminal assumptions", lambda i: (cur_forecast, {**i, **{k: cur_full[k] for k in TERMINAL_KEYS}})),
@@ -838,7 +887,7 @@ def compute(
     for the value bridge (optional).
     """
     base_sched = (forecast.get("schedules") or {}).get("base") or {}
-    inp = merge_inputs(inputs, base_sched)
+    inp = merge_inputs(inputs, base_sched, forecast.get("discount_inputs"))
     if not inp.get("valuation_date"):
         inp["valuation_date"] = date.today().isoformat()
     result = value_cases(forecast, inp)
@@ -862,6 +911,8 @@ def compute(
         "terminal_beta": src("terminal_beta"),
         "cost_of_debt_pre_tax": src("cost_of_debt"),
         "tax_rate": src("tax_rate"),
+        "size_premium": src("size_premium"),
+        "target_debt_weight": src("target_debt_weight"),
         "share_price": {"value": price, "date": sp.get("date", ""), "source": sp.get("source", "")},
         "diluted_shares_m": {
             "value": _num(inp["bridge"].get("diluted_shares")),

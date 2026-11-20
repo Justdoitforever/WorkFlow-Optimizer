@@ -38,6 +38,8 @@ RATE_ROWS: dict[str, tuple[str, str]] = {
     "terminal_beta": ("Beta (terminal period)", "x"),
     "cost_of_debt": ("Pre-tax cost of debt", "%"),
     "tax_rate": ("Tax rate (for the debt shield)", "%"),
+    "size_premium": ("Size / company-specific premium (added to cost of equity)", "%"),
+    "target_debt_weight": ("Target debt weight D/(D+E) (blank = market values)", "%"),
     "terminal_growth": ("Terminal growth", "%"),
     "exit_multiple": ("Exit multiple", "x"),
 }
@@ -130,7 +132,7 @@ def override_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
 def form_values(payload: dict[str, Any], forecast: dict[str, Any]) -> dict[str, Any]:
     """Everything the inputs panel shows, from the stored inputs (or defaults + the forecast base year)."""
     base = (forecast.get("schedules") or {}).get("base") or {}
-    inp = val.merge_inputs(payload.get("inputs") or {}, base)
+    inp = val.merge_inputs(payload.get("inputs") or {}, base, forecast.get("discount_inputs"))
     sp = inp["share_price"] if isinstance(inp["share_price"], dict) else {"value": inp["share_price"]}
     w = inp.get("method_weights") or {}
     return {
@@ -152,8 +154,11 @@ def form_values(payload: dict[str, Any], forecast: dict[str, Any]) -> dict[str, 
     }
 
 
-def inputs_from_form(f: dict[str, Any]) -> dict[str, Any]:
-    """The engine's inputs from the panel's values (percent -> fraction)."""
+def inputs_from_form(f: dict[str, Any], forecast: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The engine's inputs from the panel's values (percent -> fraction).
+
+    ``override_keys`` lists the discount-rate and terminal inputs that differ from what the approved
+    Stage 4 forecast (or the defaults) gives, so only those stay fixed when Stage 4 changes later."""
     inp: dict[str, Any] = {
         "share_price": {
             "value": _num(f.get("price")),
@@ -198,6 +203,24 @@ def inputs_from_form(f: dict[str, Any]) -> dict[str, Any]:
         for p in f.get("peers") or []
         if (p.get("ticker") or "").strip() or _num(p.get("value")) is not None
     ]
+    forecast = forecast or {}
+    baseline = val.merge_inputs(
+        {}, (forecast.get("schedules") or {}).get("base"), forecast.get("discount_inputs")
+    )
+    changed = []
+    for key in val.DISCOUNT_KEYS:
+        if key not in inp:
+            continue
+        mine, theirs = inp[key], baseline.get(key)
+        if isinstance(mine, dict):
+            theirs = theirs if isinstance(theirs, dict) else {}
+            if _num(mine.get("value")) != _num(theirs.get("value")) or (mine.get("source") or "") != (
+                theirs.get("source") or ""
+            ):
+                changed.append(key)
+        elif mine != theirs:
+            changed.append(key)
+    inp["override_keys"] = changed
     inp["check_overrides"] = {
         r["check"]: r["reason"].strip() for r in f.get("overrides") or [] if (r.get("reason") or "").strip()
     }
@@ -500,6 +523,8 @@ WACC_ROWS = [
     ("terminal_beta", "Beta (terminal period)", "x"),
     ("cost_of_debt_pre_tax", "Pre-tax cost of debt", "%"),
     ("tax_rate", "Tax rate", "%"),
+    ("size_premium", "Size / company-specific premium", "%"),
+    ("target_debt_weight", "Target debt weight", "%"),
     ("terminal_growth", "Terminal growth", "%"),
     ("exit_multiple", "Exit multiple", "x"),
     ("share_price", "Share price", "$"),
@@ -1148,7 +1173,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             prev = previous_valuation(ticker, run_id)
         except Exception:  # bridge is optional; never block the calculation on it
             prev = None
-        out = val.compute(forecast, inputs_from_form(form), prev)
+        out = val.compute(forecast, inputs_from_form(form, forecast), prev)
         merged = {**payload, **out}
         fails = sum(c["status"] == "fail" for c in out["checks"])
         msg = (

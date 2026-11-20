@@ -229,3 +229,51 @@ def test_value_bridge_attributes_changes():
     assert total == pytest.approx(steps[-1]["value"], abs=0.05)
     rate = next(s for s in steps if s["step"] == "Discount rate")
     assert rate["delta"] < 0  # higher beta lowers value
+
+
+def test_stage4_discount_inputs_layer_under_stage5_overrides():
+    f = forecast()
+    f["discount_inputs"] = {
+        "beta": {"value": 1.5, "source": "Stage 4 slider"},
+        "erp": {"value": 0.06, "source": "Stage 4 slider"},
+    }
+    merged = v.merge_inputs(
+        {
+            "beta": {"value": 1.1, "source": "mine"},
+            "erp": {"value": 0.04, "source": "x"},
+            "override_keys": ["beta"],
+        },
+        BASE,
+        f["discount_inputs"],
+    )
+    assert merged["beta"]["value"] == 1.1  # Stage 5 override wins
+    assert merged["erp"]["value"] == 0.06  # not overridden: Stage 4 value flows through
+    legacy = v.merge_inputs({"erp": {"value": 0.04, "source": "x"}}, BASE, f["discount_inputs"])
+    assert legacy["erp"]["value"] == 0.04  # older payloads without override_keys keep their values
+
+
+def test_stage4_change_makes_stage5_stale_unless_overridden():
+    f = forecast()
+    f["discount_inputs"] = {"beta": {"value": 1.2, "source": "Stage 4"}}
+    out = v.compute(f, {**INPUTS, "override_keys": []})
+    assert v.is_fresh(out, f)
+    f2 = copy.deepcopy(f)
+    f2["discount_inputs"]["beta"]["value"] = 1.6
+    assert not v.is_fresh(out, f2)
+    pinned = v.compute(f, {**INPUTS, "override_keys": ["beta"]})
+    assert v.is_fresh(pinned, f2)
+
+
+def test_size_premium_and_target_debt_weight():
+    inp = v.merge_inputs(
+        {
+            **INPUTS,
+            "size_premium": {"value": 0.02, "source": "s"},
+            "target_debt_weight": {"value": 0.3, "source": "s"},
+        },
+        BASE,
+    )
+    r = v.wacc_rates(inp)
+    assert r["cost_of_equity"] == pytest.approx(0.04 + 1.2 * 0.05 + 0.02)
+    assert r["debt_weight"] == pytest.approx(0.3)
+    assert r["wacc"] == pytest.approx(0.7 * r["cost_of_equity"] + 0.3 * 0.05 * (1 - 0.21))
