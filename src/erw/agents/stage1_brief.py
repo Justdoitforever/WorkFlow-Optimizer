@@ -12,13 +12,14 @@ from typing import Any
 
 from erw.agents.base import AgentContext, register
 from erw.domain.models import ClaimType, Evidence, Proposal, StageId
-from erw.domain.stages.stage1_brief import apply_defaults
+from erw.domain.stages.stage1_brief import DEFAULT_DELIVERABLES, apply_defaults
 from erw.ingest.company import CompanyProfile, lookup
 from erw.ingest.sec import SUBMISSIONS_URL, SecClient, SecError, default_client
 
 AUTOFILL_NOTE = (
-    "Auto-filled from SEC EDGAR (company name, ticker, CIK). Everything else uses defaults, so the brief "
-    "can be approved as is; a research question, key questions or decision rules add direction."
+    "Auto-filled from SEC EDGAR (company name, ticker, CIK) with the standard deliverables ticked. "
+    "Everything else uses defaults, so the brief can be approved as is; a research question, key "
+    "questions or decision rules add direction."
 )
 
 
@@ -33,10 +34,17 @@ def tidy_name(name: str) -> str:
 
 
 def brief_from_profile(profile: CompanyProfile, today: date | None = None) -> dict[str, Any]:
-    """A complete, approvable brief from the EDGAR identity alone: everything else is a default
-    (see erw.domain.stages.stage1_brief.apply_defaults) the analyst may change for more direction."""
+    """A complete, approvable brief from the EDGAR identity: the standard deliverables are pre-ticked
+    (a required input the analyst adjusts) and everything else is a default (see
+    erw.domain.stages.stage1_brief.apply_defaults) the analyst may change for more direction."""
     company = {"name": tidy_name(profile.name), "ticker": profile.ticker, "cik": profile.cik}
-    return apply_defaults({"question": "", "company": company, "decision_criteria": []}, today)
+    brief = {
+        "question": "",
+        "company": company,
+        "deliverables": list(DEFAULT_DELIVERABLES),
+        "decision_criteria": [],
+    }
+    return apply_defaults(brief, today)
 
 
 class BriefAgent:

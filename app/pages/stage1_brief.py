@@ -266,7 +266,6 @@ def checklist(payload_text: str | None) -> list[Any]:
         "As-of date": "as_of_date",
         "Horizon": "horizon",
         "Deadline": "deadline",
-        "At least one deliverable": "deliverables",
         "At least 2 key questions": "key_questions",
         "At least 2 decision criteria": "decision_rules",
     }
@@ -302,8 +301,6 @@ def defaults_note(payload_text: str | None) -> Any:
         parts.append(
             f"{data.get('horizon')} horizon, as of {data.get('as_of_date')}, due {data.get('deadline')}"
         )
-    if "deliverables" in used:
-        parts.append("standard deliverables")
     return html.Span(["Using defaults: ", "; ".join(parts), "."])
 
 
@@ -331,20 +328,21 @@ def _section(title: str, number: int, children: list[Any]) -> html.Div:
 
 
 def work_area() -> html.Div:
-    """The Stage 1 center card body: company (required), an optional panel for direction, and
-    the approval checklist."""
+    """The Stage 1 center card body: company and expected deliverables (required), an optional panel
+    for direction, and the approval checklist."""
     return html.Div(
         [
             html.Div(
                 [
                     html.I(className="bi bi-lightning-charge"),
-                    "Only the company is needed: the rest of the brief has defaults, so you can approve "
-                    "this stage straight away. Open “Give the research more direction” to set your own.",
+                    "Name the company and tick the expected deliverables: the rest of the brief has "
+                    "defaults, so you can approve this stage straight away. Open “Give the research more "
+                    "direction” to set your own.",
                 ],
                 className="erw-plan-note mb-3",
             ),
             _section(
-                "Company (the only required input)",
+                "Company",
                 1,
                 [
                     dbc.Row(
@@ -379,6 +377,30 @@ def work_area() -> html.Div:
                     )
                 ],
             ),
+            _section(
+                "Expected deliverables",
+                2,
+                [
+                    html.Small(
+                        [
+                            html.Span("Required. ", className="erw-req"),
+                            "Tick at least one; the standard set is pre-ticked when a run starts.",
+                        ],
+                        className="erw-hint d-block mb-2",
+                    ),
+                    dbc.Checklist(
+                        id=fid("deliverables"),
+                        options=[{"label": d, "value": d} for d in DELIVERABLES],
+                        value=[],
+                        className="erw-checkgrid",
+                    ),
+                    _field(
+                        "Other deliverables",
+                        dbc.Textarea(id=fid("deliverables-other"), placeholder="One per line", rows=2),
+                        required=False,
+                    ),
+                ],
+            ),
             html.Details(
                 [
                     html.Summary(
@@ -393,7 +415,7 @@ def work_area() -> html.Div:
                     ),
                     _section(
                         "What is the research for?",
-                        2,
+                        3,
                         [
                             _field(
                                 "Research type",
@@ -443,7 +465,7 @@ def work_area() -> html.Div:
                     ),
                     _section(
                         "Key questions",
-                        3,
+                        4,
                         [
                             html.Div(
                                 [
@@ -498,7 +520,7 @@ def work_area() -> html.Div:
                     ),
                     _section(
                         "Decision criteria",
-                        4,
+                        5,
                         [
                             html.Div("Checked rules (scorecard)", className="erw-label"),
                             html.Small(
@@ -567,7 +589,7 @@ def work_area() -> html.Div:
                     ),
                     _section(
                         "Timing",
-                        5,
+                        6,
                         [
                             dbc.Row(
                                 [
@@ -601,25 +623,6 @@ def work_area() -> html.Div:
                                 ],
                                 className="g-3",
                             )
-                        ],
-                    ),
-                    _section(
-                        "Expected deliverables",
-                        6,
-                        [
-                            dbc.Checklist(
-                                id=fid("deliverables"),
-                                options=[{"label": d, "value": d} for d in DELIVERABLES],
-                                value=[],
-                                className="erw-checkgrid",
-                            ),
-                            _field(
-                                "Other deliverables",
-                                dbc.Textarea(
-                                    id=fid("deliverables-other"), placeholder="One per line", rows=2
-                                ),
-                                required=False,
-                            ),
                         ],
                     ),
                 ],

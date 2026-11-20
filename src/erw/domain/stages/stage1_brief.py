@@ -92,7 +92,7 @@ SUGGESTED_RULES = [
 ]
 
 
-# ------------------------------------------------------------------ defaults (company only -> runnable)
+# ---------------------------------------------- defaults (company + deliverables -> runnable)
 DEFAULT_HORIZON = "12 months"
 DEFAULT_DEADLINE_DAYS = 14
 DEFAULT_DELIVERABLES = [
@@ -128,13 +128,14 @@ def _rule_key(r: dict[str, Any]) -> tuple[Any, Any, Any, Any]:
 
 
 def apply_defaults(data: dict[str, Any] | None, today: date | None = None) -> dict[str, Any]:
-    """Fill what the analyst left blank, so a brief with only the company can be approved.
+    """Fill what the analyst left blank, so a brief with the company and deliverables can be approved.
 
     Research type and framing default to new idea / buy-side; the research question, key questions
-    (the research type's suggestions), decision rules (DEFAULT_RULES), horizon, as-of date, deadline
-    and deliverables get defaults when empty. Every field filled this way is listed in
-    ``defaults_used``; anything the analyst writes stays theirs. Default key questions and the default
-    question follow later changes to the company, horizon and research type. Pure: returns a new dict.
+    (the research type's suggestions), decision rules (DEFAULT_RULES), horizon, as-of date and
+    deadline get defaults when empty. Deliverables are required and never defaulted. Every field
+    filled this way is listed in ``defaults_used``; anything the analyst writes stays theirs. Default
+    key questions and the default question follow later changes to the company, horizon and research
+    type. Pure: returns a new dict.
     """
     out = dict(data or {})
     today = today or date.today()
@@ -151,9 +152,8 @@ def apply_defaults(data: dict[str, Any] | None, today: date | None = None) -> di
         if not str(out.get(key) or "").strip():
             out[key] = value
             used.add(key)
-    if not [d for d in out.get("deliverables") or [] if str(d).strip()]:
-        out["deliverables"] = list(DEFAULT_DELIVERABLES)
-        used.add("deliverables")
+    # deliverables are a required input, never defaulted (start_run pre-ticks DEFAULT_DELIVERABLES)
+    used.discard("deliverables")
 
     question = str(out.get("question") or "").strip()
     if not question or ("question" in used and _DEFAULT_QUESTION.match(question)):
@@ -218,11 +218,14 @@ def suggested_key_questions(run_type: str) -> list[dict[str, object]]:
 class BriefStage(StageSpec):
     id = StageId.BRIEF
     title = "1. Research brief"
-    summary = "Name the company to start; optionally say what the research is for to give it direction."
+    summary = (
+        "Name the company and the deliverables to start; optionally say what the research is for to give "
+        "it direction."
+    )
     fields_in = "Chat, trigger event, coverage context"
     approval_rule = (
-        "Company ticker or CIK. Everything else has a default if left blank (question, 2+ key questions "
-        "with stages, 2+ decision criteria, horizon, dates, deliverables)."
+        "Company ticker or CIK and at least one expected deliverable. Everything else has a default if "
+        "left blank (question, 2+ key questions with stages, 2+ decision criteria, horizon, dates)."
     )
     payload_model = ResearchBrief
 

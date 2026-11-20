@@ -1,5 +1,5 @@
-"""Company-only start: the brief can be approved with nothing but the company; the rest are labelled
-defaults the analyst may change for more direction."""
+"""Company + deliverables start: the brief can be approved with the company and at least one expected
+deliverable (both required); the rest are labelled defaults the analyst may change for more direction."""
 
 from __future__ import annotations
 
@@ -14,12 +14,24 @@ from erw.services.scorecard import evaluate, triggered
 from tests.fixtures_payloads import VALID
 
 COMPANY = {"name": "NVIDIA Corporation", "ticker": "NVDA", "cik": "0001045810"}
+DELIVERABLES = ["3-statement model", "DCF valuation"]
 TODAY = date(2026, 11, 19)
 
 
-def test_company_only_brief_is_approvable_with_labelled_defaults():
+def test_deliverables_are_required_not_defaulted():
     brief = apply_defaults({"company": COMPANY}, TODAY)
+    assert brief.get("deliverables", []) == []
+    assert STAGES[StageId.BRIEF].approval_issues(brief) == ["deliverables is empty"]
+    stale = apply_defaults(
+        {"company": COMPANY, "deliverables": DELIVERABLES, "defaults_used": ["deliverables"]}
+    )
+    assert "deliverables" not in stale["defaults_used"]  # older briefs stop showing it as a default
+
+
+def test_company_and_deliverables_brief_is_approvable_with_labelled_defaults():
+    brief = apply_defaults({"company": COMPANY, "deliverables": DELIVERABLES}, TODAY)
     assert STAGES[StageId.BRIEF].approval_issues(brief) == []
+    assert brief["deliverables"] == DELIVERABLES
     assert brief["question"] == "Is NVIDIA Corporation (NVDA) attractive to own over the next 12 months?"
     assert brief["run_type"] == "new_idea" and brief["framing"] == "buy_side"
     assert brief["as_of_date"] == "2026-11-19" and brief["deadline"] == "2026-12-03"
@@ -32,7 +44,6 @@ def test_company_only_brief_is_approvable_with_labelled_defaults():
         "horizon",
         "as_of_date",
         "deadline",
-        "deliverables",
     }
 
 
@@ -69,9 +80,10 @@ def test_existing_complete_briefs_are_unchanged():
     assert apply_defaults(VALID[StageId.BRIEF]) == VALID[StageId.BRIEF]
 
 
-def test_start_run_with_company_only_reaches_stage_2(wf, runs):
+def test_start_run_with_company_and_deliverables_reaches_stage_2(wf, runs):
     run = runs.start("NVDA", "NVDA")
-    wf.create_draft(run.run_id, StageId.BRIEF, {"company": COMPANY})  # defaults filled on save
+    brief = {"company": COMPANY, "deliverables": DELIVERABLES}  # defaults filled on save
+    wf.create_draft(run.run_id, StageId.BRIEF, brief)
     approved = wf.approve(run.run_id, StageId.BRIEF)
     assert is_default(approved.payload, "question")
     nxt = wf.create_draft(run.run_id, StageId.BUSINESS)
@@ -98,8 +110,9 @@ def test_default_rules_score_against_a_valuation():
 
 
 def test_form_blank_fields_become_defaults_and_note_says_so():
-    values = form.fields_from_payload(json.dumps({"company": COMPANY}))
-    out = json.loads(form.payload_from_fields(json.dumps({"company": COMPANY}), values))
+    start = json.dumps({"company": COMPANY, "deliverables": DELIVERABLES})
+    values = form.fields_from_payload(start)
+    out = json.loads(form.payload_from_fields(start, values))
     assert out["question"].startswith("Is NVIDIA Corporation (NVDA) attractive")
     assert is_default(out, "key_questions")
     note = json.dumps(form.defaults_note(json.dumps(out)).to_plotly_json(), default=str)

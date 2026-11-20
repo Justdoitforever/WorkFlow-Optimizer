@@ -41,7 +41,8 @@ def test_full_autofill_flow_keeps_review_gates(wf, runs, client):
     run = runs.start("Nvidia", profile.ticker)
     brief = brief_from_profile(profile)
     assert brief["company"] == {"name": "Nvidia Corp", "ticker": "NVDA", "cik": "0001045810"}
-    # company only: everything else is a labelled default, so the brief can be approved as is
+    # company + pre-ticked deliverables: everything else is a labelled default, so it can be approved as is
+    assert brief["deliverables"] and "deliverables" not in brief["defaults_used"]
     assert brief["question"] == "Is Nvidia Corp (NVDA) attractive to own over the next 12 months?"
     assert {"question", "key_questions", "decision_rules"} <= set(brief["defaults_used"])
     draft = wf.create_draft(run.run_id, StageId.BRIEF, brief, author=BriefAgent.agent_id)
