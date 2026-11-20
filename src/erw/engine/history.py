@@ -235,17 +235,49 @@ def _nwc(t: HistoryTable, end: str) -> float | None:
     return rec + inv - pay
 
 
+SEGMENT_TOLERANCE = 0.05  # unallocated remainder (corporate, eliminations) the model carries as "other"
+REVENUE_CONCEPT = re.compile(r"^(?:revenue|salesrevenue|netsales|sales)")
+GROSS_CONCEPT = re.compile(r"^(?:grossprofit$|costofrevenue|costofgoodsandservicessold|costofgoodssold)")
+OPERATING_CONCEPT = re.compile(r"^(?:operatingincomeloss|incomelossfromcontinuingoperationsbeforeincometax)")
+
+
+def _concept(line_id: str) -> str:
+    parts = line_id.split(".")
+    return parts[3] if len(parts) > 3 else ""
+
+
+def segment_cost_lines(t: HistoryTable, axis: str, label: str, gross: bool) -> list[str]:
+    """Lines on ``axis`` for the member labelled ``label`` that give its margin: cost of revenue / gross
+    profit when the company reports gross profit, else operating (or pre-tax) income."""
+    rx = GROSS_CONCEPT if gross else OPERATING_CONCEPT
+    return [
+        k
+        for k, ln in t.lines.items()
+        if k.startswith(f"{SEGMENT_PREFIX}{axis}.") and ln.get("label") == label and rx.match(_concept(k))
+    ]
+
+
 def segment_lines(t: HistoryTable, end: str) -> list[dict[str, Any]]:
-    """Top-level segment revenue lines for the base year on one axis (products first, then segments, then
-    geography) whose lines add up to total revenue within 2%; empty when no axis does."""
+    """Top-level segment revenue lines for the base year on one axis whose lines add up to total revenue
+    within 5% (the rest, e.g. a corporate segment, is carried as "other"); empty when no axis does.
+
+    Choice among the filing's axes: one whose members also report their own costs (so the margin can follow
+    the mix) first, then products / markets, reportable segments, geography; then the closest tie to total
+    revenue, then the most lines. Analyst-imported breakdowns are used when no filing axis adds up."""
     rev = t.flow("revenue", end)
     if not rev:
         return []
-    for axis in SEGMENT_AXES:
+    gross = t.flow("gross_profit", end) is not None or t.flow("cogs", end) is not None
+    best: tuple[tuple[int, int, int, int], list[dict[str, Any]]] | None = None
+    for rank, axis in enumerate(SEGMENT_AXES):
         # a heading is "co.segments.<axis>.<revenue concept>": the parent of the axis's top-level members
         def is_head(h: str, axis: str = axis) -> bool:
             parts = h.split(".")
-            return len(parts) == 4 and h.startswith(f"{SEGMENT_PREFIX}{axis}.") and "revenue" in parts[3]
+            return (
+                len(parts) == 4
+                and h.startswith(f"{SEGMENT_PREFIX}{axis}.")
+                and bool(REVENUE_CONCEPT.match(parts[3]))
+            )
 
         by_head: dict[str, list[dict[str, Any]]] = {}
         for k, ln in t.lines.items():
@@ -266,9 +298,13 @@ def segment_lines(t: HistoryTable, end: str) -> list[dict[str, Any]]:
                     "source": t.sources.get(f"{k}@{end}", ""),
                 }
             )
-        found = _adds_up(by_head, rev)
-        if found:
-            return found
+        for gap, lines in _candidates(by_head, rev):
+            costed = all(segment_cost_lines(t, axis, x["label"], gross) for x in lines)
+            key = (0 if costed else 1, rank, 0 if gap <= 0.005 else 1, -len(lines))
+            if best is None or key < best[0]:
+                best = (key, lines)
+    if best:
+        return best[1]
     # analyst-imported breakdowns (Bloomberg and other exports): "user.segments.revenue.<slug>" lines at
     # the top of their heading ("user.segments.h.*"); parts under another line are not drivers
     by_head = {}
@@ -286,13 +322,24 @@ def segment_lines(t: HistoryTable, end: str) -> list[dict[str, Any]]:
     return _adds_up(by_head, rev)
 
 
-def _adds_up(by_head: dict[str, list[dict[str, Any]]], rev: float) -> list[dict[str, Any]]:
-    """The first heading's lines (two or more) that add up to total revenue within 2%, largest first."""
+def _candidates(
+    by_head: dict[str, list[dict[str, Any]]], rev: float, tolerance: float = SEGMENT_TOLERANCE
+) -> list[tuple[float, list[dict[str, Any]]]]:
+    """(gap to total revenue, lines largest first) for each heading with two or more lines within
+    ``tolerance`` of total revenue."""
+    out = []
     for _head, lines in sorted(by_head.items()):
         total = sum(x["value"] for x in lines)
-        if len(lines) >= 2 and abs(total / rev - 1) <= 0.02:
-            return sorted(lines, key=lambda x: -x["value"])
-    return []
+        gap = abs(total / rev - 1)
+        if len(lines) >= 2 and gap <= tolerance:
+            out.append((gap, sorted(lines, key=lambda x: -x["value"])))
+    return out
+
+
+def _adds_up(by_head: dict[str, list[dict[str, Any]]], rev: float) -> list[dict[str, Any]]:
+    """The first heading's lines (two or more) that add up to total revenue within 2%, largest first."""
+    found = _candidates(by_head, rev, 0.02)
+    return found[0][1] if found else []
 
 
 DETAIL_STOCKS = (

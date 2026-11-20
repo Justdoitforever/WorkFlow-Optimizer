@@ -17,7 +17,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from erw.engine import model3
+from erw.engine import driver_tree, model3
 
 DRIVERS: dict[str, tuple[str, str]] = {k: (s.label, s.kind) for k, s in model3.DRIVER_SPECS.items()}
 # outlier tolerance beyond the historical range, per kind (days in days, the rest in fraction points)
@@ -383,8 +383,9 @@ def with_years(payload: dict[str, Any], years: int) -> dict[str, Any]:
 
 
 def recalc(payload: dict[str, Any]) -> dict[str, Any]:
-    """Copy of a Stage 4 payload with statements, model checks and outlier flags recomputed."""
-    out = dict(payload)
+    """Copy of a Stage 4 payload with statements, model checks and outlier flags recomputed. Active driver
+    trees (``schedules.driver_trees``) first rewrite the revenue (and mix margin) drivers they own."""
+    out = driver_tree.compile_into(dict(payload))
     schedules = out.get("schedules") or {}
     base = schedules.get("base")
     if not base:

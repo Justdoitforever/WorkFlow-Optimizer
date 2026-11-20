@@ -51,3 +51,14 @@
 .erw-fc-key-input { display: inline-block; width: 14px; height: 14px; border: 1px solid var(--erw-primary); background: var(--erw-primary-soft); border-radius: 2px; flex: 0 0 auto; }
 .erw-fc-table td.erw-fc-actual, .erw-fc-table th.erw-fc-actual { background: var(--erw-surface-2); }
 .erw-fc-sched-title { font-family: var(--erw-serif); font-size: 14px; margin: 10px 0 4px; color: var(--erw-ink); }
+
+/* Revenue build (driver trees, app/components/driver_tree.py) */
+.erw-dt-card { border: 1px solid var(--erw-border); border-radius: var(--erw-radius-sm); padding: 10px 12px; margin-bottom: 10px; background: var(--erw-surface); }
+.erw-dt-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
+.erw-dt-title { font-family: var(--erw-serif); font-weight: 600; font-size: 15px; color: var(--erw-ink); }
+.erw-dt-pattern { min-width: 260px; font-size: 13px; }
+.erw-dt-formula { font-size: 13px; margin-bottom: 4px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.erw-dt-formula code { color: var(--erw-ink); }
+.erw-dt-alts { margin: 2px 0 6px; padding-left: 18px; }
+.erw-dt-formula-in { max-width: 420px; }
+.erw-dt-card .dash-spreadsheet td, .erw-dt-card .dash-spreadsheet th { font-family: var(--erw-font) !important; font-variant-numeric: tabular-nums; }
