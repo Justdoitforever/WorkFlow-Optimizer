@@ -368,6 +368,33 @@ def candidate_names(text: str) -> list[str]:
     return found
 
 
+# A supplier or customer is not a valuation peer: comps should share the business model and economics.
+# These phrases, near a name, say how the company relates to it ("TSMC, our foundry partner").
+SUPPLY_CHAIN = re.compile(
+    r"\bour\s+(?:[\w\-]+\s+){0,2}(?:suppliers?|foundr(?:y|ies)|vendors?|(?:contract\s+)?manufacturers?"
+    r"|partners?|customers?|clients?|distributors?|landlords?)\b"
+    r"|\b(?:we|the\s+company)\s+(?:rely|relies|depend|depends)\s+on\b"
+    r"|\b(?:manufactured|fabricated|supplied|produced|packaged|assembled)\s+(?:\w+\s+)?by\b"
+    r"|\b(?:purchase[sd]?|buys?|bought|sourced?|sources)\s+(?:[\w\-]+\s+){0,4}from\b"
+    r"|\bfoundr(?:y|ies)\b|\bsupplier\s+(?:to|for|of)\s+(?:us|our)\b|\bcustomers?\s+(?:such\s+as|like|including)\b",
+    re.I,
+)
+COMPETE = re.compile(r"\bcompet\w*|\brivals?\b", re.I)
+
+
+def supply_chain_role(sentence: str, cand: str, span: int = 60) -> bool:
+    """Whether ``sentence`` describes ``cand`` as a supplier or customer rather than a competitor.
+
+    Looks ``span`` characters either side of the name. A name the text also calls a competitor
+    ("customers such as Microsoft also compete with us") stays a peer.
+    """
+    i = sentence.find(cand)
+    if i < 0:
+        return False
+    window = sentence[max(0, i - span) : i] + " " + sentence[i + len(cand) : i + len(cand) + span]
+    return bool(SUPPLY_CHAIN.search(window)) and not COMPETE.search(window)
+
+
 def cue_sentences(text: str) -> list[str]:
     return [s for s in clauses(text) if any(c in s.lower() for c in PEER_CUES)]
 
@@ -463,6 +490,8 @@ def suggest_peers(client: SecClient | None, c: Corpus, pack: Pack, have: set[str
             for cand in candidate_names(sentence):
                 if cand.lower() in (c.company.lower(), *c.company.lower().split()[:1]):
                     continue
+                if supply_chain_role(sentence, cand):
+                    continue  # a supplier or customer here, not a comparable company
                 if cand not in seen:
                     if len(seen) >= MAX_CANDIDATES:
                         continue

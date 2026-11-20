@@ -201,3 +201,33 @@ def test_pack_peer_fallback_never_lists_the_company_itself():
     props = suggest_peers(None, c, pack_by_id("semis_accelerated_compute"), set())
     tickers = [p.proposed_value["ticker"] for p in props]
     assert tickers and "AMD" not in tickers
+
+
+SUPPLY_CHAIN_CALL = """NVIDIA Q3 earnings call
+Analyst: How is competition from AMD shaping up versus last year?
+CFO: Supply versus demand stays tight at TSM, our foundry partner, for CoWoS.
+CFO: Microsoft, our largest customer, compared Blackwell versus Hopper in its own benchmarks."""
+
+
+def test_suppliers_and_customers_are_not_suggested_as_peers(tmp_path):
+    """A supplier (TSM) or customer (Microsoft) named near a cue word is not a comparable company."""
+    client, _ = fakes.client(tmp_path)
+    doc = UserInput(kind="document", content=SUPPLY_CHAIN_CALL)
+    result = ResearchAgent(client, fetch_urls=False).run(_ctx([doc]))
+    peers = {p.proposed_value["ticker"] for p in _by_target(result.proposals)["peers[]"]}
+    assert "AMD" in peers
+    assert "TSM" not in peers
+    assert "MSFT" not in peers  # the fixture 10-K names Alphabet and Amazon as competitors, not Microsoft
+
+
+def test_supply_chain_role_reads_the_words_around_the_name():
+    from erw.agents.stage2_research import supply_chain_role
+
+    assert supply_chain_role("Supply stays tight at TSMC, our foundry partner.", "TSMC")
+    assert supply_chain_role("Our products are manufactured by TSMC in Taiwan.", "TSMC")
+    assert supply_chain_role("We purchase memory from SK Hynix and Micron versus last year.", "Micron")
+    # a competitor list that says "suppliers of GPUs" is still a competitor list
+    s = "Our current competitors include suppliers of GPUs such as Advanced Micro Devices and Intel."
+    assert not supply_chain_role(s, "Advanced Micro Devices")
+    # a customer the text also calls a competitor stays a peer
+    assert not supply_chain_role("Our customers such as Microsoft also compete with us.", "Microsoft")

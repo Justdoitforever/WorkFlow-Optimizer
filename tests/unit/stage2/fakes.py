@@ -39,6 +39,9 @@ SEARCH = {
     "alphabet": ("0001652044", "Alphabet Inc. (GOOGL)", "GOOGL"),
     "amazon": ("0001018724", "AMAZON COM INC (AMZN)", "AMZN"),
     "marvell": ("0001835632", "Marvell Technology, Inc. (MRVL)", "MRVL"),
+    # NVIDIA's foundry: a supplier, never a valuation peer
+    "tsm": ("0001046179", "TAIWAN SEMICONDUCTOR MANUFACTURING CO LTD (TSM)", "TSM"),
+    "microsoft": ("0000789019", "MICROSOFT CORP (MSFT)", "MSFT"),
     # "How do you see..." must not become Howmet (prefix match bug seen against live EDGAR)
     "how": ("0000004281", "Howmet Aerospace Inc. (HWM)", "HWM"),
 }
