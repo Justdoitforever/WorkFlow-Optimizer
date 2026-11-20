@@ -2,10 +2,14 @@
 
 Built from the Stage 3 payload facts by ``erw.engine.statements``:
 
-* summary: approved / proposed facts, whether the balance sheet ties, open flags, trend notes;
+* summary tiles (facts approved of total, flags with high ones open, statements tie, periods) and
+  revenue ($ billions) and margin charts, kept as two charts (one axis each);
 * three tabs (Income statement, Balance sheet, Cash flow statement) on an Annual, Quarterly or
-  Annual + LTM basis. Every reported number links to its filing (hover shows form, accession and XBRL
-  concept); derived subtotals and ratios are marked;
+  Annual + LTM basis. Every reported number links to its filing; hover shows line item, period, review
+  status and source. Cells are shaded by review status (approved / awaiting review / rejected, the last
+  two on request); derived subtotals and ratios are marked;
+* flags as cards (severity, status, source links) and, collapsed, trend notes, adjustments, derived
+  values and checks, ratios and every source URL;
 * a trend box: pick line items and a view (reported value, YoY growth, change vs prior period, growth vs
   prior period, % of revenue, % of total assets, indexed to 100), line or bar, log scale, value labels,
   with a CAGR / change summary table.
@@ -93,20 +97,24 @@ def color_of(key: str, selected: list[str]) -> str:
 
 
 # ------------------------------------------------------------------ statement tables
+STATUS_TEXT = {"approved": "approved", "proposed": "awaiting review", "rejected": "rejected"}
+
+
 def _cell(row: S.Row, col: S.Column) -> html.Td:
     c = row.cells.get(col.key)
     if c is None:
         return html.Td("–", className="erw-num erw-na")
     text = fmt(row, c.value)
-    tip = c.source or ""
+    status = STATUS_TEXT.get(c.status, c.status)
+    lines = [f"{row.label} · {col.label}{' (' + col.sub + ')' if col.sub else ''}"]
+    lines.append(f"Derived · {status}" if c.derived else status.capitalize())
     if c.ytd:
-        tip = f"Year to date ({c.ytd} months, as filed in the 10-Q). {tip}"
-    classes = ["erw-num"]
+        lines.append(f"Year to date ({c.ytd} months), as filed in the 10-Q")
+    lines.append(f"Source: {c.source or 'none'}")
+    tip = "\n".join(lines)
+    classes = ["erw-num", f"erw-fact-{c.status}"]
     if c.derived:
         classes.append("erw-derived")
-    if c.status != "approved":
-        classes.append("erw-proposed")
-        tip = f"{c.status}: {tip}"
     body: list[Any] = [
         html.A(text, href=c.url, target="_blank", title=tip) if c.url else html.Span(text, title=tip)
     ]
@@ -146,81 +154,244 @@ def statement_table(st: S.Statement) -> Any:
     return html.Div(html.Table([head, body], className="erw-fin-table"), className="erw-fin-wrap")
 
 
-def summary_bar(payload: dict[str, Any], annual: dict[str, S.Statement]) -> html.Div:
-    facts = payload.get("facts") or []
-    approved = sum(1 for f in facts if f.get("status", "approved") == "approved")
-    proposed = sum(1 for f in facts if f.get("status") == "proposed")
-    ties = S.balance_ties(annual["balance"])
-    flags = payload.get("flags") or []
-    open_flags = [f for f in flags if f.get("status") == "open"]
-    chips = [
-        html.Span(f"{approved} approved facts", className="erw-pill erw-pill-ok" if approved else "erw-pill"),
-        html.Span(f"{proposed} proposed", className="erw-pill erw-pill-wait") if proposed else None,
-        html.Span(
-            (
-                "Balance sheet ties"
-                if all(ties.values())
-                else "Balance sheet does not tie: " + ", ".join(k for k, ok in ties.items() if not ok)
-            ),
-            className="erw-pill " + ("erw-pill-ok" if all(ties.values()) else "erw-pill-block"),
-        )
-        if ties
-        else None,
-        html.Span(
-            f"{len(open_flags)} open flag{'s' if len(open_flags) != 1 else ''} of {len(flags)}",
-            className="erw-pill "
-            + (
-                "erw-pill-block"
-                if any(f.get("severity") == "high" for f in open_flags)
-                else "erw-pill-wait"
-                if open_flags
-                else "erw-pill-ok"
-            ),
-        )
-        if flags
-        else None,
-        html.Span(
-            f"{len(payload.get('earnings_call_sentiment') or [])} earnings-call readings",
-            className="erw-pill",
-        )
-        if payload.get("earnings_call_sentiment")
-        else None,
-    ]
-    flag_list = (
-        html.Details(
-            [
-                html.Summary(
-                    f"Flags and trend notes ({len(flags)} flags, "
-                    f"{len(payload.get('trend_notes') or [])} notes)"
-                ),
-                html.Ul(
-                    [
-                        html.Li(
-                            [
-                                html.Span(
-                                    f.get("severity", ""),
-                                    className=f"erw-sev erw-sev-{f.get('severity', '')}",
-                                ),
-                                f" {f.get('title', '')} ",
-                                html.Span(f"({f.get('status', '')})", className="erw-muted"),
-                            ]
-                        )
-                        for f in flags
-                    ]
-                    + [
-                        html.Li([html.Span("note", className="erw-sev"), " ", n])
-                        for n in payload.get("trend_notes") or []
-                    ],
-                    className="erw-flag-list",
-                ),
-            ],
-            className="erw-history",
-            open=bool(open_flags),
-        )
-        if flags or payload.get("trend_notes")
-        else None
+def _tile(label: str, value: Any, sub: str = "", tone: str = "") -> html.Div:
+    return html.Div(
+        [
+            html.Div(label, className="erw-label"),
+            html.Div(value, className=f"erw-stat-value {tone}".strip()),
+            html.Div(sub, className="erw-stat-sub") if sub else None,
+        ],
+        className="erw-stat",
     )
-    return html.Div([html.Div([c for c in chips if c is not None], className="erw-chips"), flag_list])
+
+
+def summary_tiles(
+    payload: dict[str, Any], annual: dict[str, S.Statement], quarterly: dict[str, S.Statement]
+) -> html.Div:
+    """Facts approved of total, flags (high still open), statements tie, periods with data."""
+    facts = [f for f in payload.get("facts") or [] if isinstance(f, dict)]
+    approved = sum(1 for f in facts if f.get("status", "approved") == "approved")
+    pending = sum(1 for f in facts if f.get("status") == "proposed")
+    rejected = sum(1 for f in facts if f.get("status") == "rejected")
+    flags = [f for f in payload.get("flags") or [] if isinstance(f, dict)]
+    open_flags = [f for f in flags if f.get("status") == "open"]
+    open_high = [f for f in open_flags if f.get("severity") == "high"]
+    ties = S.balance_ties(annual["balance"])
+    tie_ok = all(ties.values()) if ties else bool(payload.get("statements_tie"))
+    review = ", ".join(
+        x
+        for x in (f"{pending} awaiting review" if pending else "", f"{rejected} rejected" if rejected else "")
+        if x
+    )
+    if open_high:
+        flag_sub = f"{len(open_high)} high still open"
+    elif open_flags:
+        flag_sub = f"{len(open_flags)} open, none high"
+    else:
+        flag_sub = "none open"
+    broken = ", ".join(k for k, ok in ties.items() if not ok)
+    return html.Div(
+        [
+            _tile(
+                "Facts approved",
+                f"{approved} of {len(facts)}",
+                review or "all reviewed",
+                "erw-good" if facts and not pending else "",
+            ),
+            _tile("Flags", f"{len(flags)}", flag_sub, "erw-bad" if open_high else ""),
+            _tile(
+                "Statements tie",
+                "Yes" if tie_ok else ("No" if ties else "–"),
+                "assets = liabilities + equity" + (f": not in {broken}" if broken else ""),
+                "erw-good" if tie_ok else ("erw-bad" if ties else ""),
+            ),
+            _tile(
+                "Periods",
+                f"{len(annual['income'].columns)} yr · {len(quarterly['income'].columns)} qtr",
+                "fiscal years and quarters with data",
+            ),
+        ],
+        className="erw-stats",
+    )
+
+
+def _flag_card(f: dict[str, Any]) -> html.Div:
+    sev = str(f.get("severity") or "medium")
+    status = str(f.get("status") or "open")
+    src = str(f.get("source") or "")
+    links = [S.source_url(u) for u in S.URL_RE.findall(src)]
+    text = S.URL_RE.sub("", src).strip(" ;,()")
+    badge = "in_review" if status == "open" else "approved"
+    return html.Div(
+        [
+            html.Div(
+                [
+                    html.Span(sev, className=f"erw-sev erw-sev-{sev}"),
+                    html.Span(status, className=f"erw-badge erw-badge-{badge}"),
+                ],
+                className="d-flex gap-2 mb-1",
+            ),
+            html.Div(f.get("title", ""), className="erw-flag-title"),
+            html.Div(
+                [text, *[html.A(" source", href=u, target="_blank") for u in links[:2]]],
+                className="erw-muted erw-flag-src",
+            )
+            if src
+            else None,
+        ],
+        className=f"erw-flag-card erw-flag-{status}",
+    )
+
+
+def flags_section(payload: dict[str, Any]) -> html.Div | None:
+    """Flags as cards: open first, then by severity."""
+    flags = [f for f in payload.get("flags") or [] if isinstance(f, dict)]
+    if not flags:
+        return None
+    status_rank = {"open": 0, "accepted": 1, "resolved": 2}
+    sev_rank = {"high": 0, "medium": 1, "low": 2}
+    flags.sort(
+        key=lambda f: (status_rank.get(str(f.get("status")), 3), sev_rank.get(str(f.get("severity")), 3))
+    )
+    return html.Div(
+        [
+            html.Div([html.I(className="bi bi-flag"), f"Flags ({len(flags)})"], className="erw-form-title"),
+            html.Div([_flag_card(f) for f in flags], className="erw-flag-cards"),
+        ],
+        className="mt-3",
+    )
+
+
+def _plain(v: Any) -> str:
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "yes" if v else "no"
+    if isinstance(v, float):
+        return f"{v:,.2f}"
+    if isinstance(v, int):
+        return f"{v:,}"
+    return str(v)
+
+
+def _dict_table(rows: list[Any]) -> html.Table:
+    dicts = [r for r in rows if isinstance(r, dict)]
+    keys = list(dict.fromkeys(k for r in dicts for k in r))
+    return html.Table(
+        [
+            html.Thead(html.Tr([html.Th(k.replace("_", " ")) for k in keys])),
+            html.Tbody([html.Tr([html.Td(_plain(r.get(k))) for k in keys]) for r in dicts]),
+        ],
+        className="table table-sm mb-0",
+    )
+
+
+def ratio_text(key: str, v: Any) -> str:
+    if isinstance(v, float) and abs(v) < 5 and "days" not in key:
+        return f"{v:.2f}x" if "conversion" in key else f"{v:.1%}"
+    return _plain(v)
+
+
+def _ratios(ratios: dict[str, Any]) -> html.Table:
+    rows = []
+    for k, v in ratios.items():
+        val = (
+            ", ".join(f"{kk} {ratio_text(k, vv)}" for kk, vv in v.items())
+            if isinstance(v, dict)
+            else ratio_text(k, v)
+        )
+        rows.append(html.Tr([html.Td(k.replace("_", " ")), html.Td(val)]))
+    return html.Table(html.Tbody(rows), className="table table-sm mb-0")
+
+
+def _details(title: str, body: Any) -> html.Details:
+    return html.Details([html.Summary(title), body], className="erw-history")
+
+
+def extras_section(payload: dict[str, Any]) -> html.Div | None:
+    """Collapsed: trend notes, adjustments, derived values and checks, ratios and every source URL."""
+    parts: list[Any] = []
+    notes = payload.get("trend_notes") or []
+    if notes:
+        parts.append(
+            _details(
+                f"Trend notes ({len(notes)})",
+                html.Ul([html.Li(n) for n in notes], className="erw-report-list"),
+            )
+        )
+    if payload.get("adjustments"):
+        parts.append(
+            _details(f"Adjustments ({len(payload['adjustments'])})", _dict_table(payload["adjustments"]))
+        )
+    if payload.get("derived"):
+        parts.append(
+            _details(
+                f"Derived values and checks ({len(payload['derived'])})", _dict_table(payload["derived"])
+            )
+        )
+    if payload.get("ratios"):
+        parts.append(_details("Ratios", _ratios(payload["ratios"])))
+    sources = sorted(
+        {
+            S.source_url(u)
+            for f in payload.get("facts") or []
+            if isinstance(f, dict)
+            for u in S.URL_RE.findall(str(f.get("source") or ""))
+        }
+    )
+    if sources:
+        parts.append(
+            _details(
+                f"Sources ({len(sources)})",
+                html.Ul(
+                    [html.Li(html.A(u, href=u, target="_blank")) for u in sources],
+                    className="erw-report-list",
+                ),
+            )
+        )
+    return html.Div(parts, className="erw-st3-extras") if parts else None
+
+
+def snapshot_charts(annual: dict[str, S.Statement]) -> html.Div | None:
+    """Revenue ($ billions, bars) and margins (%) as two charts: never one dual-axis chart."""
+    labels, rev = S.transform(annual, "revenue", "absolute")
+    if sum(v is not None for v in rev) < 2:
+        return None
+    bars = go.Figure(
+        go.Bar(
+            x=labels,
+            y=[v / 1000 if v is not None else None for v in rev],
+            marker={"color": SERIES[0]},
+            hovertemplate="%{x}: $%{y:,.1f}B<extra>Revenue</extra>",
+        )
+    )
+    style(bars, "Revenue ($ billions)", height=240, barcornerradius=4)
+    bars.update_yaxes(tickprefix="$", ticksuffix="B")
+    bars.update_xaxes(type="category")
+    lines = go.Figure()
+    for slot, key in ((1, "gross_margin"), (2, "operating_margin"), (4, "net_margin")):
+        _, vals = S.transform(annual, key, "absolute")
+        if any(v is not None for v in vals):
+            name = S.ROWS[key].label
+            lines.add_scatter(
+                x=labels,
+                y=vals,
+                name=name,
+                mode="lines+markers",
+                line={"color": SERIES[slot], "width": 2},
+                marker={"size": 8, "color": SERIES[slot]},
+                hovertemplate="%{y:.1%}<extra>" + name + "</extra>",
+            )
+    style(lines, "Margins", height=240, hovermode="x unified")
+    lines.update_yaxes(tickformat=".0%")
+    lines.update_xaxes(type="category")
+    return html.Div(
+        [
+            dcc.Graph(figure=bars, config=GRAPH_CONFIG, className="erw-chart"),
+            dcc.Graph(figure=lines, config=GRAPH_CONFIG, className="erw-chart") if lines.data else None,
+        ],
+        className="erw-chart-row mb-3",
+    )
 
 
 def item_options(statements: dict[str, S.Statement]) -> list[dict[str, Any]]:
@@ -413,7 +584,7 @@ def work_area() -> html.Div:
             ),
             dbc.Checklist(
                 id=f"{P}-proposed",
-                options=[{"label": "Show proposed facts", "value": "yes"}],
+                options=[{"label": "Show facts awaiting review and rejected", "value": "yes"}],
                 value=[],
                 switch=True,
                 className="erw-switch",
@@ -429,6 +600,16 @@ def work_area() -> html.Div:
         id=f"{P}-tabs",
         active_tab="income",
         className="erw-fin-tabs",
+    )
+    status_legend = html.Div(
+        [
+            html.Span("Cell shading:", className="erw-muted"),
+            html.Span("approved", className="erw-legend-chip erw-fact-approved"),
+            html.Span("awaiting review", className="erw-legend-chip erw-fact-proposed"),
+            html.Span("rejected", className="erw-legend-chip erw-fact-rejected"),
+            html.Span("derived", className="erw-legend-chip erw-derived"),
+        ],
+        className="erw-status-legend",
     )
     legend = html.Small(
         "$ millions except per-share data and ratios. (x) = negative or cash outflow. Italic = derived from "
@@ -524,7 +705,17 @@ def work_area() -> html.Div:
         className="erw-card erw-trend",
     )
     return html.Div(
-        [html.Div(id=f"{P}-summarybar", className="mb-3"), controls, tabs, legend, trend],
+        [
+            html.Div(id=f"{P}-summarybar", className="mb-3"),
+            html.Div(id=f"{P}-snapshot"),
+            controls,
+            tabs,
+            status_legend,
+            legend,
+            html.Div(id=f"{P}-flags"),
+            html.Div(id=f"{P}-extras", className="mt-3"),
+            trend,
+        ],
         className="erw-fin",
     )
 
@@ -535,6 +726,9 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
 
     @app.callback(
         Output(f"{P}-summarybar", "children"),
+        Output(f"{P}-snapshot", "children"),
+        Output(f"{P}-flags", "children"),
+        Output(f"{P}-extras", "children"),
         *[Output(f"{P}-tbl-{key}", "children") for key in S.STATEMENTS],
         Output(f"{P}-items", "options"),
         Output(f"{P}-items", "value"),
@@ -548,10 +742,13 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         facts = data.get("facts") or []
         include = bool(proposed)
         sts = S.build(facts, basis or "annual", include_proposed=include)
-        annual = sts if basis == "annual" else S.build(facts, "annual", include_proposed=include)
+        approved_annual = S.build(facts, "annual")  # tiles and snapshot use approved facts only
         options = item_options(S.build(facts, "annual", include_proposed=True))
         return (
-            summary_bar(data, annual),
+            summary_tiles(data, approved_annual, S.build(facts, "quarterly")),
+            snapshot_charts(approved_annual),
+            flags_section(data),
+            extras_section(data),
             *[statement_table(sts[key]) for key in S.STATEMENTS],
             options,
             keep_items(items, options),

@@ -97,7 +97,14 @@ def test_rejected_hidden_and_proposed_optional():
     assert S.build(facts)["income"].row("rd") is None
     with_prop = S.build(facts, include_proposed=True)["income"]
     assert with_prop.row("rd").cells[with_prop.columns[-1].key].status == "proposed"
-    assert with_prop.row("sga") is None
+    assert with_prop.row("sga").cells[with_prop.columns[-1].key].status == "rejected"  # shown, shaded
+    # a rejected fact never feeds a derived line
+    rej = agent_facts() + [fact("cogs", FY[2026], 999.0, status="rejected")]
+    inc = S.build(
+        [f for f in rej if not (f["line_item"] == "gross_profit" and f["period"] == FY[2026])],
+        include_proposed=True,
+    )["income"]
+    assert inc.row("gross_profit").value(inc.columns[-1]) is None
 
 
 def test_hand_entered_labels_and_periods():

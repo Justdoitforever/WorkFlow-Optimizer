@@ -289,8 +289,8 @@ def _facts(facts: list[dict[str, Any]], include_proposed: bool) -> list[_Fact]:
     out = []
     for f in facts:
         status = str(f.get("status") or "approved")
-        if status == "rejected" or (status != "approved" and not include_proposed):
-            continue
+        if status != "approved" and not include_proposed:
+            continue  # include_proposed shows proposed and rejected facts too (shaded in the grid)
         parsed = parse_period(str(f.get("period", "")))
         key = item_key(str(f.get("line_item", "")))
         if parsed is None or key not in ROWS and key not in ("net_income",):
@@ -484,7 +484,7 @@ def _derive(rows: dict[str, Row], col: Column) -> None:
     def v(key: str) -> float | None:
         r = rows.get(key)
         c = r.cells.get(k) if r else None
-        return c.value if c else None
+        return c.value if c and c.status != "rejected" else None  # rejected facts never feed derived lines
 
     def ytd(*keys: str) -> int | None:
         for key in keys:
