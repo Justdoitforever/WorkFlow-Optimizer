@@ -143,6 +143,7 @@ def add_document(
         "filename": filename,
         "sha256": sha,
         "added_at": datetime.now(UTC).isoformat(timespec="microseconds"),
+        "seq": _next_seq(folder),
         "added_stage": stage,
         "company": company,
         "ticker": (ticker or "").upper(),
@@ -171,6 +172,17 @@ def add_document(
     return rec
 
 
+def _next_seq(folder: Path) -> int:
+    """Upload order within the run: the clock can give two quick uploads the same timestamp on Windows."""
+    seqs = []
+    for p in folder.glob("doc_*.json"):
+        try:
+            seqs.append(int(json.loads(p.read_text(encoding="utf-8")).get("seq", 0)))
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            continue
+    return max(seqs, default=0) + 1
+
+
 def remove_document(run_id: str, doc_id: str, base: Path | None = None) -> bool:
     path = _dir(run_id, base) / f"{re.sub(r'[^A-Za-z0-9_]', '', doc_id)}.json"
     if path.exists():
@@ -196,7 +208,7 @@ def documents(run_id: str | None, base: Path | None = None, with_text: bool = Tr
         if not with_text:
             rec.pop("text", None)
         out.append(rec)
-    return sorted(out, key=lambda r: r.get("added_at", ""))
+    return sorted(out, key=lambda r: (r.get("added_at", ""), r.get("seq", 0)))
 
 
 def _runs_for_ticker(ticker: str, base: Path | None = None) -> list[str]:
