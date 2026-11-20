@@ -5,7 +5,10 @@ Built from one completed run's frozen, approved stage outputs. Sheets:
 * Cover        company, model version, run, approval, headline view
 * Valuation    method values by case with live formulas for the blended and probability-weighted value,
                WACC build, reverse DCF, sensitivity grid, football field
-* Forecast     statements per case (rows = line items, columns = years)
+* Inputs, IS, BS, CF, Schedules
+               the linked three-statement model (base case) with live formulas: change a blue input
+               and the statements recalculate (erw.export.model_sheets); only for engine forecasts
+* Forecast     statements per case (rows = line items, columns = years), as values
 * Assumptions  driver values per case, rationale and outlier justification
 * History      approved facts with their source, ratios, flags
 * Checks       Stage 4 model checks and Stage 5 valuation checks
@@ -26,6 +29,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
 from erw.domain.models import StageId
+from erw.export.model_sheets import add_linked_model
 from erw.services.coverage import Company, CompletedRun
 
 NAVY = "0E1A2B"
@@ -251,6 +255,9 @@ def _forecast(ws: Worksheet, run: CompletedRun) -> None:
     fc = run.payloads.get(StageId.FORECAST, {})
     r = _title(ws, "Forecast", "Statements per case ($ in millions)")
     for case, years in (fc.get("statements") or {}).items():
+        if isinstance(years, dict) and years.get("model") == "linked-v1":
+            r = _linked_values(ws, r, case, years)
+            continue
         if not isinstance(years, dict) or not years:
             continue
         r = _section(ws, r, f"{case.title()} case")
@@ -273,6 +280,32 @@ def _forecast(ws: Worksheet, run: CompletedRun) -> None:
             ws.cell(row=r, column=2, value=_text(v)).alignment = Alignment(wrap_text=True)
             r += 1
     _widths(ws, {"A": 30, **{get_column_letter(i): 16 for i in range(2, 12)}})
+
+
+def _linked_values(ws: Worksheet, r: int, case: str, st: dict[str, Any]) -> int:
+    """One case of the linked model as values: income statement, balance sheet, cash flow."""
+    r = _section(ws, r, f"{case.title()} case")
+    _header(ws, r, ["Line item", *st.get("periods", [])])
+    for title, key in (
+        ("Income statement", "income_statement"),
+        ("Balance sheet", "balance_sheet"),
+        ("Cash flow", "cash_flow"),
+    ):
+        r += 1
+        ws.cell(row=r, column=1, value=title).font = BOLD
+        for item, vals in (st.get(key) or {}).items():
+            if not vals or all(v is None for v in vals):
+                continue
+            r += 1
+            ws.cell(row=r, column=1, value=item.replace("_", " "))
+            for j, v in enumerate(vals):
+                c = ws.cell(row=r, column=2 + j, value=v)
+                c.number_format = "#,##0.00" if item in ("eps_diluted", "dps") else MILLIONS
+    r += 1
+    ws.cell(row=r, column=1, value="unlevered free cash flow").font = BOLD
+    for j, v in enumerate(st.get("unlevered_fcf") or []):
+        ws.cell(row=r, column=2 + j, value=v).number_format = MILLIONS
+    return r + 2
 
 
 def _assumptions(ws: Worksheet, run: CompletedRun) -> None:
@@ -407,7 +440,14 @@ def master_model_xlsx(co: Company, run: CompletedRun | None = None) -> bytes:
         ("Report", _report),
     ):
         build(wb.create_sheet(name), run)
+    # the linked model with live formulas, after Valuation
+    if add_linked_model(wb, run.payloads.get(StageId.FORECAST, {})):
+        for i, name in enumerate(("Inputs", "IS", "BS", "CF", "Schedules")):
+            wb.move_sheet(name, offset=wb.sheetnames.index("Valuation") + 1 + i - wb.sheetnames.index(name))
     for sheet in wb.worksheets:
+        if sheet.title in ("Inputs", "IS", "BS", "CF", "Schedules"):
+            sheet.sheet_view.showGridLines = False
+            continue
         sheet.sheet_view.showGridLines = False
         sheet.freeze_panes = "A4" if sheet.title != "Cover" else None
     buf = io.BytesIO()

@@ -31,7 +31,7 @@ GROUPS: dict[str, list[list[str]]] = {
     "tax": [["tax_rate"]],
     "capex": [["capex_pct"]],
     "da": [["dep_rate"], ["da_pct"]],
-    "working_capital": [["dso", "dio", "dpo"], ["nwc_pct"]],
+    "working_capital": [["dso"], ["dio"], ["dpo"], ["nwc_pct"]],
     "payout": [["dividend_pct", "buyback_pct"], ["payout_pct"]],
     "interest": [["debt_rate", "cash_yield"]],
 }
@@ -76,7 +76,10 @@ def required_drivers(base: dict[str, Any]) -> list[str]:
     if base.get("intangibles"):
         out.append("amort_rate")
     if any(has(k) for k in ("receivables", "inventory", "payables")):
-        out += ["dso", "dio", "dpo"]
+        # days only for the balances the company reports (no inventory days for a software company)
+        out += [
+            d for d, k in (("dso", "receivables"), ("dio", "inventory"), ("dpo", "payables")) if base.get(k)
+        ]
         if base.get("other_current_assets") is not None:
             out += ["other_ca_pct", "other_cl_pct"]
     else:

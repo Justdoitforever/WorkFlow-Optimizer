@@ -321,13 +321,10 @@ def _year(
     y["da"] = dep + amort
     y["ebitda"] = ebit + dep + amort
     # 4) working capital
-    if "dso" in drivers or "dio" in drivers or "dpo" in drivers:
-        y["receivables"] = rev * _d(drivers, "dso", p) / DAYS
-        y["inventory"] = cogs * _d(drivers, "dio", p) / DAYS
-        y["payables"] = cogs * _d(drivers, "dpo", p) / DAYS
-    else:
-        for k in ("receivables", "inventory", "payables"):
-            y[k] = rev * prev[f"_pct_{k}"]  # held at its base-year % of revenue
+    # days on revenue (receivables) or cost of revenue (inventory, payables); a balance without a driver
+    # is held at its base-year % of revenue
+    for k, drv, on in (("receivables", "dso", rev), ("inventory", "dio", cogs), ("payables", "dpo", cogs)):
+        y[k] = on * _d(drivers, drv, p) / DAYS if drv in drivers else rev * prev[f"_pct_{k}"]
     if "nwc_pct" in drivers and not ("other_ca_pct" in drivers or "dso" in drivers):
         # older bases: net working capital in one line
         y["other_current_assets"] = rev * _d(drivers, "nwc_pct", p)

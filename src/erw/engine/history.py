@@ -231,28 +231,30 @@ def segment_lines(t: HistoryTable, end: str) -> list[dict[str, Any]]:
     if not rev:
         return []
     for axis in SEGMENT_AXES:
-        heads = {
-            k
-            for k, ln in t.lines.items()
-            if k.startswith(f"{SEGMENT_PREFIX}{axis}.") and "revenue" in k.split(".")[3]
-        }
+        # a heading is "co.segments.<axis>.<revenue concept>": the parent of the axis's top-level members
+        def is_head(h: str, axis: str = axis) -> bool:
+            parts = h.split(".")
+            return len(parts) == 4 and h.startswith(f"{SEGMENT_PREFIX}{axis}.") and "revenue" in parts[3]
+
         by_head: dict[str, list[dict[str, Any]]] = {}
         for k, ln in t.lines.items():
             parent = str(ln.get("parent") or "")
+            if not parent:  # older facts without a parent: the line id starts with its heading
+                parent = ".".join(k.split(".")[:4])
             label = str(ln.get("label") or k)
             v = t.flow(k, end)
-            if parent in heads or (parent == "" and any(k.startswith(h + ".") for h in heads)):
-                if v is None or "total" in label.lower() or ln.get("style") in ("heading", "ratio"):
-                    continue
-                head = parent or next(h for h in heads if k.startswith(h + "."))
-                by_head.setdefault(head, []).append(
-                    {
-                        "line_id": k,
-                        "label": label,
-                        "value": round(v, 4),
-                        "source": t.sources.get(f"{k}@{end}", ""),
-                    }
-                )
+            if not is_head(parent) or v is None:
+                continue
+            if "total" in label.lower() or ln.get("style") in ("heading", "ratio"):
+                continue
+            by_head.setdefault(parent, []).append(
+                {
+                    "line_id": k,
+                    "label": label,
+                    "value": round(v, 4),
+                    "source": t.sources.get(f"{k}@{end}", ""),
+                }
+            )
         for _head, lines in sorted(by_head.items()):
             total = sum(x["value"] for x in lines)
             if len(lines) >= 2 and abs(total / rev - 1) <= 0.02:

@@ -161,10 +161,14 @@ def grid_rows(payload: dict[str, Any], case: str) -> tuple[list[dict[str, Any]],
         key=lambda d: groups.index(model3.spec(d, base).group) if model3.spec(d, base).group in groups else 9,
     )
     order = [d for d in need if d in by_driver] + (extra if base else [])
+    case_drivers = {d: a.get("values") or {} for d, a in by_driver.items()}
+    by_segment = bool(base) and model3.segments_active(base, case_drivers)
     rows = []
     for d in order:
         a = by_driver[d]
         sp = model3.spec(d, base)
+        if d == "revenue_growth" and by_segment:
+            sp = model3.DriverSpec("Revenue growth (not used: segments drive revenue)", sp.kind, sp.group)
         scale = SCALE.get(sp.kind, 1.0)
         row: dict[str, Any] = {
             "driver": d,
