@@ -106,6 +106,24 @@ def period_of(col: S.Column, stock: bool) -> str:
     raise EditError("LTM figures are derived; adjust the quarters or the fiscal year instead.")
 
 
+def _filed_period(facts: list[dict[str, Any]], col: S.Column, stock: bool, line_id: str) -> str | None:
+    """The period text the filings already use for ``col`` (e.g. ``FY 2025-01-27..2026-01-25``), so an
+    adjustment reads like a filed fact downstream (Stage 4's history table needs the dated form)."""
+    parsed = [(f, S.parse_period(str(f.get("period", "")))) for f in facts]
+    fy_ends = sorted({p.end for _, p in parsed if p and p.kind == "FY" and p.end})
+    found: str | None = None
+    for f, p in parsed:
+        if p is None or (p.kind == "I") != stock or p.kind == "YTD":
+            continue
+        c = S._column(p, fy_ends)
+        if c is None or c.key != col.key or not p.end:
+            continue
+        if f.get("line_item") == line_id:
+            return str(f["period"])
+        found = found or str(f["period"])
+    return found
+
+
 def adjust(
     payload: dict[str, Any],
     line_id: str,
@@ -145,7 +163,7 @@ def adjust(
         new_value, unit, scale = float(value), "USD", 1_000_000
     fact: dict[str, Any] = {
         "line_item": line_id,
-        "period": period_of(col, stock),
+        "period": _filed_period(facts, col, stock, line_id) or period_of(col, stock),
         "value": new_value,
         "unit": unit,
         "scale": scale,

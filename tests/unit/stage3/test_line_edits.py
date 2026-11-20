@@ -103,6 +103,11 @@ def test_adjust_keeps_the_reported_value_and_needs_a_reason():
     p = E.adjust(payload(), "revenue", "FY2026", 215_000, "Exclude one-off licence")
     new = p["facts"][-1]
     assert new["reported_value"] == 215_938 and new["value"] == 215_000
+    # the filing's dated period, so Stage 4's history table picks the adjustment up
+    assert new["period"] == "FY 2025-01-27..2026-01-25"
+    from erw.engine.history import history_table
+
+    assert history_table(p["facts"]).flows["revenue"]["2026-01-25"] == 215_000
     assert (
         new["adjustment"]["reason"] == "Exclude one-off licence"
         and "10-K" in new["adjustment"]["replaced_source"]
