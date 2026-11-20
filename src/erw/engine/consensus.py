@@ -223,10 +223,14 @@ class Consensus:
         ]
 
 
+PROVIDERS = ("capital iq", "bloomberg", "factset", "lseg", "refinitiv", "visible alpha")
+
+
 def agg_rank(name: str) -> int:
-    """Which aggregate to trust first: Capital IQ export 0, consensus quoted in a report 1, Yahoo 2."""
+    """Which aggregate to trust first: a terminal export (Capital IQ, Bloomberg, FactSet) 0, consensus
+    quoted in a broker report 1, Yahoo 2."""
     n = (name or "").lower()
-    if "capital iq" in n:
+    if any(p in n for p in PROVIDERS):
         return 0
     if "yahoo" in n:
         return 2
@@ -353,7 +357,7 @@ def rows_from_views(views: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Stage 5 rate rows (WACC, terminal growth, exit multiple) from the brokers' valuation views."""
     out = []
     for v in views or []:
-        if not isinstance(v, dict) or v.get("source_kind") == "aggregator":
+        if not isinstance(v, dict) or v.get("source_kind") == "aggregator" or v.get("peer"):
             continue
         for metric, unit in (("wacc", "pct"), ("terminal_growth", "pct"), ("exit_multiple", "x")):
             if _f(v.get(metric)) is None:
@@ -421,6 +425,7 @@ def consensus(
 ) -> Consensus:
     """Street view for one input key. ``periods`` are the forecast labels (``FY2026E`` ...)."""
     as_of = as_of or date.today()
+    rows = [r for r in rows if not r.get("peer")]  # peer companies' rows are not this company's
     table = STAGE4 if stage == 4 else STAGE5
     if key not in table:
         return Consensus(key, key, "none")
@@ -623,7 +628,9 @@ class TargetsView:
 
 
 def targets(views: list[dict[str, Any]], as_of: date | None = None) -> TargetsView:
-    return TargetsView([v for v in views or [] if isinstance(v, dict)], as_of or date.today())
+    return TargetsView(
+        [v for v in views or [] if isinstance(v, dict) and not v.get("peer")], as_of or date.today()
+    )
 
 
 def position(value: float | None, low: float | None, high: float | None, brokers: bool = True) -> str:

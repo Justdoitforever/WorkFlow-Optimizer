@@ -37,8 +37,8 @@ KIND_NOTE = {
     "guidance": "Company guidance, not consensus (claim type: guidance).",
     "aggregator": "Unofficial aggregate (claim type: consensus); cached for a day. Upload broker reports "
     "for named estimates and their reasons.",
-    "provider": "Data provider consensus from your Capital IQ export (claim type: consensus); it stays on "
-    "this computer. Re-import to refresh it.",
+    "provider": "Data provider consensus from your terminal export (Capital IQ, Bloomberg or FactSet; "
+    "claim type: consensus); it stays on this computer. Re-import to refresh it.",
 }
 
 

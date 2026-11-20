@@ -172,3 +172,30 @@ def test_store_round_trip_and_bad_file(tmp_path):
         street.import_ciq("ADBE", b"just,some\ntext,here\n", "notes.csv", base=tmp_path)
     assert street.remove_ciq("ADBE", tmp_path) and street.load_ciq("ADBE", tmp_path) is None
     assert street_chip.ciq_status(None).startswith("No Capital IQ export")
+
+
+def test_terminal_providers_rank_first_and_peer_rows_are_ignored():
+    def agg(name, value, peer=None):
+        r = {
+            "broker": name,
+            "source_kind": "aggregator",
+            "metric": "gross_margin",
+            "period": "FY2026",
+            "value": value,
+            "report_date": "2026-11-10",
+        }
+        return {**r, "peer": peer} if peer else r
+
+    rows = [
+        agg("Yahoo Finance (unofficial)", 0.80),
+        agg("Bloomberg consensus", 0.89),
+        agg("FactSet consensus", 0.5, "MSFT"),
+    ]
+    c = cons.consensus("gross_margin", rows, PERIODS, 4, AS_OF)
+    assert c.provider and c.source_label == "Bloomberg consensus" and c.median == 0.89
+    assert cons.agg_rank("FactSet consensus") == 0 and cons.agg_rank("Consensus (cited by UBS)") == 1
+    views = [
+        {"broker": "UBS", "price_target": 300, "report_date": "2026-09-01"},
+        {"broker": "UBS", "price_target": 900, "report_date": "2026-10-01", "peer": "MSFT"},
+    ]
+    assert cons.targets(views, AS_OF).summary()["median"] == 300
