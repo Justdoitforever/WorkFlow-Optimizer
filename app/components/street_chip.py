@@ -1,0 +1,277 @@
+"""The "Street" chips: the consensus for one adjustable input, beside its slider, with a click-to-open popover
+(same behaviour as the stage header info pills) saying where the Street is, why, and from which sources.
+
+Ids (``prefix`` is the page's, e.g. ``fc`` or ``val``)::
+
+    {"type": f"{prefix}-street", "key": key}       the chip button (children + className are updated)
+    {"type": f"{prefix}-street-body", "key": key}  the popover body
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import dash_bootstrap_components as dbc
+from dash import html
+
+from erw.engine import consensus as cons
+from erw.services import street
+
+
+def for_run(run_id: str | None) -> street.StreetData:
+    """Street data for the run's company; empty (never an error) when anything is missing."""
+    if not run_id:
+        return street.StreetData()
+    try:
+        from app.services import runs
+
+        ticker = runs().get(run_id).ticker
+        return street.load(ticker, run_id)
+    except Exception:  # Street views are optional: never block the input pages
+        return street.StreetData()
+
+
+KIND_NOTE = {
+    "consensus": "Consensus of the uploaded broker reports (claim type: consensus).",
+    "guidance": "Company guidance, not consensus (claim type: guidance).",
+    "aggregator": "Unofficial aggregate (claim type: consensus); cached for a day. Upload broker reports "
+    "for named estimates and their reasons.",
+}
+
+
+def in_layout_order(keys: list[str], views: tuple[list[Any], list[str], list[Any]], out_ids: Any) -> Any:
+    """Reorder (children, classes, bodies) from ``keys`` order to the order Dash lists the ALL outputs."""
+    pos = {k: i for i, k in enumerate(keys)}
+    order = [pos[o["id"]["key"]] for o in out_ids] if out_ids else list(range(len(keys)))
+    return tuple([part[i] for i in order] for part in views)
+
+
+def chip_id(prefix: str, key: str) -> dict[str, str]:
+    return {"type": f"{prefix}-street", "key": key}
+
+
+def body_id(prefix: str, key: str) -> dict[str, str]:
+    return {"type": f"{prefix}-street-body", "key": key}
+
+
+def chip(prefix: str, key: str) -> html.Span:
+    """Placeholder chip + popover; a callback fills them."""
+    return html.Span(
+        [
+            html.Button(
+                [html.I(className="bi bi-people"), "Street -"],
+                id=chip_id(prefix, key),
+                n_clicks=0,
+                type="button",
+                className="erw-street-chip erw-street-none",
+                title="Show the Street consensus for this input",
+            ),
+            dbc.Popover(
+                [
+                    dbc.PopoverHeader("Street consensus"),
+                    dbc.PopoverBody(id=body_id(prefix, key), children="No consensus available."),
+                ],
+                target=chip_id(prefix, key),
+                trigger="legacy",
+                placement="bottom-end",
+                className="erw-info-popover erw-street-popover",
+            ),
+        ],
+        className="erw-street",
+    )
+
+
+def _src_line(s: dict[str, Any], scale: float, unit: str) -> html.Li:
+    bits = [
+        html.Strong(cons.short_name(s["broker"])),
+        f" {cons.fmt(s['value'], scale, unit)}",
+        f" {s['period']}" if s.get("period") else "",
+        html.Span(" (guidance)", className="erw-muted") if s.get("kind") == "guidance" else "",
+        " · ",
+        s.get("date") or "no date",
+        html.Span(f" ({s['age']})", className="erw-street-stale" if s.get("stale") else "erw-muted"),
+    ]
+    where = ", ".join(x for x in (s.get("doc") or "", f"p.{s['page']}" if s.get("page") else "") if x)
+    if where:
+        bits += [html.Br(), html.Span(where, className="erw-muted")]
+    if s.get("derived"):
+        bits += [html.Br(), html.Span(f"derived: {s['derived']}", className="erw-muted")]
+    return html.Li(bits)
+
+
+def render(
+    c: cons.Consensus, user_shown: float | None, scale: float = 100.0, unit: str = "%"
+) -> tuple[list[Any], str, list[Any]]:
+    """(chip children, chip className, popover body) for one input."""
+    off = cons.differs(c, user_shown, scale)
+    cls = "erw-street-chip " + (
+        "erw-street-none"
+        if c.kind == "none" or c.median is None
+        else "erw-street-off"
+        if off
+        else f"erw-street-{c.kind}"
+    )
+    icon = "bi bi-exclamation-triangle" if off else "bi bi-people"
+    children: list[Any] = [html.I(className=icon), cons.headline(c, scale, unit)]
+    if c.kind == "none" or c.median is None:
+        body: list[Any] = [
+            html.P("No consensus available — upload broker reports to see Street views.", className="mb-1"),
+            html.Small(
+                "Add sell-side reports in Stage 2 (kind: sell-side report); their estimates appear here.",
+                className="erw-muted",
+            ),
+        ]
+        return children, cls, body
+    f = lambda v: cons.fmt(v, scale, unit)  # noqa: E731
+    stats = [
+        html.Span([html.Span("Median ", className="erw-muted"), f(c.median)]),
+        html.Span([html.Span("Mean ", className="erw-muted"), f(c.mean)]),
+        html.Span([html.Span("Range ", className="erw-muted"), f"{f(c.low)} to {f(c.high)}"]),
+        html.Span([html.Span("Count ", className="erw-muted"), str(c.n)]),
+    ]
+    body = [html.Div(stats, className="erw-street-stats")]
+    g = cons.gap(c, user_shown, scale)
+    if g is not None:
+        unit_txt = "pp" if unit == "%" else unit or ""
+        body.append(
+            html.Div(
+                f"Your input {f(user_shown / scale if user_shown is not None else None)} is "
+                f"{abs(g):.1f}{unit_txt} {'above' if g > 0 else 'below'} the Street"
+                + (" — more than the flag threshold." if off else "."),
+                className="erw-street-gap " + ("erw-street-gap-off" if off else ""),
+            )
+        )
+    body.append(html.P(cons.why(c, scale, unit), className="erw-street-why"))
+    body.append(html.Div("Sources", className="erw-label"))
+    body.append(html.Ul([_src_line(s, scale, unit) for s in cons.sources(c)], className="erw-street-src"))
+    body.append(html.Small(KIND_NOTE.get(c.kind, ""), className="erw-muted d-block"))
+    return children, cls, body
+
+
+def _money(v: Any) -> str:
+    return "-" if v is None else f"${v:,.0f}"
+
+
+def targets_panel(tv: cons.TargetsView, user_value: float | None, price: float | None) -> html.Div:
+    """Stage 5: brokers' price targets, ratings and valuation methods next to the analyst's own value."""
+    latest = tv.latest
+    brokers = [v for v in latest if v.get("source_kind", "broker") != "aggregator"]
+    agg = [v for v in latest if v.get("source_kind") == "aggregator"]
+    title = html.Div([html.I(className="bi bi-people"), "Street price targets"], className="erw-form-title")
+    if not latest:
+        return html.Div(
+            [
+                title,
+                html.P(
+                    "No consensus available — upload broker reports to see Street views.",
+                    className="erw-muted mb-0",
+                ),
+            ],
+            className="erw-in-panel mb-3 erw-street-panel",
+        )
+    rows = []
+    for v in [*brokers, *agg]:
+        pt, prior = v.get("price_target"), v.get("prior_price_target")
+        where = ", ".join(
+            x for x in (v.get("doc_title") or "", f"p.{v['page']}" if v.get("page") else "") if x
+        )
+        age = v.get("age_days")
+        rows.append(
+            html.Tr(
+                [
+                    html.Td(
+                        [
+                            html.Strong(v.get("broker") or "?"),
+                            html.Br(),
+                            html.Small(where, className="erw-muted"),
+                        ]
+                    ),
+                    html.Td(v.get("rating") or "-"),
+                    html.Td(
+                        [_money(pt), html.Small(f" (was {_money(prior)})", className="erw-muted")]
+                        if prior
+                        else _money(pt),
+                        className="erw-num",
+                    ),
+                    html.Td(
+                        (v.get("valuation_method") or "-")
+                        if v.get("source_kind") != "aggregator"
+                        else f"mean of {v.get('n_analysts') or '?'} analysts; "
+                        f"range {_money(v.get('low'))} to {_money(v.get('high'))}"
+                    ),
+                    html.Td(
+                        [
+                            v.get("report_date") or "-",
+                            html.Small(
+                                f" ({age}d)" if age is not None else "",
+                                className="erw-street-stale"
+                                if age is not None and age > cons.STALE_DAYS
+                                else "erw-muted",
+                            ),
+                        ]
+                    ),
+                ]
+            )
+        )
+    head = html.Thead(
+        html.Tr(
+            [
+                html.Th("Broker"),
+                html.Th("Rating"),
+                html.Th("Price target", className="erw-num"),
+                html.Th("Valuation method"),
+                html.Th("Date"),
+            ]
+        )
+    )
+    s = cons.targets([v for v in latest if v.get("source_kind", "broker") != "aggregator"] or agg).summary()
+    lo, hi = s["low"], s["high"]
+    if agg and not brokers:
+        lo, hi = agg[0].get("low") or lo, agg[0].get("high") or hi
+    tiles = [
+        ("Brokers' median target", _money(s["median"]), f"{s['n']} report(s)" if brokers else "aggregate"),
+        ("Range", f"{_money(lo)} – {_money(hi)}", ""),
+        (
+            "Your value",
+            _money(user_value),
+            cons.position(user_value, lo, hi)
+            + (f"; {user_value / s['median'] - 1:+.0%} vs median" if user_value and s["median"] else ""),
+        ),
+        (
+            "Share price",
+            _money(price),
+            f"median target {s['median'] / price - 1:+.0%}" if price and s["median"] else "",
+        ),
+    ]
+    ratings = ", ".join(f"{k} {n}" for k, n in s["ratings"].items())
+    return html.Div(
+        [
+            title,
+            html.Div(
+                [
+                    html.Div(
+                        [
+                            html.Div(t, className="erw-label"),
+                            html.Div(v, className="erw-stat-value"),
+                            html.Div(n, className="erw-stat-sub"),
+                        ],
+                        className="erw-stat",
+                    )
+                    for t, v, n in tiles
+                ],
+                className="erw-in-readout",
+            ),
+            html.Small(f"Ratings: {ratings}" if ratings else "", className="erw-muted d-block mb-1"),
+            html.Div(
+                dbc.Table([head, html.Tbody(rows)], size="sm", className="erw-fin"),
+                className="table-responsive",
+            ),
+            html.Small(
+                "Claim type: consensus. Each row cites its report and page; targets are the brokers' "
+                "12-month views, not facts."
+                + (" Yahoo Finance is an unofficial aggregate, cached for a day." if agg else ""),
+                className="erw-muted",
+            ),
+        ],
+        className="erw-in-panel mb-3 erw-street-panel",
+    )

@@ -1,0 +1,549 @@
+"""Street consensus for each adjustable Stage 4 and Stage 5 input (pure; no I/O).
+
+Inputs are plain dicts in the shared broker-estimate shape (agreed with the uploaded-documents extractor):
+
+``EstimateRow`` (one number)::
+
+    broker, source_kind ("broker" | "guidance" | "aggregator"), doc_id, doc_title, report_date (ISO),
+    metric (canonical key, see METRICS), period ("FY2027"), value (percents as fractions, money in USD
+    millions, per-share in USD, multiples as x), unit ("pct" | "usd_m" | "usd" | "x" | "ratio"),
+    page (int | None), quote (short snippet), optional: rationale (why the broker is there),
+    n_analysts (aggregators), basis ("gaap" | "non_gaap")
+
+``BrokerView`` (one per report)::
+
+    broker, doc_id, doc_title, report_date, page, quote, rating, price_target, prior_price_target,
+    valuation_method, wacc, terminal_growth, exit_multiple
+
+For one input, :func:`consensus` picks the rows that answer it (deriving where a broker gives the parts,
+e.g. revenue for two years -> growth, capex $ / revenue $ -> capex %), keeps each broker's latest
+report, and returns the median, mean, range, count and age of each estimate, a short "why the Street is
+there" built from the brokers' own words, and evidence for every number. Order of sources:
+
+1. brokers (uploaded sell-side reports) -> claim type ``consensus``;
+2. company guidance only -> claim type ``guidance`` (never called consensus);
+3. an aggregator (e.g. Yahoo Finance, unofficial) -> ``consensus``, labelled with its source;
+4. nothing -> ``kind == "none"``.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import date
+from statistics import mean, median
+from typing import Any
+
+from erw.domain.models import ClaimType, Evidence
+
+STALE_DAYS = 120  # an estimate older than this is marked stale
+
+# Input key -> (canonical metric, how to pick the period, display scale, unit, label)
+#   period rule: "y1" first forecast year, "final" last forecast year (or the furthest Street year),
+#   "any" period-free (discount rate, terminal value: each broker's latest)
+STAGE4: dict[str, tuple[str, str]] = {
+    "growth_y1": ("revenue_growth", "y1"),
+    "growth_final": ("revenue_growth", "final"),
+    "gross_margin": ("gross_margin", "y1"),
+    "opex_pct": ("opex_pct", "y1"),
+    "ebit_margin": ("operating_margin", "y1"),
+    "capex_pct": ("capex_pct", "y1"),
+    "da_pct": ("da_pct", "y1"),
+    "nwc_pct": ("nwc_pct", "y1"),
+    "tax_rate": ("tax_rate", "y1"),
+    "payout_pct": ("payout_pct", "y1"),
+    "debt_rate": ("debt_rate", "y1"),
+    "cash_yield": ("cash_yield", "y1"),
+}
+STAGE5: dict[str, tuple[str, str]] = {
+    "risk_free": ("risk_free", "any"),
+    "erp": ("erp", "any"),
+    "beta": ("beta", "any"),
+    "size_premium": ("size_premium", "any"),
+    "cost_of_debt": ("cost_of_debt", "any"),
+    "tax_rate": ("tax_rate", "any"),
+    "target_debt_weight": ("target_debt_weight", "any"),
+    "terminal_beta": ("terminal_beta", "any"),
+    "terminal_growth": ("terminal_growth", "any"),
+    "exit_multiple": ("exit_multiple", "any"),
+    "wacc": ("wacc", "any"),
+}
+METRICS = sorted({m for m, _ in [*STAGE4.values(), *STAGE5.values()]} | {"revenue", "capex", "eps", "fcf"})
+
+# Highlight when the analyst's input is further than this from consensus (display units: pp or x)
+THRESHOLD: dict[str, float] = {
+    "growth_y1": 2.0,
+    "growth_final": 2.0,
+    "gross_margin": 1.5,
+    "opex_pct": 1.5,
+    "ebit_margin": 1.5,
+    "capex_pct": 1.0,
+    "da_pct": 1.0,
+    "nwc_pct": 3.0,
+    "tax_rate": 2.0,
+    "payout_pct": 15.0,
+    "risk_free": 0.5,
+    "erp": 0.5,
+    "beta": 0.15,
+    "size_premium": 0.5,
+    "cost_of_debt": 0.75,
+    "target_debt_weight": 5.0,
+    "terminal_beta": 0.15,
+    "terminal_growth": 0.5,
+    "exit_multiple": 2.0,
+    "wacc": 0.5,
+}
+DEFAULT_THRESHOLD = 1.5
+
+SHORT = {
+    "deutsche bank": "DB",
+    "j.p. morgan": "JPM",
+    "jp morgan": "JPM",
+    "jpmorgan": "JPM",
+    "ubs": "UBS",
+    "wells fargo": "WF",
+    "morgan stanley": "MS",
+    "goldman sachs": "GS",
+    "bank of america": "BofA",
+    "barclays": "Barclays",
+    "citi": "Citi",
+}
+
+
+def short_name(broker: str) -> str:
+    return SHORT.get((broker or "").strip().lower(), broker or "?")
+
+
+# ------------------------------------------------------------------ periods
+def fy_year(period: Any) -> int | None:
+    """``"FY2027E"``, ``"FY27"``, ``"2027"``, ``"CY2027"`` -> 2027 (quarters -> None)."""
+    s = str(period or "").upper().strip()
+    if re.search(r"Q[1-4]|H[12]", s):
+        return None
+    m = re.search(r"(\d{4}|\d{2})", s)
+    if not m:
+        return None
+    y = int(m.group(1))
+    return y + 2000 if y < 100 else y
+
+
+def _days(d: str, as_of: date) -> int | None:
+    try:
+        return (as_of - date.fromisoformat(str(d)[:10])).days
+    except ValueError:
+        return None
+
+
+# ------------------------------------------------------------------ result
+@dataclass
+class Estimate:
+    broker: str
+    value: float  # fraction / x / USD, the canonical unit
+    report_date: str
+    age_days: int | None
+    doc_title: str
+    page: int | None
+    quote: str
+    rationale: str = ""
+    period: str = ""
+    derived: str = ""  # how it was worked out, e.g. "FY27 rev / FY26 rev - 1"
+    n_analysts: int | None = None
+    lo: float | None = None  # aggregators: lowest / highest analyst
+    hi: float | None = None
+
+    @property
+    def stale(self) -> bool:
+        return self.age_days is not None and self.age_days > STALE_DAYS
+
+
+@dataclass
+class Consensus:
+    key: str
+    metric: str
+    kind: str  # "consensus" | "guidance" | "aggregator" | "none"
+    period: str = ""
+    estimates: list[Estimate] = field(default_factory=list)
+    guidance: list[Estimate] = field(default_factory=list)  # shown as context next to broker consensus
+    source_label: str = ""
+
+    @property
+    def values(self) -> list[float]:
+        return [e.value for e in self.estimates]
+
+    @property
+    def median(self) -> float | None:
+        return median(self.values) if self.values else None
+
+    @property
+    def mean(self) -> float | None:
+        return mean(self.values) if self.values else None
+
+    @property
+    def low(self) -> float | None:
+        vals = self.values + [e.lo for e in self.estimates if e.lo is not None]
+        return min(vals) if vals else None
+
+    @property
+    def high(self) -> float | None:
+        vals = self.values + [e.hi for e in self.estimates if e.hi is not None]
+        return max(vals) if vals else None
+
+    @property
+    def n(self) -> int:
+        if self.kind == "aggregator" and self.estimates and self.estimates[0].n_analysts:
+            return self.estimates[0].n_analysts
+        return len(self.estimates)
+
+    @property
+    def claim_type(self) -> ClaimType:
+        return ClaimType.GUIDANCE if self.kind == "guidance" else ClaimType.CONSENSUS
+
+    @property
+    def oldest_days(self) -> int | None:
+        ages = [e.age_days for e in self.estimates if e.age_days is not None]
+        return max(ages) if ages else None
+
+    def evidence(self) -> list[Evidence]:
+        """One evidence pointer per number shown (each broker's estimate and any guidance)."""
+        return [
+            Evidence(
+                source_type="upload" if self.kind != "aggregator" else "url",
+                ref=e.doc_title or e.broker,
+                page=str(e.page) if e.page is not None else None,
+                locator=f"{self.metric} {e.period}".strip(),
+                quote=e.quote,
+            )
+            for e in [*self.estimates, *self.guidance]
+        ]
+
+
+# ------------------------------------------------------------------ row helpers
+def _f(v: Any) -> float | None:
+    try:
+        return float(v) if v is not None and v != "" else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _estimate(row: dict[str, Any], value: float, as_of: date, derived: str = "") -> Estimate:
+    page = row.get("page")
+    return Estimate(
+        broker=str(row.get("broker") or "?"),
+        value=value,
+        report_date=str(row.get("report_date") or "")[:10],
+        age_days=_days(str(row.get("report_date") or ""), as_of),
+        doc_title=str(row.get("doc_title") or ""),
+        page=int(str(page).split(".")[0]) if str(page or "").replace(".", "", 1).isdigit() else None,
+        quote=str(row.get("quote") or "")[:240],
+        rationale=str(row.get("rationale") or "")[:240],
+        period=str(row.get("period") or ""),
+        derived=derived,
+        n_analysts=int(row["n_analysts"]) if _f(row.get("n_analysts")) else None,
+        lo=_f(row.get("low")),
+        hi=_f(row.get("high")),
+    )
+
+
+def _as_fraction(row: dict[str, Any]) -> float | None:
+    """Percent-type rows as fractions (tolerates "10.5" given in pct points)."""
+    v = _f(row.get("value"))
+    if v is None:
+        return None
+    if str(row.get("unit") or "pct") in ("pct", "%") and abs(v) > 1.5:
+        return v / 100
+    return v
+
+
+def _rows(rows: list[dict[str, Any]], kind: str, metric: str) -> list[dict[str, Any]]:
+    return [
+        r
+        for r in rows
+        if (r.get("source_kind") or "broker") == kind
+        and r.get("metric") == metric
+        and _f(r.get("value")) is not None
+    ]
+
+
+def _by_year(rows: list[dict[str, Any]], year: int | None) -> list[dict[str, Any]]:
+    return [r for r in rows if year is None or fy_year(r.get("period")) == year]
+
+
+def _derive(
+    rows: list[dict[str, Any]], kind: str, metric: str, year: int, base_revenue: float | None, as_of: date
+) -> list[Estimate]:
+    """Estimates a broker gives only in parts (same broker, same report)."""
+    out: list[Estimate] = []
+    by_doc: dict[tuple[str, str], dict[tuple[str, int | None], dict[str, Any]]] = {}
+    for r in rows:
+        if (r.get("source_kind") or "broker") != kind or _f(r.get("value")) is None:
+            continue
+        key = (str(r.get("broker")), str(r.get("doc_id") or r.get("report_date")))
+        by_doc.setdefault(key, {})[(str(r.get("metric")), fy_year(r.get("period")))] = r
+    for parts in by_doc.values():
+        rev = parts.get(("revenue", year))
+        if metric == "revenue_growth" and rev:
+            prev = parts.get(("revenue", year - 1))
+            prev_v = _f(prev.get("value")) if prev else None
+            label = f"FY{year} revenue / FY{year - 1} revenue - 1"
+            if prev_v is None and base_revenue:
+                prev_v, label = base_revenue, f"FY{year} revenue / reported FY{year - 1} revenue - 1"
+            cur_v = _f(rev.get("value"))
+            if prev_v and cur_v:
+                out.append(_estimate(rev, cur_v / prev_v - 1, as_of, label))
+        elif metric in ("capex_pct", "da_pct", "nwc_pct") and rev:
+            part = parts.get(({"capex_pct": "capex", "da_pct": "da", "nwc_pct": "nwc"}[metric], year))
+            pv, rv = (_f(part.get("value")) if part else None), _f(rev.get("value"))
+            if part and pv is not None and rv:
+                out.append(_estimate(part, abs(pv) / rv, as_of, f"{part['metric']} / revenue, FY{year}"))
+        elif metric == "opex_pct":
+            gm, om = parts.get(("gross_margin", year)), parts.get(("operating_margin", year))
+            if gm and om:
+                g, o = _as_fraction(gm), _as_fraction(om)
+                if g is not None and o is not None:
+                    out.append(_estimate(om, g - o, as_of, f"gross margin - operating margin, FY{year}"))
+    return out
+
+
+def _latest_per_broker(ests: list[Estimate]) -> list[Estimate]:
+    best: dict[str, Estimate] = {}
+    for e in ests:
+        cur = best.get(e.broker)
+        if cur is None or (e.report_date, e.value) > (cur.report_date, cur.value):
+            best[e.broker] = e
+    return sorted(best.values(), key=lambda e: e.broker)
+
+
+def _collect(
+    rows: list[dict[str, Any]],
+    kind: str,
+    metric: str,
+    year: int | None,
+    base_revenue: float | None,
+    as_of: date,
+) -> list[Estimate]:
+    direct = [
+        _estimate(r, v, as_of)
+        for r in _by_year(_rows(rows, kind, metric), year)
+        if (v := (_as_fraction(r) if str(r.get("unit") or "pct") in ("pct", "%") else _f(r.get("value"))))
+        is not None
+    ]
+    if year is not None:
+        have = {e.broker for e in direct}
+        direct += [e for e in _derive(rows, kind, metric, year, base_revenue, as_of) if e.broker not in have]
+    return _latest_per_broker(direct)
+
+
+def _furthest_year(rows: list[dict[str, Any]], metric: str) -> int | None:
+    years = [
+        fy_year(r.get("period"))
+        for r in rows
+        if r.get("metric") in (metric, "revenue") and fy_year(r.get("period")) is not None
+    ]
+    return max(y for y in years if y is not None) if years else None
+
+
+# ------------------------------------------------------------------ public API
+def consensus(
+    key: str,
+    rows: list[dict[str, Any]],
+    periods: list[str] | None = None,
+    stage: int = 4,
+    as_of: date | None = None,
+    base_revenue: float | None = None,
+) -> Consensus:
+    """Street view for one input key. ``periods`` are the forecast labels (``FY2026E`` ...)."""
+    as_of = as_of or date.today()
+    table = STAGE4 if stage == 4 else STAGE5
+    if key not in table:
+        return Consensus(key, key, "none")
+    metric, rule = table[key]
+    periods = periods or []
+    year: int | None = None
+    if rule == "y1":
+        year = fy_year(periods[0]) if periods else None
+    elif rule == "final":
+        want = fy_year(periods[-1]) if periods else None
+        # Brokers rarely publish five years out: use the furthest year they do give, said so in the label
+        avail = _furthest_year([r for r in rows if (r.get("source_kind") or "broker") != "guidance"], metric)
+        year = min(want, avail) if want and avail else (want or avail)
+    period = f"FY{year}" if year else ""
+    if rule != "any" and year is None:
+        return Consensus(key, metric, "none")
+    y1_base = base_revenue if (periods and year == fy_year(periods[0])) else None
+    brokers = _collect(rows, "broker", metric, year, y1_base, as_of)
+    guidance = _collect(rows, "guidance", metric, year, y1_base, as_of)
+    if brokers:
+        return Consensus(key, metric, "consensus", period, brokers, guidance, "Uploaded broker reports")
+    if guidance:
+        return Consensus(key, metric, "guidance", period, guidance, [], "Company guidance")
+    agg = _collect(rows, "aggregator", metric, year, y1_base, as_of)
+    if agg:
+        return Consensus(key, metric, "aggregator", period, agg, [], agg[0].broker)
+    return Consensus(key, metric, "none", period)
+
+
+def all_consensus(
+    keys: list[str],
+    rows: list[dict[str, Any]],
+    periods: list[str] | None = None,
+    stage: int = 4,
+    as_of: date | None = None,
+    base_revenue: float | None = None,
+) -> dict[str, Consensus]:
+    return {k: consensus(k, rows, periods, stage, as_of, base_revenue) for k in keys}
+
+
+# ------------------------------------------------------------------ formatting (display units)
+def fmt(value: float | None, scale: float = 100.0, unit: str = "%") -> str:
+    """A canonical value in the input's own display units: 0.105 -> "10.5%", 22 -> "22.0x"."""
+    if value is None:
+        return "-"
+    shown = value * scale
+    if unit == "%":
+        return f"{shown:.1f}%"
+    if unit == "x":
+        return f"{shown:.1f}x"
+    return f"{shown:.2f}"
+
+
+def gap(c: Consensus, user_shown: float | None, scale: float = 100.0) -> float | None:
+    """Analyst input minus consensus median, in display units (None when either is missing)."""
+    if c.median is None or user_shown is None:
+        return None
+    return float(user_shown) - c.median * scale
+
+
+def differs(c: Consensus, user_shown: float | None, scale: float = 100.0) -> bool:
+    g = gap(c, user_shown, scale)
+    return g is not None and abs(g) > THRESHOLD.get(c.key, DEFAULT_THRESHOLD)
+
+
+def _age(days: int | None) -> str:
+    if days is None:
+        return "date unknown"
+    if days < 1:
+        return "today"
+    if days < 60:
+        return f"{days}d old"
+    return f"{days // 30}mo old"
+
+
+def headline(c: Consensus, scale: float = 100.0, unit: str = "%") -> str:
+    """Chip text: "Street 10.5%" / "Guide 10.0%" / "Street -"."""
+    if c.kind == "none" or c.median is None:
+        return "Street -"
+    tag = {"guidance": "Guide", "aggregator": "Street*"}.get(c.kind, "Street")
+    return f"{tag} {fmt(c.median, scale, unit)}"
+
+
+def why(c: Consensus, scale: float = 100.0, unit: str = "%") -> str:
+    """Short "why the Street is there", from the sources' own words (no invention)."""
+    if c.kind == "none" or c.median is None:
+        return "No consensus available. Upload broker reports to see Street views."
+    f = lambda v: fmt(v, scale, unit)  # noqa: E731
+    per = f" for {c.period}" if c.period else ""
+    if c.kind == "guidance":
+        lead = f"Company guidance{per}: {f(c.median)}" + (
+            f" (range {f(c.low)} to {f(c.high)})" if c.low != c.high else ""
+        )
+        lead += ". Guidance, not consensus: no broker estimates for this input yet."
+    elif c.kind == "aggregator":
+        lead = f"{c.source_label}{per}: {f(c.median)} average of {c.n} analysts" + (
+            f", range {f(c.low)} to {f(c.high)}" if c.low != c.high else ""
+        )
+        lead += ". Unofficial aggregate; brokers and their reasons are not named."
+    else:
+        each = ", ".join(f"{short_name(e.broker)} {f(e.value)}" for e in c.estimates)
+        stat = "median" if c.n > 2 else "mean" if c.n == 2 else "single estimate"
+        lead = f"Street at {f(c.median)}{per} ({stat} of {c.n}: {each}"
+        lead += f"; range {f(c.low)} to {f(c.high)})." if c.n > 1 else ")."
+        for g in c.guidance[:1]:
+            lead += f" Company guidance {f(g.value)} ({g.doc_title or g.broker}" + (
+                f" p.{g.page})." if g.page else ")."
+            )
+    reasons = [
+        f"{short_name(e.broker)}: “{(e.rationale or e.quote).strip()[:140]}”"
+        for e in c.estimates
+        if (e.rationale or e.quote).strip()
+    ][:3]
+    if reasons:
+        lead += (
+            " " + ("Brokers cite " if c.kind == "consensus" else "Source says ") + "; ".join(reasons) + "."
+        )
+    return lead
+
+
+def sources(c: Consensus) -> list[dict[str, Any]]:
+    """One line per number: who, value, date, age, page, document, how derived."""
+    return [
+        {
+            "broker": e.broker,
+            "value": e.value,
+            "period": e.period,
+            "date": e.report_date,
+            "age": _age(e.age_days),
+            "stale": e.stale,
+            "page": e.page,
+            "doc": e.doc_title,
+            "derived": e.derived,
+            "kind": "guidance" if e in c.guidance or c.kind == "guidance" else c.kind,
+        }
+        for e in [*c.estimates, *c.guidance]
+    ]
+
+
+# ------------------------------------------------------------------ price targets (Stage 5)
+@dataclass
+class TargetsView:
+    views: list[dict[str, Any]]
+    as_of: date
+
+    def _latest(self) -> list[dict[str, Any]]:
+        best: dict[str, dict[str, Any]] = {}
+        for v in self.views:
+            b = str(v.get("broker") or "?")
+            if b not in best or str(v.get("report_date") or "") > str(best[b].get("report_date") or ""):
+                best[b] = v
+        return sorted(best.values(), key=lambda v: str(v.get("broker")))
+
+    @property
+    def latest(self) -> list[dict[str, Any]]:
+        out = []
+        for v in self._latest():
+            out.append({**v, "age_days": _days(str(v.get("report_date") or ""), self.as_of)})
+        return out
+
+    @property
+    def targets(self) -> list[float]:
+        return [t for v in self._latest() if (t := _f(v.get("price_target"))) is not None]
+
+    def summary(self) -> dict[str, Any]:
+        t = self.targets
+        ratings: dict[str, int] = {}
+        for v in self._latest():
+            r = str(v.get("rating") or "").strip()
+            if r:
+                ratings[r] = ratings.get(r, 0) + 1
+        return {
+            "n": len(t),
+            "median": median(t) if t else None,
+            "mean": mean(t) if t else None,
+            "low": min(t) if t else None,
+            "high": max(t) if t else None,
+            "ratings": ratings,
+        }
+
+
+def targets(views: list[dict[str, Any]], as_of: date | None = None) -> TargetsView:
+    return TargetsView([v for v in views or [] if isinstance(v, dict)], as_of or date.today())
+
+
+def position(value: float | None, low: float | None, high: float | None) -> str:
+    """Where the analyst's value sits against the brokers' range."""
+    if value is None or low is None or high is None:
+        return ""
+    if value < low:
+        return "below every broker target"
+    if value > high:
+        return "above every broker target"
+    return "inside the brokers' range"

@@ -26,8 +26,10 @@ from typing import Any
 import dash_bootstrap_components as dbc
 from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html, no_update
 
+from app.components import street_chip
 from app.components.stage_panel import pid
 from erw.domain.models import StageId
+from erw.engine import consensus as cons
 from erw.engine import discount as disc
 from erw.engine.forecast import CASES, DRIVERS, recalc, required_drivers
 
@@ -257,6 +259,7 @@ def _input_row(spec: disc.InputSpec) -> html.Div:
                 [
                     html.Span(spec.label, className="erw-in-label"),
                     html.Span(spec.help, className="erw-in-help") if spec.help else None,
+                    street_chip.chip(P, spec.key) if spec.key in cons.STAGE4 else None,
                 ],
                 className="erw-in-head",
             ),
@@ -391,6 +394,28 @@ def apply_input(payload: dict[str, Any], case: str, key: str, raw: Any) -> dict[
     return disc.write(payload, case, key, stored)
 
 
+# ------------------------------------------------------------------ Street consensus chips
+STREET_KEYS = [k for k in KEYS if k in cons.STAGE4]
+
+
+def street_views(
+    payload: dict[str, Any], case: str, rows: list[dict[str, Any]], as_of: Any = None
+) -> tuple[list[Any], list[str], list[Any]]:
+    """Chip children, chip classes and popover bodies for every Street key (STREET_KEYS order)."""
+    base = (payload.get("schedules") or {}).get("base") or {}
+    periods = base.get("periods") or []
+    stored = disc.read(payload, case) if base else {}
+    out: tuple[list[Any], list[str], list[Any]] = ([], [], [])
+    for k in STREET_KEYS:
+        spec = disc.SPEC[k]
+        c = cons.consensus(k, rows, periods, 4, as_of, base.get("revenue"))
+        children, cls, body = street_chip.render(c, disc.to_display(k, stored.get(k)), spec.scale, spec.unit)
+        out[0].append(children)
+        out[1].append(cls)
+        out[2].append(body)
+    return out
+
+
 # ------------------------------------------------------------------ layout + callback
 def work_area() -> html.Div:
     return html.Div(
@@ -500,3 +525,15 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             readout(fresh),
             warn_view(fresh),
         )
+
+    @app.callback(
+        Output({"type": f"{P}-street", "key": ALL}, "children"),
+        Output({"type": f"{P}-street", "key": ALL}, "className"),
+        Output({"type": f"{P}-street-body", "key": ALL}, "children"),
+        Input(payload_id, "value"),
+        Input(f"{P}-case", "value"),
+        State("research-run", "value"),
+    )
+    def _street(payload_text, case, run_id):  # type: ignore[no-untyped-def]
+        views = street_views(_load(payload_text), case or "base", street_chip.for_run(run_id).rows)
+        return street_chip.in_layout_order(STREET_KEYS, views, ctx.outputs_list[0])

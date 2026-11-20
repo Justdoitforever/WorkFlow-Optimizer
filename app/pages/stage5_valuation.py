@@ -31,10 +31,12 @@ from typing import Any
 import dash_bootstrap_components as dbc
 from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html, no_update
 
+from app.components import street_chip
 from app.components import valuation_charts as charts
 from app.components.stage_panel import pid
 from app.services import session_factory, workflow
 from erw.domain.models import StageId
+from erw.engine import consensus as cons
 from erw.engine import discount as disc
 from erw.engine import valuation as val
 
@@ -1072,6 +1074,7 @@ def work_area() -> html.Div:
                 className="erw-hint d-block mb-3",
             ),
             rates_panel(),
+            html.Div(id=f"{P}-street-targets"),
             inputs,
             html.Div(id=f"{P}-results", className="mt-3"),
         ],
@@ -1091,6 +1094,7 @@ def _rate_row(spec: disc.InputSpec) -> html.Div:
                 [
                     html.Span(spec.label, className="erw-in-label"),
                     html.Span(spec.help, className="erw-in-help") if spec.help else None,
+                    street_chip.chip(P, spec.key),
                 ],
                 className="erw-in-head",
             ),
@@ -1157,6 +1161,10 @@ def rates_panel() -> html.Div:
                 "in the table under Valuation inputs, then press Calculate valuation.",
                 className="erw-hint d-block mb-2",
             ),
+            html.Div(
+                [html.Span("Street WACC", className="erw-label me-2"), street_chip.chip(P, "wacc")],
+                className="erw-in-head mb-1",
+            ),
             html.Div(id=f"{P}-rate-readout", className="erw-in-readout"),
             html.Div(groups, className="erw-in-groups"),
         ],
@@ -1180,8 +1188,7 @@ def set_rate(rows: list[dict[str, Any]], key: str, shown: float | None) -> list[
     return out
 
 
-def rate_readout(rows: list[dict[str, Any]]) -> list[Any]:
-    """Cost of equity, after-tax cost of debt, WACC and terminal WACC from the table rows."""
+def _rate_inputs(rows: list[dict[str, Any]]) -> dict[str, Any]:
     inputs: dict[str, Any] = {}
     for r in rows or []:
         key = r.get("key")
@@ -1190,6 +1197,12 @@ def rate_readout(rows: list[dict[str, Any]]) -> list[Any]:
             if v is not None and RATE_ROWS[key][1] == "%":
                 v = v / 100
             inputs[key] = {"value": v}
+    return inputs
+
+
+def rate_readout(rows: list[dict[str, Any]]) -> list[Any]:
+    """Cost of equity, after-tax cost of debt, WACC and terminal WACC from the table rows."""
+    inputs = _rate_inputs(rows)
     rates = disc.rates(inputs)
     g, tw = rates.get("terminal_growth"), rates.get("terminal_wacc")
     weight = (inputs.get("target_debt_weight") or {}).get("value")
@@ -1218,6 +1231,38 @@ def rate_readout(rows: list[dict[str, Any]]) -> list[Any]:
         )
         for t, v, n in tiles
     ]
+
+
+# ------------------------------------------------------------------ Street consensus (pure, tested)
+STREET_KEYS = [*RATE_KEYS, "wacc"]
+
+
+def street_views(
+    rows: list[dict[str, Any]],
+    street_rows: list[dict[str, Any]],
+    as_of: Any = None,
+) -> tuple[list[Any], list[str], list[Any]]:
+    """Chip children, classes and popover bodies for every rate input and the WACC (STREET_KEYS order)."""
+    shown = dict(zip(RATE_KEYS, rate_values(rows), strict=True))
+    wacc = disc.rates(_rate_inputs(rows)).get("wacc")
+    shown["wacc"] = wacc * 100 if isinstance(wacc, (int, float)) else None
+    out: tuple[list[Any], list[str], list[Any]] = ([], [], [])
+    for k in STREET_KEYS:
+        spec = disc.RATE_SPEC.get(k)
+        scale, unit = (spec.scale, spec.unit) if spec else (100.0, "%")
+        c = cons.consensus(k, street_rows, None, 5, as_of)
+        children, cls, body = street_chip.render(c, shown.get(k), scale, unit)
+        out[0].append(children)
+        out[1].append(cls)
+        out[2].append(body)
+    return out
+
+
+def street_targets(payload: dict[str, Any], views: list[dict[str, Any]], as_of: Any = None) -> html.Div:
+    res = payload.get("results") or {}
+    return street_chip.targets_panel(
+        cons.targets(views, as_of), _num(res.get("weighted_value")), _num(res.get("share_price"))
+    )
 
 
 # ------------------------------------------------------------------ live recompute (pure, tested)
@@ -1427,3 +1472,19 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             rows = set_rate(rows, key, shown)
         values = rate_values(rows)
         return values, values, rows, rate_readout(rows)
+
+    @app.callback(
+        Output({"type": f"{P}-street", "key": ALL}, "children"),
+        Output({"type": f"{P}-street", "key": ALL}, "className"),
+        Output({"type": f"{P}-street-body", "key": ALL}, "children"),
+        Output(f"{P}-street-targets", "children"),
+        Input(f"{P}-rates", "data"),
+        Input(payload_id, "value"),
+        State("research-run", "value"),
+    )
+    def _street(rows, payload_text, run_id):  # type: ignore[no-untyped-def]
+        data = street_chip.for_run(run_id)
+        chips, classes, bodies = street_chip.in_layout_order(
+            STREET_KEYS, street_views(rows or [], data.rows), ctx.outputs_list[0]
+        )
+        return chips, classes, bodies, street_targets(load(payload_text), data.views)
