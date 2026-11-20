@@ -140,7 +140,8 @@ def to_rows(raw: dict[str, Any] | None) -> tuple[list[dict[str, Any]], list[dict
         offset = {"0y": 0, "+1y": 1}.get(str(r.get("period")))
         if offset is None or fy0 is None:
             continue
-        year, n = fy0 + offset, r.get("numberOfAnalysts")
+        year = fy0 + offset
+        n = int(r["numberOfAnalysts"]) if _num(r.get("numberOfAnalysts")) else None
         avg, lo, hi, ago = (_num(r.get(k)) for k in ("avg", "low", "high", "yearAgoRevenue"))
         if avg:
             rows.append(

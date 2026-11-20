@@ -123,12 +123,17 @@ def render(
         ]
         return children, cls, body
     f = lambda v: cons.fmt(v, scale, unit)  # noqa: E731
-    stats = [
-        html.Span([html.Span("Median ", className="erw-muted"), f(c.median)]),
-        html.Span([html.Span("Mean ", className="erw-muted"), f(c.mean)]),
-        html.Span([html.Span("Range ", className="erw-muted"), f"{f(c.low)} to {f(c.high)}"]),
-        html.Span([html.Span("Count ", className="erw-muted"), str(c.n)]),
-    ]
+    pairs = (
+        [("Average", f(c.median)), ("Range", f"{f(c.low)} to {f(c.high)}"), ("Analysts", str(c.n))]
+        if c.kind == "aggregator"
+        else [
+            ("Median", f(c.median)),
+            ("Mean", f(c.mean)),
+            ("Range", f"{f(c.low)} to {f(c.high)}"),
+            ("Count", str(c.n)),
+        ]
+    )
+    stats = [html.Span([html.Span(f"{k} ", className="erw-muted"), v]) for k, v in pairs]
     body = [html.Div(stats, className="erw-street-stats")]
     g = cons.gap(c, user_shown, scale)
     if g is not None:
@@ -226,10 +231,13 @@ def targets_panel(tv: cons.TargetsView, user_value: float | None, price: float |
     )
     s = cons.targets([v for v in latest if v.get("source_kind", "broker") != "aggregator"] or agg).summary()
     lo, hi = s["low"], s["high"]
+    lead = ("Brokers' median target", f"{s['n']} uploaded report(s)")
     if agg and not brokers:
         lo, hi = agg[0].get("low") or lo, agg[0].get("high") or hi
+        s["median"] = agg[0].get("median") or s["median"]
+        lead = ("Street median target", f"{agg[0].get('n_analysts') or '?'} analysts, {agg[0].get('broker')}")
     tiles = [
-        ("Brokers' median target", _money(s["median"]), f"{s['n']} report(s)" if brokers else "aggregate"),
+        (lead[0], _money(s["median"]), lead[1]),
         ("Range", f"{_money(lo)} – {_money(hi)}", ""),
         (
             "Your value",

@@ -466,7 +466,7 @@ def why(c: Consensus, scale: float = 100.0, unit: str = "%") -> str:
         for e in c.estimates
         if (e.rationale or e.quote).strip()
     ][:3]
-    if reasons:
+    if reasons and c.kind != "aggregator":
         lead += (
             " " + ("Brokers cite " if c.kind == "consensus" else "Source says ") + "; ".join(reasons) + "."
         )
