@@ -15,7 +15,12 @@ from erw.ingest.company_lines import CompanyLine, CompanyStatements, company_sta
 from erw.ingest.sec import COMPANYFACTS_URL, SecClient, SecError, default_client, pad_cik
 from erw.ingest.xbrl import ReportedFact, balance_check, extract
 
-TITLES = {"income": "income statement", "balance": "balance sheet", "cash_flow": "cash flow statement"}
+TITLES = {
+    "income": "income statement",
+    "balance": "balance sheet",
+    "cash_flow": "cash flow statement",
+    "segments": "segments, products and geography",
+}
 SCALE = {"USD": 1_000_000, "shares": 1_000_000, "USD/shares": 1}  # store $ and shares in millions
 
 
@@ -224,10 +229,11 @@ def _layout_proposal(
         proposed_value=layout,
         rationale=(
             f"The company's own {title} as filed in {fs.form} {fs.accession}: {len(lines)} lines in its "
-            f"order, with its labels, headings and subtotals; {len(lines) - len(company)} map to standard "
-            f"lines the forecast uses, {len(company)} are company lines"
+            f"order, with its labels, headings and subtotals; {sum(ln.standard for ln in lines)} map to "
+            f"standard lines the forecast uses, {len(company)} are company lines"
             + (f" ({len(ext)} company-specific concepts)" if ext else "")
             + ". Accepting lays the statement out like the filing; standard rows it doesn't list stay below."
+            + "".join(f" {c}." for c in cs.checks.get(statement, []))
         ),
         evidence=[
             Evidence(

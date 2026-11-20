@@ -400,6 +400,13 @@ def structure(client: SecClient, cik: str | int, accession: str, form: str = "")
     return FilingStructure(c, accession, form, filing_url(c, accession), statements)
 
 
+def filing_labels(client: SecClient, cik: str | int, accession: str) -> dict[str, dict[str, str]]:
+    """The filing's label linkbase: concept / member -> {label role: text}."""
+    c = pad_cik(cik)
+    lab = _pick(filing_files(client, c, accession), "_lab.xml")
+    return labels(_get(client, c, accession, lab)) if lab else {}
+
+
 def filing_instance(client: SecClient, cik: str | int, accession: str) -> list[InstanceFact]:
     c = pad_cik(cik)
     files = filing_files(client, c, accession)

@@ -23,10 +23,12 @@ from erw.ingest.filing import (
     InstanceFact,
     StatementLine,
     filing_instance,
+    filing_labels,
     latest_filings,
     structure,
 )
 from erw.ingest.sec import SecClient, SecError, filing_url, pad_cik
+from erw.ingest.segments import Report, segments
 from erw.ingest.xbrl import LINE_ITEMS, ReportedFact, _chosen, calendar, extract, select
 
 FACE = {"income": "income", "balance": "balance", "cash_flow": "cash_flow"}
@@ -117,6 +119,7 @@ class CompanyStatements:
     facts: list[tuple[CompanyLine, ReportedFact]] = field(default_factory=list)  # company lines only
     reports: dict[str, str] = field(default_factory=dict)  # statement -> R-file URL
     notes: list[str] = field(default_factory=list)
+    checks: dict[str, list[str]] = field(default_factory=dict)  # statement -> check sentences
 
 
 def _company_id(statement: str, concept: str) -> str:
@@ -180,30 +183,24 @@ def company_statements(
     for f in std_facts:
         std_values.setdefault(f.key, {})[(f.period_type, f.end)] = f.value
 
-    # company extension concepts are not in companyfacts: read them from the filings' own instances
+    # company extension concepts and segment (dimensional) facts are not in companyfacts: read them from
+    # the filings' own instances
     recent = sub.get("filings", {}).get("recent", {})
     filed_on = dict(zip(recent.get("accessionNumber", []), recent.get("filingDate", []), strict=False))
-    needs_instance = any(
-        ln.extension and not ln.abstract
-        for kind in FACE
-        for st in [fs.statement(kind)]
-        if st
-        for ln in st.lines
-    )
     inst_rows: dict[str, list[dict[str, Any]]] = {}
     inst_units: dict[str, str] = {}
-    if needs_instance:
-        reports = annual + latest_filings(sub, QUARTERLY_FORMS, n=quarterly_reports)
-        for r_accn, r_form in reports:
-            try:
-                inst = filing_instance(client, c, r_accn)
-            except SecError as exc:
-                out.notes.append(f"{r_form} {r_accn}: {exc}")
-                continue
-            for concept, rows in _rows_from_instance(inst, r_form, r_accn, filed_on.get(r_accn, "")).items():
-                inst_rows.setdefault(concept, []).extend(rows)
-            for fact in inst:
-                inst_units.setdefault(fact.concept, fact.unit)
+    loaded: list[Report] = []
+    for r_accn, r_form in annual + latest_filings(sub, QUARTERLY_FORMS, n=quarterly_reports):
+        try:
+            inst = filing_instance(client, c, r_accn)
+        except SecError as exc:
+            out.notes.append(f"{r_form} {r_accn}: {exc}")
+            continue
+        loaded.append(Report(r_accn, r_form, filed_on.get(r_accn, ""), inst))
+        for concept, rows in _rows_from_instance(inst, r_form, r_accn, filed_on.get(r_accn, "")).items():
+            inst_rows.setdefault(concept, []).extend(rows)
+        for fact in inst:
+            inst_units.setdefault(fact.concept, fact.unit)
 
     for kind in FACE:
         st = fs.statement(kind)
@@ -239,6 +236,7 @@ def company_statements(
                 out.facts.append((line, rf))
         _merge_standard(kind, lines, out.facts, std_values, used)
         out.lines[kind] = lines
+    _add_segments(out, client, c, accn, loaded, fy_ends, quarter_ends, std_values)
     # merged lines keep their own figures for the periods the standard tag has none (JPM interest expense)
     out.facts = [
         (ln, f)
@@ -246,6 +244,49 @@ def company_statements(
         if not ln.standard or (ln.merged and (f.period_type, f.end) not in std_values.get(ln.line_id, {}))
     ]
     return out
+
+
+def _add_segments(
+    out: CompanyStatements,
+    client: SecClient,
+    cik: str,
+    accn: str,
+    loaded: list[Report],
+    fy_ends: list[str],
+    quarter_ends: list[str],
+    std_values: dict[str, dict[tuple[str, str], float]],
+) -> None:
+    """Segment / product / geography lines on the Segments & KPIs tab, as company lines."""
+    try:
+        labs = filing_labels(client, cik, accn)
+    except SecError:
+        labs = {}
+    revenue = {end: v for (ptype, end), v in std_values.get("revenue", {}).items() if ptype == "FY"}
+    seg = segments(loaded, labs, fy_ends, quarter_ends, cik, revenue)
+    if not seg.lines:
+        return
+    by_id: dict[str, CompanyLine] = {}
+    lines: list[CompanyLine] = []
+    for i, s in enumerate(seg.lines):
+        line = CompanyLine(
+            s.line_id,
+            "segments",
+            s.label,
+            s.depth,
+            i,
+            s.style,
+            "flow",
+            s.member or s.concept,
+            False,
+            not s.member.startswith(("us-gaap:", "srt:", "country:")) if s.member else False,
+            parent=s.parent,
+        )
+        by_id[s.line_id] = line
+        lines.append(line)
+    out.lines["segments"] = lines
+    out.facts.extend((by_id[s.line_id], f) for s, f in seg.facts)
+    out.checks["segments"] = seg.checks
+    out.reports.setdefault("segments", out.filing.url)
 
 
 def standard_concepts(std_facts: list[ReportedFact]) -> dict[str, str]:
