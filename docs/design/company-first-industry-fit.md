@@ -192,6 +192,21 @@ Several sessions own the code this touches; agree each step with them before edi
 - Driver trees (Stage 4) and peers / valuation (Stage 5): their sessions read `industry_modules` once
   step 4 lands.
 
+## Interfaces agreed with neutral-extractor (2026-11-20)
+
+- Step 1: the company's measures go in a new field on `CompanyIdentity`, next to `members` (not in
+  `members`, which drives `seg.*` naming). MD&A / earnings-release measures plug into
+  `line_match.match` as extra filing lines.
+- Step 3: the new library file sits behind the existing API, unchanged: `kpi_templates.template_for_sic`,
+  `template_by_id`, `measure_for_key`, `all_measures`, `Template.match` / `measure`, the `Measure` fields
+  (key, wordings, unit, kind, breakdown_of, industry), and `kpi_vocab.all_families()`.
+- Step 5: provide `modules_for(identity)` and a per-member lookup; neutral-extractor switches
+  `research_extract.current_template()` to "the modules of the line's segment".
+- Key changes bump `research_extract.EXTRACT_VERSION` or `kpi_vocab.RULES_VERSION` (both re-key stored
+  documents).
+- Steps 1-2 need no change to neutral-extractor's modules; agree steps 3 and 5 with that session before
+  editing `kpi_templates`, `company_identity` or `line_match`.
+
 ## Open questions for the owner
 
 1. Is reading 10-Q MD&A and 8-K earnings releases (more SEC requests, cached) fine? It is the same SEC
