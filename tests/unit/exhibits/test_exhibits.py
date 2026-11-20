@@ -627,5 +627,7 @@ def test_stage5_broker_valuation_payload_target_rows_extra_rows_bands_grid_and_c
     assert "EV/Sales" in comps.takeaway and "ZZZ" not in str(comps.fig.data[0].x)
     fit = catalog.build("comps_fit", d)
     assert "implies 7.0x" in fit.takeaway and "0.20x per point" in fit.takeaway
+    val["price_target"] = {"method": "pe"}  # Stage 5's computed target names the method first
+    assert catalog.primary_method(gather(inh)) == "pe"
     grid = catalog.build("sens_target_multiple_x_metric", d)
     assert grid.fig is not None and "target multiple" in grid.takeaway

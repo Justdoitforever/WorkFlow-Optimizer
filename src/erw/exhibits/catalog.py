@@ -601,6 +601,7 @@ def primary_method(d: ReportData) -> str:
     """Stage 5's price-target method key (``pe``, ``ev_sales``, ``p_b`` ...), or "" on older payloads."""
     inp = d.valuation.get("inputs") or {}
     for m in (
+        (d.valuation.get("price_target") or {}).get("method"),
         (inp.get("target") or {}).get("method"),
         ((inp.get("method") or {}).get("primary") or {}).get("method"),
         ((d.valuation.get("method_choice") or {}).get("primary") or {}).get("method"),
