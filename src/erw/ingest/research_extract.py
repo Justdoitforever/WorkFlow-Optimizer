@@ -21,16 +21,21 @@ nothing longer is kept.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import date
 from statistics import median
 from typing import Any
 
-from erw.ingest.kpi_vocab import canonical, family_of
+from erw.ingest.company_identity import CompanyIdentity, from_names
+from erw.ingest.kpi_vocab import FAMILIES, canonical, family_of
 from erw.ingest.pdf_pages import Page, Row, Word
 
 QUOTE_CHARS = 200
+# bump when line keys change, so stored documents get their keys renamed (research_docs._refresh)
+EXTRACT_VERSION = 2
 
 # ------------------------------------------------------------------------------------------ brokers
 BROKERS: dict[str, tuple[str, ...]] = {
@@ -356,42 +361,100 @@ PCT_METRICS = {
 }
 
 
+# abbreviations brokers use in line labels, expanded before a line is named (any industry)
+ABBREVIATIONS = {
+    "pros": "professionals",
+    "intl": "international",
+    "int'l": "international",
+    "govt": "government",
+    "gov't": "government",
+    "mgmt": "management",
+    "svcs": "services",
+    "svc": "service",
+    "tech": "technology",
+    "ent": "enterprise",
+    "dc": "data center",
+    "na": "north america",
+    "us": "u.s.",
+}
+# words that never name a segment on their own ("Total X segment revenue" is segment X)
+SEGMENT_FILLER = (
+    r"subscriptions?|revenues?|net sales|sales|total|and|the|for|of|segments?|reportable|member|"
+    r"customer groups?|groups?|business(?:es)?|divisions?|units?"
+)
+
+
+def singular(word: str) -> str:
+    """ "consumers" -> "consumer", "services" -> "service" (labels name the same line either way)."""
+    w = word
+    if len(w) <= 3 or not w.endswith("s") or w.endswith(("ss", "us", "is", "ics", "ies'")):
+        return w
+    if w.endswith("ies") and len(w) > 4:
+        return w[:-3] + "y"
+    if w.endswith(("ches", "shes", "xes", "sses")):
+        return w[:-2]
+    return w[:-1]
+
+
 def segment_slug(label: str) -> str:
-    t = norm(label)
-    t = re.sub(r"\bpros\b", "professionals", t)
-    t = re.sub(r"\bprofessional\b", "professionals", t)
-    t = re.sub(r"\bconsumers\b", "consumer", t)
-    t = re.sub(
-        r"\b(subscription|revenues?|total|and|the|for|of|segment|customer group)\b", " ", drop_company(t)
-    )
+    """One key for a segment however the label words it: the company's own name, filler words
+    ("total", "segment", "revenue"), abbreviations and plurals do not change it."""
+    t = norm(drop_company(label))
+    t = " ".join(ABBREVIATIONS.get(w.rstrip("."), w) for w in t.split())
+    t = re.sub(rf"\b(?:{SEGMENT_FILLER})\b", " ", t)
+    t = " ".join(singular(w) for w in re.findall(r"[a-z0-9]+", t))
     return slug(t)
 
 
-# the run's company name, dropped from labels ("Total Acme ARR" -> "ARR"); set by extract()
-_COMPANY_WORDS: ContextVar[re.Pattern[str] | None] = ContextVar("company_words", default=None)
+# the run's company (names, tickers, segment members); set by extract()
+_IDENTITY: ContextVar[CompanyIdentity | None] = ContextVar("company_identity", default=None)
+
+
+def current_identity() -> CompanyIdentity | None:
+    return _IDENTITY.get()
+
+
+@contextmanager
+def using(identity: CompanyIdentity | None) -> Iterator[None]:
+    """Name lines for ``identity`` outside :func:`extract` (``with using(ident): metric_of(label)``)."""
+    token = _IDENTITY.set(identity)
+    try:
+        yield
+    finally:
+        _IDENTITY.reset(token)
 
 
 def drop_company(text: str) -> str:
-    pat = _COMPANY_WORDS.get()
-    return pat.sub(" ", text).strip() if pat else text
+    """``text`` without the run company's names and tickers ("Total Acme ARR" -> "Total ARR")."""
+    ident = _IDENTITY.get()
+    return ident.without_names(text) if ident else text
 
 
-def _company_words(company: str) -> re.Pattern[str] | None:
-    words = [w for w in re.findall(r"[A-Za-z][\w&-]+", company or "") if len(w) >= 3]
-    words = [
-        w
-        for w in words
-        if w.lower() not in ("inc", "corp", "corporation", "the", "company", "holdings", "ltd")
-    ]
-    if not words:
-        return None
-    return re.compile(r"\b(?:" + "|".join(re.escape(w) for w in words) + r")(?:'s|’s)?\b", re.I)
+def member_of(label: str) -> str:
+    """The company's own segment / product member a label names ("Data Center revenue" -> "Data
+    Center"), when the label is that member plus filler words only; "" otherwise."""
+    ident = _IDENTITY.get()
+    if not ident or not ident.members:
+        return ""
+    mine = segment_slug(label)
+    if mine == "line":
+        return ""
+    for m in ident.members:
+        if segment_slug(m) == mine:
+            return m
+    return ""
 
 
 def metric_of(label: str) -> tuple[str, str]:
     """(canonical metric, basis) for a printed line label; ("", "") when it is not a forecastable line."""
-    t = norm(label)
-    t = re.sub(r"\bal(?=[- ]first|[- ]assistant)", "ai", t)  # OCR reads "AI" as "Al"
+    t = norm(drop_company(label))  # names before lower-casing: tickers are matched in capitals
+    # OCR reads "AI" as "Al" ("Al-first", "Al assistant")
+    t = re.sub(
+        r"\bal(?=-|\s+(?:first|assistant|agents?|models?|revenue|chips?|servers?|accelerators?|"
+        r"infrastructure|platforms?|products?|solutions?|features?|compute|workloads?)\b)",
+        "ai",
+        t,
+    )
     t = re.sub(r"\s*\((?:ubs|%|\$|x)[^)]*\)", lambda m: " (ubs)" if "ubs" in m.group() else "", t)
     basis = ""
     if re.search(r"non-?\s?gaap|\badj\b|adjusted|pro ?forma|\bpf\b|\(ubs\)|\bcore\b", t):
@@ -411,11 +474,7 @@ def metric_of(label: str) -> tuple[str, str]:
         (r"(?:operating|ebit|^oi|^om)\b.*margin|^om\b|operating margin|ebit margin", "operating_margin"),
         (r"net (?:income|earnings) margin|net margin", "net_margin"),
         (r"tax rate", "tax_rate"),
-        (r"net new arr|nnarr|incremental (?:total )?arr|net new total arr", "kpi.net_new_arr"),
-        (r"\barr\b", "kpi"),
-        (r"\bc?rpo\b|remaining performance obligation", "kpi"),
-        (r"\bmaus?\b|monthly active", "kpi"),
-        (r"subscription revenue|subscription revs", "seg"),
+        (r"(?:subscription|recurring) revenue|subscription revs", "seg"),
         (
             r"^(?:total )?(?:net )?revenues?$|^total (?:\w+ )?revenue$|^(?:net )?sales$|^revenue total$",
             "revenue",
@@ -437,10 +496,19 @@ def metric_of(label: str) -> tuple[str, str]:
         base, b2 = metric_of(stripped) if stripped and stripped != t2 else ("", "")
         if base:
             return ("revenue_growth" if base == "revenue" else base + "_growth"), b2 or basis
-    for pat, metric in rules:
+    # the company's own segment / product ("Data Center revenue", "revenue from Data Center")
+    subject = re.sub(r"^(?:net )?(?:revenues?|sales) (?:for|from|in|of) ", "", t2)
+    if member_of(subject):
+        return "seg." + segment_slug(subject), basis
+    head = rules[:8]  # multiples, yields, margins and the tax rate first ("net interest margin" is a KPI)
+    for pat, metric in head:
         if re.search(pat, t2):
-            if metric == "kpi":
-                return "kpi." + slug(re.sub(r"\btotal\b|\bending\b", " ", drop_company(t2))), basis
+            return ("multiple." + slug(t2) if metric == "multiple" else metric), basis
+    known = _known_measure(t2)
+    if known:
+        return known, basis
+    for pat, metric in rules[8:]:
+        if re.search(pat, t2):
             if metric == "seg":
                 seg = segment_slug(t2)
                 return ("seg.total" if seg == "line" else "seg." + seg), basis
@@ -448,6 +516,21 @@ def metric_of(label: str) -> tuple[str, str]:
                 return "multiple." + slug(t2), basis
             return metric, basis
     return "", basis
+
+
+def _known_measure(label: str) -> str:
+    """``kpi.`` / ``fin.`` key of an operating measure any industry's vocabulary knows ("Total ending ARR",
+    "Comparable sales", "Net interest income", "AI-first ARR"), "" otherwise."""
+    t = re.sub(r"\b(?:total|ending|reported)\b", " ", drop_company(label))
+    t = re.sub(r"\s+", " ", t).strip()
+    if not t:
+        return ""
+    key = canonical(t)
+    if not key or not family_of(key):
+        return ""
+    if key.startswith("fin.") and not any(f.key == key for f in FAMILIES):
+        return ""  # "Loans held for sale growth" etc.: only a family's own name is taken this early
+    return key
 
 
 GROWTH_LABEL = re.compile(
@@ -808,7 +891,9 @@ def read_tables(page: Page, broker: str = "") -> list[Value]:
         rev_at = next((n for n, tv in enumerate(table_vals) if tv.metric == "revenue"), None)
         if rev_at is not None:
             for tv in table_vals[:rev_at]:
-                if tv.metric.startswith("line."):
+                # an operating measure listed above revenue ("ARR", "Stores") is not a segment
+                fam = family_of(re.sub(r"\s+growth$", "", tv.label))
+                if tv.metric.startswith("line.") and (not fam or fam.key.endswith("_revenue")):
                     growth_row = tv.metric.endswith("_growth")
                     seg = segment_slug(re.sub(r"\s+growth$", "", tv.label))
                     tv.metric = f"seg.{seg}" + ("_growth" if growth_row else "")
@@ -951,11 +1036,8 @@ def classify(pages: list[Page], filename: str = "") -> str:
 
 
 def _company_re(company: str, ticker: str) -> re.Pattern[str]:
-    names = [re.escape(n) for n in (company, ticker) if n and len(n) >= 2]
-    first = company.split()[0] if company else ""
-    if first and len(first) >= 4 and first.lower() not in ("the", "inc", "corp"):
-        names.append(re.escape(first))
-    return re.compile(r"\b(?:" + "|".join(names or ["$^"]) + r")\b", re.I)
+    """Text that names the company (its names, short names and tickers)."""
+    return from_names(company, ticker).mention_pattern()
 
 
 # short rating codes some brokers use ("Upgrade to OP from N")
@@ -1227,6 +1309,8 @@ AMOUNT = r"\$\s?(\d+(?:\.\d+)?)\s*(billion|million|bn|mn|b|m)?"
 def _money(v: str, unit: str | None) -> float:
     x = float(v)
     u = (unit or "").lower()
+    if u in ("trillion", "tn"):
+        return x * 1_000_000
     return x * 1000 if u in ("billion", "bn", "b") else x if u in ("million", "mn", "m") else x
 
 
@@ -1260,14 +1344,24 @@ def _clause_metric(text: str) -> tuple[str, str, str]:
     return m, basis, label
 
 
+# money balances any industry reports with words between the name and the amount ("total ending ARR,
+# growing 11%, of $27.5 billion", "average deposits, up 2%, of $2.4 trillion")
+MONEY_MEASURES = (
+    r"ending ARR|ARR|annual recurring revenue|cRPO|RPO|remaining performance obligations?|"
+    r"subscription revenue|backlog|billings|deposits|loans|net interest income|assets under management|"
+    r"AUM|client assets|gross merchandise value|GMV|total payment volume|TPV|gross written premiums|"
+    r"net premiums written|net premiums earned|membership fee income|AFFO|FFO|funds from operations"
+)
 KPI_BEFORE = re.compile(
-    r"((?:[A-Za-z][\w'-]*\s+){0,4}?(?:ending ARR|ARR|cRPO|RPO|subscription revenue))\b[^$.;]{0,45}?"
-    r"\$\s?(\d+(?:\.\d+)?)\s*(billion|million|bn|mn)\b",
+    rf"((?:[A-Za-z][\w'-]*\s+){{0,4}}?(?:{MONEY_MEASURES}))\b[^$.;]{{0,45}}?"
+    r"\$\s?(\d+(?:\.\d+)?)\s*(trillion|billion|million|bn|mn|tn)\b",
     re.I,
 )
+# "<revenue> for <segment> was $N": a segment's revenue named after the word revenue
 KPI_AFTER = re.compile(
-    r"(subscription revenue)\s+(?:for|from)\s+((?:[a-z&]+\s+){1,5}?)(?:was|were|of|grew|reached)\s+"
-    r"\$\s?(\d+(?:\.\d+)?)\s*(billion|million|bn|mn)\b",
+    r"((?:subscription |product |service )?(?:revenues?|net sales))\s+(?:for|from)\s+"
+    r"((?:[a-z&]+\s+){1,5}?)(?:was|were|of|grew|reached)\s+"
+    r"\$\s?(\d+(?:\.\d+)?)\s*(trillion|billion|million|bn|mn|tn)\b",
     re.I,
 )
 FILLER = re.compile(
@@ -1279,8 +1373,14 @@ FILLER = re.compile(
 
 def _reported_kpis(s: str, period: str, page: int) -> list[Statement]:
     out = []
+    ident = _IDENTITY.get()
     for m in KPI_AFTER.finditer(s):
-        label = f"{m.group(2).strip()} subscription revenue"
+        who = drop_company(m.group(2)).strip()
+        if not who or re.match(r"(?:the|this|our|a|fiscal|q[1-4]|each)\b", who, re.I):
+            continue  # "revenue for the quarter was": not a segment
+        if ident and ident.members and not member_of(who):
+            continue  # the company's segments are known and this is not one of them
+        label = f"{who} {m.group(1).strip()}"
         out.append(
             Statement(
                 "reported",
@@ -1368,10 +1468,12 @@ def _general_kpis(s: str, period: str, page: int) -> list[Statement]:
         if len(label) < 3 or LABEL_STOP.search(label) or LABEL_PRONOUN.search(label):
             continue
         std, basis = metric_of(label)
-        if std and not std.startswith(("kpi.", "seg.")):
+        if std and not std.startswith(("kpi.", "seg.", "fin.")):
             continue  # a standard line (revenue, EPS, margins): read from tables and guidance instead
-        key = canonical(label)
-        if not key.startswith("kpi.") and not (key.startswith("fin.") and family_of(key)):
+        key = std if std.startswith("seg.") and member_of(label) else canonical(label)
+        if key.startswith("seg."):
+            pass  # the company's own segment ("NVIDIA's Gaming revenue was $4.3 billion")
+        elif not key.startswith("kpi.") and not (key.startswith("fin.") and family_of(key)):
             continue  # an industry line (deposits, loans) is kept; a generic one (buybacks) is not
         num = float(m.group("num").replace(",", ""))
         if m.groupdict().get("dir"):
@@ -1507,15 +1609,27 @@ def transcript_statements(pages: list[Page]) -> list[Statement]:
 
 
 # ------------------------------------------------------------------------------------------ entry point
-def extract(pages: list[Page], filename: str = "", company: str = "", ticker: str = "") -> Extraction:
-    token = _COMPANY_WORDS.set(_company_words(company))
+def extract(
+    pages: list[Page],
+    filename: str = "",
+    company: str = "",
+    ticker: str = "",
+    identity: CompanyIdentity | None = None,
+) -> Extraction:
+    """Read one document. ``identity`` (names, former names, tickers, segment members and SIC from SEC
+    data, :mod:`erw.ingest.company_identity`) strips the company's names from line labels and recognises
+    its own segments; without it, one is made from ``company`` / ``ticker``."""
+    ident = identity or from_names(company, ticker)
+    token = _IDENTITY.set(ident)
     try:
-        return _extract(pages, filename, company, ticker)
+        return _extract(pages, filename, company or ident.name, ticker or ident.ticker, ident)
     finally:
-        _COMPANY_WORDS.reset(token)
+        _IDENTITY.reset(token)
 
 
-def _extract(pages: list[Page], filename: str, company: str, ticker: str) -> Extraction:
+def _extract(
+    pages: list[Page], filename: str, company: str, ticker: str, ident: CompanyIdentity
+) -> Extraction:
     ex = Extraction()
     if not pages:
         return ex
@@ -1523,7 +1637,7 @@ def _extract(pages: list[Page], filename: str, company: str, ticker: str) -> Ext
     first_rows = [r.text for r in pages[0].rows[:12]]
     ex.title = quote(" ".join(t for t in first_rows if len(t) > 15)[:160])
     ex.report_date = parse_date(" ".join(r.text for r in pages[0].rows[:40])) or date_from_filename(filename)
-    company_re = _company_re(company, ticker)
+    company_re = ident.mention_pattern()
     ex.company_found = any(company_re.search(p.text) for p in pages)
     body = content_pages(pages)
     ex.content_pages = [p.no for p in body]
@@ -1553,7 +1667,7 @@ def _extract(pages: list[Page], filename: str, company: str, ticker: str) -> Ext
         "UK",
     }
     found = set(re.findall(r"\(([A-Z]{2,5})\)|\b([A-Z]{2,5}):\s", body_text))
-    others = {a or b for a, b in found} - not_tickers - {ticker.upper()}
+    others = {a or b for a, b in found} - not_tickers - {ticker.upper(), *ident.all_tickers}
     others -= {w.upper() for w in re.findall(r"[A-Za-z]+", ex.broker or "")}
     many = len(others) >= 2
     ex.scope = "company" if not many and (company_re.search(top) or share >= 0.75) else "sector"

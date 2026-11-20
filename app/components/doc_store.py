@@ -58,6 +58,19 @@ def _run(run_id: str | None) -> tuple[str, str]:
         return "", ""
 
 
+def _identity(run_id: str | None) -> Any:
+    """The run company's identity (SEC names and tickers, SIC, its own segment names), or None."""
+    if not run_id:
+        return None
+    try:
+        from app.services import session_factory
+        from erw.services.company_context import identity_for_run
+
+        return identity_for_run(session_factory(), run_id)
+    except Exception:  # noqa: BLE001 - without it the run's title and ticker are used
+        return None
+
+
 def add_files(run_id: str, stage: int, contents: list[str], filenames: list[str]) -> str:
     """Store uploaded files for the run; a one-line result per file."""
     from erw.services import research_docs as docs
@@ -65,11 +78,14 @@ def add_files(run_id: str, stage: int, contents: list[str], filenames: list[str]
     company, ticker = _run(run_id)
     if company.upper() == ticker.upper():
         company = ""
+    identity = _identity(run_id)
     out = []
     for content, name in zip(contents, filenames, strict=False):
         try:
             data = base64.b64decode(content.split(",", 1)[1])
-            rec = docs.add_document(run_id, name, data, company=company, ticker=ticker, stage=stage)
+            rec = docs.add_document(
+                run_id, name, data, company=company, ticker=ticker, stage=stage, identity=identity
+            )
         except Exception as exc:  # noqa: BLE001 - shown to the analyst
             out.append(f"{name}: could not read it ({exc}).")
             continue

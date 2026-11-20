@@ -39,7 +39,7 @@ def test_metric_names():
     assert rx.metric_of("Non-GAAP OM (%)")[0] == "operating_margin"
     assert rx.metric_of("Incremental Total ARR")[0] == "kpi.net_new_arr"
     assert rx.metric_of("EBIT Growth Y/Y")[0] == "operating_income_growth"
-    assert rx.metric_of("Widgets Pros subscription revenue")[0] == "seg.widgets_professionals"
+    assert rx.metric_of("Widgets Pros subscription revenue")[0] == "seg.widget_professional"
     assert rx.segment_slug("Widgets Pros and Consumer") == rx.segment_slug("widgets professional & consumers")
 
 
@@ -102,8 +102,8 @@ def test_estimate_table_with_roles_and_a_missing_heading():
     assert got[("revenue", "Q4 FY2026", "guidance")] == 6825
     assert got[("revenue", "FY2026", "own")] == 26605
     assert got[("eps", "FY2026", "own")] == 24.46
-    assert got[("seg.widget_professionals", "Q4 FY2026", "own")] == 1941  # rows above total revenue
-    assert abs(got[("seg.widget_professionals_growth", "FY2026", "own")] - 0.153) < 1e-9
+    assert got[("seg.widget_professional", "Q4 FY2026", "own")] == 1941  # rows above total revenue
+    assert abs(got[("seg.widget_professional_growth", "FY2026", "own")] - 0.153) < 1e-9
     assert not any(v.value == 6848 for v in vals)  # the unlabelled consensus column
     assert all(v.page == 4 and v.quote for v in vals)
 
@@ -174,11 +174,11 @@ def test_transcript_guidance_and_reported_kpis():
     st = {(s.kind, s.metric, s.period): s for s in ex.statements}
     rev = st[("guidance", "revenue", "Q4 FY2026")]
     assert (rev.low, rev.high, rev.unit) == (6800, 6850, "usd_m")
-    assert st[("guidance", "seg.professionals_consumer", "Q4 FY2026")].high == 1950
+    assert st[("guidance", "seg.professional_consumer", "Q4 FY2026")].high == 1950
     assert st[("guidance", "eps", "Q4 FY2026")].value == 6.325
     assert st[("reported", "kpi.arr", "Q3 FY2026")].value == 27500
     assert st[("reported", "kpi.rpo", "Q3 FY2026")].value == 22160
-    assert st[("reported", "seg.professionals_consumer", "Q3 FY2026")].value == 1910
+    assert st[("reported", "seg.professional_consumer", "Q3 FY2026")].value == 1910
 
 
 def test_banners_and_contacts_are_dropped():

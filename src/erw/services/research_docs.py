@@ -38,6 +38,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+from erw.ingest import company_identity as ci
 from erw.ingest import doc_profile as dp
 from erw.ingest import kpi_vocab as kv
 from erw.ingest import research_extract as rx
@@ -112,12 +113,48 @@ def broker_from_filename(name: str) -> str:
 
 
 # ------------------------------------------------------------------ write
-def parse(data: bytes, filename: str, company: str = "", ticker: str = "") -> tuple[PdfRead, rx.Extraction]:
+def parse(
+    data: bytes,
+    filename: str,
+    company: str = "",
+    ticker: str = "",
+    identity: ci.CompanyIdentity | None = None,
+) -> tuple[PdfRead, rx.Extraction]:
     if filename.lower().endswith(".pdf") or data[:5] == b"%PDF-":
         read = read_pdf(data)
     else:
         read = read_text(data.decode("utf-8", errors="replace"))
-    return read, rx.extract(read.pages, filename, company, ticker)
+    return read, rx.extract(read.pages, filename, company, ticker, identity)
+
+
+def identity_of(rec: dict[str, Any]) -> ci.CompanyIdentity:
+    """The company identity a stored document was read with (its names, tickers, segment members)."""
+    stored = rec.get("identity")
+    if stored:
+        return ci.CompanyIdentity.from_dict(stored)
+    return ci.from_names(rec.get("company", ""), rec.get("ticker", ""))
+
+
+def _refresh(rec: dict[str, Any]) -> bool:
+    """Bring keys stored by an older reader up to date (segment keys are named from the stored labels, so
+    "Widget Pros" and "Widget Professionals" from two reports are one line). True when anything changed."""
+    if rec.get("extract_version") == rx.EXTRACT_VERSION:
+        return False
+    token = rx._IDENTITY.set(identity_of(rec))
+    try:
+        for item in [*rec.get("values", []), *rec.get("statements", [])]:
+            m = str(item.get("metric") or "")
+            if not m.startswith("seg.") or m in ("seg.total", "seg.total_growth"):
+                continue
+            growth = m.endswith("_growth")
+            label = re.sub(r"\s+growth$", "", str(item.get("label") or ""), flags=re.I)
+            new = "seg." + rx.segment_slug(label)
+            if new != "seg.line":
+                item["metric"] = new + ("_growth" if growth else "")
+    finally:
+        rx._IDENTITY.reset(token)
+    rec["extract_version"] = rx.EXTRACT_VERSION
+    return True
 
 
 def add_document(
@@ -132,9 +169,15 @@ def add_document(
     report_date: str = "",
     doc_type: str = "",
     base: Path | None = None,
+    identity: ci.CompanyIdentity | None = None,
 ) -> dict[str, Any]:
     """Parse and store one upload for the run. The same file added twice is stored once (by content hash);
-    ``broker`` / ``report_date`` / ``doc_type`` override what the reader detects."""
+    ``broker`` / ``report_date`` / ``doc_type`` override what the reader detects. ``identity`` (SEC names,
+    tickers, segment members; :mod:`erw.services.company_context`) names lines without the company's own
+    name; without it one is made from ``company`` / ``ticker``."""
+    identity = identity or ci.from_names(company, ticker)
+    company = company or ci.clean_name(identity.name)
+    ticker = ticker or identity.ticker
     sha = hashlib.sha256(data).hexdigest()
     folder = _dir(run_id, base)
     folder.mkdir(parents=True, exist_ok=True)
@@ -144,7 +187,7 @@ def add_document(
         old = json.loads(path.read_text(encoding="utf-8"))
         _link_alias(path, old, filename, sha, 1.0)
         return {**old, "duplicate": True, "duplicate_of": doc_id, "similarity": 1.0}
-    read, ex = parse(data, filename, company, ticker)
+    read, ex = parse(data, filename, company, ticker, identity)
     texts = [p.text for p in read.pages]
     sig = dp.text_sig(texts)
     for other in documents(run_id, base):
@@ -168,6 +211,8 @@ def add_document(
         "added_stage": stage,
         "company": company,
         "ticker": (ticker or "").upper(),
+        "identity": identity.to_dict(),
+        "extract_version": rx.EXTRACT_VERSION,
         "doc_type": doc_type or ex.doc_type,
         "scope": ex.scope,
         "broker": broker or ex.broker,
@@ -322,6 +367,11 @@ def documents(run_id: str | None, base: Path | None = None, with_text: bool = Tr
             rec.setdefault("text_sig", dp.text_sig(rec.get("text") or []))
             rec.setdefault("aliases", [])
             rec.setdefault("include", None)
+            try:
+                path.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+            except OSError:
+                pass
+        if _refresh(rec):
             try:
                 path.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
             except OSError:
@@ -922,6 +972,7 @@ __all__ = [
     "doc_weight",
     "documents",
     "excluded_measures",
+    "identity_of",
     "forecast_lines",
     "guidance",
     "own_documents",
