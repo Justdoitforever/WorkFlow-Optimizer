@@ -9,6 +9,10 @@ textarea (``pid("payload", 5)``) stays the single record; its JSON is under "Adv
 Results: summary tiles, football field, method values per case, the DCF schedule for a chosen case,
 sensitivity heatmaps, the reverse DCF, the value bridge vs the previous valuation, and the checks (with an
 override reason for any that fail).
+
+Stage 5 owns the discount rate, capital structure and terminal value. They are set with sliders and boxes
+at the top of the work area (live cost of equity / WACC readout); the sliders write into the rates table
+below, which holds each input's source, so Calculate reads one record.
 """
 
 from __future__ import annotations
@@ -19,12 +23,13 @@ from datetime import date
 from typing import Any
 
 import dash_bootstrap_components as dbc
-from dash import Input, Output, State, ctx, dash_table, dcc, html, no_update
+from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html, no_update
 
 from app.components import valuation_charts as charts
 from app.components.stage_panel import pid
 from app.services import session_factory
 from erw.domain.models import StageId
+from erw.engine import discount as disc
 from erw.engine import valuation as val
 
 STAGE = StageId.VALUATION
@@ -1059,11 +1064,153 @@ def work_area() -> html.Div:
                 "bar to keep it. The JSON is under “Advanced” below.",
                 className="erw-hint d-block mb-3",
             ),
+            rates_panel(),
             inputs,
             html.Div(id=f"{P}-results", className="mt-3"),
         ],
         className="erw-form",
     )
+
+
+# ------------------------------------------------------------------ discount-rate sliders
+SL, BX = f"{P}-rate-sl", f"{P}-rate-bx"
+RATE_KEYS = [s.key for s in disc.RATE_SPECS]
+
+
+def _rate_row(spec: disc.InputSpec) -> html.Div:
+    return html.Div(
+        [
+            html.Div(
+                [
+                    html.Span(spec.label, className="erw-in-label"),
+                    html.Span(spec.help, className="erw-in-help") if spec.help else None,
+                ],
+                className="erw-in-head",
+            ),
+            html.Div(
+                [
+                    html.Div(
+                        dcc.Slider(
+                            id={"type": SL, "key": spec.key},
+                            min=spec.lo,
+                            max=spec.hi,
+                            step=spec.step,
+                            marks=disc.rate_marks(spec.key),
+                            updatemode="mouseup",
+                            tooltip={"placement": "bottom", "always_visible": False},
+                        ),
+                        className="erw-in-slider",
+                    ),
+                    dbc.InputGroup(
+                        [
+                            dbc.Input(
+                                id={"type": BX, "key": spec.key},
+                                type="number",
+                                step=spec.step,
+                                min=spec.lo,
+                                max=spec.hi,
+                                debounce=True,
+                                placeholder="market" if spec.key == "target_debt_weight" else "",
+                            ),
+                            dbc.InputGroupText(spec.unit) if spec.unit else None,
+                        ],
+                        size="sm",
+                        className="erw-in-box",
+                    ),
+                ],
+                className="erw-in-controls",
+            ),
+        ],
+        className="erw-in-row",
+    )
+
+
+def rates_panel() -> html.Div:
+    groups = [
+        html.Div(
+            [
+                html.Div(
+                    [title, html.Span("applies to all cases", className="erw-in-scope")],
+                    className="erw-in-group-title",
+                ),
+                *[_rate_row(s) for s in disc.RATE_SPECS if s.group == gid],
+            ],
+            className="erw-in-group",
+        )
+        for gid, title in disc.RATE_GROUPS.items()
+    ]
+    return html.Div(
+        [
+            html.Div(
+                [html.I(className="bi bi-sliders"), "Discount rate & terminal value"],
+                className="erw-form-title",
+            ),
+            html.Small(
+                "Drag a slider or type in its box; the readout updates as you go. Give each input a source "
+                "in the table under Valuation inputs, then press Calculate valuation.",
+                className="erw-hint d-block mb-2",
+            ),
+            html.Div(id=f"{P}-rate-readout", className="erw-in-readout"),
+            html.Div(groups, className="erw-in-groups"),
+        ],
+        className="erw-in-panel mb-3",
+    )
+
+
+def rate_values(rows: list[dict[str, Any]]) -> list[float | None]:
+    """Display values for every slider, in RATE_KEYS order, from the rates table rows."""
+    by_key = {r.get("key"): r for r in rows or []}
+    return [_num((by_key.get(k) or {}).get("value")) for k in RATE_KEYS]
+
+
+def set_rate(rows: list[dict[str, Any]], key: str, shown: float | None) -> list[dict[str, Any]]:
+    """Rates table rows with one input's value changed (display units)."""
+    out = []
+    for r in rows or []:
+        if r.get("key") == key:
+            r = {**r, "value": shown, "claim_type": r.get("claim_type") or "analyst_assumption"}
+        out.append(r)
+    return out
+
+
+def rate_readout(rows: list[dict[str, Any]]) -> list[Any]:
+    """Cost of equity, after-tax cost of debt, WACC and terminal WACC from the table rows."""
+    inputs: dict[str, Any] = {}
+    for r in rows or []:
+        key = r.get("key")
+        if key in RATE_ROWS:
+            v = _num(r.get("value"))
+            if v is not None and RATE_ROWS[key][1] == "%":
+                v = v / 100
+            inputs[key] = {"value": v}
+    rates = disc.rates(inputs)
+    g, tw = rates.get("terminal_growth"), rates.get("terminal_wacc")
+    weight = (inputs.get("target_debt_weight") or {}).get("value")
+    if weight is not None:
+        weight_note = f"debt weight {weight:.0%} (target)"
+    else:
+        weight_note = "equity only here; Calculate adds market weights from price and debt"
+    if g is None or tw is None or g < tw:
+        tw_note = "terminal growth must stay below this"
+    else:
+        tw_note = f"terminal growth {g:.1%} is not below it"
+    tiles = [
+        ("Cost of equity", rates["cost_of_equity"], "risk-free + beta x ERP + premium"),
+        ("After-tax cost of debt", rates["after_tax_cost_of_debt"], "pre-tax x (1 - tax shield)"),
+        ("WACC", rates["wacc"], weight_note),
+        ("Terminal WACC", tw, tw_note),
+    ]
+    return [
+        html.Div(
+            [
+                html.Div(t, className="erw-label"),
+                html.Div("-" if v is None else f"{v:.2%}", className="erw-stat-value"),
+                html.Div(n, className="erw-stat-sub"),
+            ],
+            className="erw-stat",
+        )
+        for t, v, n in tiles
+    ]
 
 
 # ------------------------------------------------------------------ callbacks
@@ -1184,3 +1331,27 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             else "Calculated. All checks pass."
         )
         return json.dumps(merged, indent=2, default=str), msg + " Press Save draft to keep it."
+
+    @app.callback(
+        Output({"type": SL, "key": ALL}, "value"),
+        Output({"type": BX, "key": ALL}, "value"),
+        Output(f"{P}-rates", "data", allow_duplicate=True),
+        Output(f"{P}-rate-readout", "children"),
+        Input({"type": SL, "key": ALL}, "value"),
+        Input({"type": BX, "key": ALL}, "value"),
+        Input(f"{P}-rates", "data"),
+        prevent_initial_call=True,
+    )
+    def _rates_sync(sliders, boxes, rows):  # type: ignore[no-untyped-def]
+        """Sliders, boxes and the rates table stay equal; whichever changed wins."""
+        trig = ctx.triggered_id
+        if isinstance(trig, dict) and trig.get("key") in RATE_KEYS:
+            key = trig["key"]
+            i = RATE_KEYS.index(key)
+            raw = boxes[i] if trig.get("type") == BX else sliders[i]
+            shown = disc.clamp_rate(key, raw)
+            if shown is None and key != "target_debt_weight":
+                return no_update, no_update, no_update, no_update
+            rows = set_rate(rows, key, shown)
+        values = rate_values(rows)
+        return values, values, rows, rate_readout(rows)

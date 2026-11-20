@@ -111,3 +111,31 @@ def test_form_records_only_changed_inputs_as_overrides():
         if r["key"] == "erp":
             r["value"], r["source"] = 6.0, "my ERP"
     assert page.inputs_from_form(form, f)["override_keys"] == ["erp"]
+
+
+# ------------------------------------------------------------------ discount-rate sliders
+def test_rate_sliders_cover_every_discount_input():
+    from app.pages import stage5_valuation as page
+    from erw.engine import discount as disc
+
+    assert set(page.RATE_KEYS) == set(page.RATE_ROWS)
+    for key, (_, unit) in page.RATE_ROWS.items():  # slider units match the table's units
+        spec = disc.RATE_SPEC[key]
+        assert (spec.scale == 100.0) == (unit == "%"), key
+    assert disc.clamp_rate("beta", 9) == 3.0 and disc.clamp_rate("erp", "x") is None
+
+
+def test_set_rate_updates_table_and_readout():
+    from app.pages import stage5_valuation as page
+    from erw.engine import valuation as val
+
+    rows = page.rate_rows(val.merge_inputs({}, None, None))
+    rows = page.set_rate(rows, "beta", 1.5)
+    rows = page.set_rate(rows, "risk_free", 4.0)
+    rows = page.set_rate(rows, "erp", 5.0)
+    values = dict(zip(page.RATE_KEYS, page.rate_values(rows), strict=True))
+    assert values["beta"] == 1.5 and values["risk_free"] == 4.0
+    text = " ".join(str(c.to_plotly_json()) for c in page.rate_readout(rows))
+    assert "11.50%" in text  # 4% + 1.5 x 5% (no size premium by default)
+    blank = page.set_rate(rows, "target_debt_weight", None)
+    assert page.rate_values(blank)[page.RATE_KEYS.index("target_debt_weight")] is None

@@ -361,3 +361,119 @@ def history_hint(payload: dict[str, Any], key: str) -> str:
             f"History: 3-yr avg {r['avg3']:.1%}, last {r['last']:.1%}, range {r['min']:.1%} to {r['max']:.1%}"
         )
     return ""
+
+
+# ------------------------------------------------------------------ Stage 5 sliders
+# The discount-rate and terminal inputs as Stage 5 sliders, keyed the Stage 5 way (``tax_rate`` is the
+# debt-shield rate). Display units match the Stage 5 rates table: % rows x100, x rows as is.
+RATE_GROUPS = {"discount": "Discount rate & capital structure", "terminal": "Terminal value"}
+RATE_SPECS: list[InputSpec] = [
+    InputSpec(
+        "risk_free", "Risk-free rate (10-year government yield)", "discount", 0, 10, 0.05, per_case=False
+    ),
+    InputSpec("erp", "Equity risk premium", "discount", 2, 10, 0.1, per_case=False),
+    InputSpec(
+        "beta",
+        "Equity beta (forecast period)",
+        "discount",
+        0.3,
+        3.0,
+        0.05,
+        scale=1.0,
+        unit="",
+        per_case=False,
+        help="Regression or bottom-up (peer unlevered beta relevered).",
+    ),
+    InputSpec(
+        "size_premium",
+        "Size / company-specific premium",
+        "discount",
+        0,
+        6,
+        0.1,
+        per_case=False,
+        help="Added to the cost of equity; 0 for large caps.",
+    ),
+    InputSpec(
+        "cost_of_debt",
+        "Pre-tax cost of debt (marginal)",
+        "discount",
+        0,
+        15,
+        0.05,
+        per_case=False,
+        help="Yield on the company's bonds, or risk-free + credit spread. Checked against Stage 4's rate.",
+    ),
+    InputSpec(
+        "tax_rate",
+        "Tax rate for the debt shield",
+        "discount",
+        0,
+        40,
+        0.5,
+        per_case=False,
+        help="Marginal tax rate.",
+    ),
+    InputSpec(
+        "target_debt_weight",
+        "Target debt / (debt + equity)",
+        "discount",
+        0,
+        80,
+        0.5,
+        per_case=False,
+        help="Leave the box empty to use market weights from the share price and debt.",
+    ),
+    InputSpec(
+        "terminal_beta",
+        "Terminal (mature) beta",
+        "terminal",
+        0.5,
+        2.0,
+        0.05,
+        scale=1.0,
+        unit="",
+        per_case=False,
+        help="Beta drifts toward 1 as growth matures; sets the terminal WACC.",
+    ),
+    InputSpec(
+        "terminal_growth",
+        "Terminal growth rate",
+        "terminal",
+        0,
+        6,
+        0.1,
+        per_case=False,
+        help="Below the terminal WACC, and no higher than the forecast's final-year growth.",
+    ),
+    InputSpec(
+        "exit_multiple",
+        "Exit multiple",
+        "terminal",
+        3,
+        40,
+        0.5,
+        scale=1.0,
+        unit="x",
+        per_case=False,
+        help="EV / EBIT or EV / EBITDA, as chosen under Market data and timing.",
+    ),
+]
+RATE_SPEC = {s.key: s for s in RATE_SPECS}
+
+
+def rate_marks(key: str) -> dict[float, str]:
+    s = RATE_SPEC[key]
+    return {p: f"{p:g}{s.unit}" for p in (s.lo, (s.lo + s.hi) / 2, s.hi)}
+
+
+def clamp_rate(key: str, shown: Any) -> float | None:
+    """A Stage 5 slider or box value in display units, clamped to its range (None if unusable)."""
+    if shown is None or shown == "":
+        return None
+    try:
+        v = float(shown)
+    except (TypeError, ValueError):
+        return None
+    s = RATE_SPEC[key]
+    return round(max(s.lo, min(s.hi, v)), 6)
