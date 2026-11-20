@@ -140,6 +140,7 @@ def _refresh(rec: dict[str, Any]) -> bool:
     "Widget Pros" and "Widget Professionals" from two reports are one line). True when anything changed."""
     if rec.get("extract_version") == rx.EXTRACT_VERSION:
         return False
+    _rekey(rec)  # kpi. / fin. keys too: the reader's naming changed with the version
     token = rx._IDENTITY.set(identity_of(rec))
     try:
         for item in [*rec.get("values", []), *rec.get("statements", [])]:
@@ -250,15 +251,16 @@ GROWTH_WORDS = re.compile(
 )
 
 
-def rekey(metric: str, label: str, company: str = "") -> str:
+def rekey(metric: str, label: str, company: str = "", identity: ci.CompanyIdentity | None = None) -> str:
     """The ``kpi.`` / ``fin.`` key a printed label gets under the current naming rules ("" = not a
-    measure). Other keys (standard lines, ``seg.``, ``multiple.``) are kept as they are."""
+    measure). Other keys (standard lines, ``seg.``, ``multiple.``) are kept as they are. The company's
+    names (``identity``, else ``company``) are not part of the key."""
     if not metric.startswith(("kpi.", "fin.")):
         return metric
     growth = metric.endswith("_growth")
-    words = rx._company_words(company)
-    base = GROWTH_WORDS.sub("", words.sub(" ", label) if words else label).strip()
-    std, _ = rx.metric_of(base)
+    with rx.using(identity or ci.from_names(company)):
+        base = GROWTH_WORDS.sub("", rx.drop_company(label)).strip()
+        std, _ = rx.metric_of(base)
     key = std if std.startswith(("kpi.", "fin.")) and kv.family_of(std) else kv.canonical(base)
     if not key:
         return ""
@@ -269,10 +271,11 @@ def _rekey(rec: dict[str, Any]) -> None:
     """Re-key a stored document's measures from their printed labels (the numbers are not re-read), so
     a fix to the naming rules reaches documents uploaded before it."""
     company = rec.get("company", "")
+    ident = identity_of(rec)
     for field in ("values", "statements"):
         kept = []
         for item in rec.get(field) or []:
-            item["metric"] = rekey(item.get("metric", ""), item.get("label", ""), company)
+            item["metric"] = rekey(item.get("metric", ""), item.get("label", ""), company, ident)
             if item["metric"]:
                 kept.append(item)
         rec[field] = kept
