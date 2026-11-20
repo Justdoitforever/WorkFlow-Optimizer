@@ -14,6 +14,13 @@ filtered set (accepting assumptions / judgments / AI drafts in bulk needs the "I
 tick), the agent's last run (when, inputs used, "Re-run suggested" when upstream changed), what you have
 overridden before ("learn from overrides"), and the disabled "Ask the agent" box (needs an AI provider).
 
+Fast review (``erw.services.verify`` / ``erw.services.triage``): "Accept verified" accepts, after a
+confirmation listing them, every pending ``reported_fact`` whose figures all equal SEC XBRL companyfacts
+(see erw/services/verify.py for how matching works); each card shows its check (differences listed); the
+pending list is grouped into "Needs your judgment", "Check numbers", "Low impact" and "Matches SEC XBRL",
+most material first; keys j / k move, a accepts, r rejects (1-5 picks the reason), e edits
+(app/assets/review_keys.js).
+
 Row decisions write ``pid("agent-tick", stage)``; the stage callback in app/pages/research.py listens to
 it and re-renders the stage, so payload, gate and proposals stay in step. Decisions go through
 ``StageWorkflow.decide_proposal`` (feedback log and review events unchanged).
@@ -31,6 +38,8 @@ from app.components.stage_panel import CLAIM_LABEL, pid
 from erw.agents.llm import DisabledProvider, provider
 from erw.domain.models import ClaimType, Decision, Proposal, ReasonCode, StageId, StageOutput
 from erw.services import agent_runs as ar
+from erw.services import triage as tr
+from erw.services import verify as vf
 from erw.services.stale import WorkflowError
 
 # stage-callback actions this panel adds, and the old ones it replaces (see app/pages/research.py)
@@ -263,6 +272,47 @@ def body(stage: StageId) -> list[Any]:
         ),
         html.Div(
             [
+                dbc.Button(
+                    [html.I(className="bi bi-patch-check"), "Accept verified"],
+                    id=pid("verified-open", stage),
+                    n_clicks=0,
+                    color="success",
+                    size="sm",
+                    disabled=True,
+                    title="Accept every pending reported fact whose figures all equal SEC XBRL companyfacts "
+                    "(you confirm the list first)",
+                ),
+                html.Span(
+                    "Keys: j / k move · a accept · r reject (1–5 reason) · e edit",
+                    className="erw-muted erw-ap-keys",
+                ),
+            ],
+            className="erw-ap-fast",
+        ),
+        dcc.Store(id=pid("verified-ids", stage), data=[]),
+        dbc.Modal(
+            [
+                dbc.ModalHeader(dbc.ModalTitle("Accept figures that match SEC XBRL")),
+                dbc.ModalBody(id=pid("verified-summary", stage)),
+                dbc.ModalFooter(
+                    [
+                        dbc.Button("Cancel", id=pid("verified-cancel", stage), n_clicks=0, color="link"),
+                        dbc.Button(
+                            [html.I(className="bi bi-check2-all"), "Accept these"],
+                            id=pid("verified-confirm", stage),
+                            n_clicks=0,
+                            color="success",
+                        ),
+                    ]
+                ),
+            ],
+            id=pid("verified-modal", stage),
+            is_open=False,
+            size="lg",
+            scrollable=True,
+        ),
+        html.Div(
+            [
                 html.Span("On the filtered list:", className="erw-muted"),
                 _btn("bulk-accept", stage, "Accept all shown", "bi-check2-all", "outline-success"),
                 _btn("bulk-reject", stage, "Reject all shown", "bi-x-lg", "outline-danger"),
@@ -337,7 +387,7 @@ def _evidence(p: Proposal, stage: StageId) -> list[Any]:
     return items
 
 
-def editor(stage: StageId, p: Proposal, current: Any) -> html.Details:
+def editor(stage: StageId, p: Proposal, current: Any, is_open: bool = False) -> html.Details:
     v = p.proposed_value
     kind = editor_kind(v)
     sid = p.proposal_id
@@ -431,10 +481,61 @@ def editor(stage: StageId, p: Proposal, current: Any) -> html.Details:
             ),
         ],
         className="erw-ap-edit",
+        open=is_open,
     )
 
 
-def card(stage: StageId, p: Proposal, payload: dict[str, Any]) -> html.Div:
+def lazy_editor(stage: StageId, p: Proposal) -> html.Div:
+    """An Edit button; the editor itself is built on the first click (``_open_editor``). Building every
+    card's editor up front was most of the panel's weight (a 184-row fact list is ~2,400 inputs)."""
+    key = {"stage": int(stage), "pid": p.proposal_id}
+    return html.Div(
+        [
+            dbc.Button(
+                [html.I(className="bi bi-pencil"), "Edit"],
+                id={"type": "prop-edit-open", **key},
+                n_clicks=0,
+                size="sm",
+                color="outline-secondary",
+                className="erw-ap-edit-open",
+            ),
+            html.Div(id={"type": "prop-editor", **key}),
+        ],
+        className="erw-ap-edit-lazy",
+    )
+
+
+CHECK_ICON = {
+    "verified": "bi-patch-check-fill",
+    "differs": "bi-exclamation-diamond-fill",
+    "partial": "bi-patch-question",
+    "unchecked": "bi-dash-circle",
+}
+
+
+def check_view(chk: vf.ProposalCheck | None) -> Any:
+    """The SEC XBRL check under a card: one line, plus the figures that differ or can't be checked."""
+    if chk is None:
+        return None
+    line = html.Div(
+        [html.I(className=f"bi {CHECK_ICON.get(chk.status, 'bi-dash-circle')} me-1"), chk.summary()],
+        className="erw-ap-check-line",
+    )
+    problems = sorted(chk.problems, key=lambda f: f.status != "differs")
+    items = [html.Li(f.sentence(), className=f"erw-ap-check-{f.status}") for f in problems[:8]]
+    if len(problems) > 8:
+        items.append(html.Li(f"+{len(problems) - 8} more", className="erw-muted"))
+    detail = html.Ul(items, className="erw-ap-check-list") if items and chk.facts else None
+    return html.Div([line, detail], className=f"erw-ap-check erw-ap-check-{chk.status}")
+
+
+def card(
+    stage: StageId,
+    p: Proposal,
+    payload: dict[str, Any],
+    check: vf.ProposalCheck | None = None,
+    why: list[str] | None = None,
+) -> html.Div:
     ct = p.claim_type
     status = p.decision.value if p.decision else "pending"
     head = html.Div(
@@ -442,6 +543,7 @@ def card(stage: StageId, p: Proposal, payload: dict[str, Any]) -> html.Div:
             html.Span(CLAIM_LABEL.get(ct, ct.value), className=f"erw-claim erw-claim-{ct.value}"),
             html.Code(p.target_path, className="erw-ap-field-name"),
             html.Span(status, className=f"erw-ap-status erw-ap-{status}"),
+            *[html.Span(w, className="erw-ap-why-chip") for w in (why or [])],
             html.Span(f"confidence {p.confidence:.0%}", className="erw-muted")
             if p.confidence is not None
             else None,
@@ -476,7 +578,7 @@ def card(stage: StageId, p: Proposal, payload: dict[str, Any]) -> html.Div:
                         for code, label in REASONS
                     ],
                 ),
-                editor(stage, p, get_path(payload, p.target_path)),
+                lazy_editor(stage, p),
                 dbc.Input(
                     id={"type": "prop-note", "stage": int(stage), "pid": p.proposal_id},
                     placeholder="Note (optional)",
@@ -487,8 +589,18 @@ def card(stage: StageId, p: Proposal, payload: dict[str, Any]) -> html.Div:
             className="erw-ap-actions",
         )
     return html.Div(
-        [head, value, rationale, html.Div(_evidence(p, stage), className="erw-ap-evs"), actions],
-        className="erw-ap-card" + ("" if p.evidence or stage_refs(p) else " erw-ap-card-noev"),
+        [
+            head,
+            value,
+            rationale,
+            check_view(check),
+            html.Div(_evidence(p, stage), className="erw-ap-evs"),
+            actions,
+        ],
+        className="erw-ap-card"
+        + ("" if p.evidence or stage_refs(p) else " erw-ap-card-noev")
+        + (f" erw-ap-card-{check.status}" if check is not None else "")
+        + (" erw-ap-card-pending" if p.decision is None else ""),
         id=f"prop-{p.proposal_id}",
     )
 
@@ -502,7 +614,55 @@ def filters_from(flt_type: Any, flt_field: Any, flt_status: Any, flt_missing: An
     )
 
 
-def proposal_cards(stage: StageId, current: StageOutput | None, f: ar.Filters) -> Any:
+def status_line(st: vf.ReviewStatus) -> Any:
+    """ "X of Y done: V verified against SEC XBRL, R reviewed by you" with a two-part progress bar."""
+    if not st.total:
+        return None
+    pct = lambda n: f"{100 * n / st.total:.1f}%"  # noqa: E731
+    return html.Div(
+        [
+            html.Div(
+                [
+                    html.Div(className="erw-ap-prog-ver", style={"width": pct(st.verified)}),
+                    html.Div(className="erw-ap-prog-rev", style={"width": pct(st.reviewed)}),
+                ],
+                className="erw-ap-prog",
+                title=st.sentence(),
+            ),
+            html.Span(
+                [
+                    html.B(f"{st.done} of {st.total}"),
+                    " done · ",
+                    html.Span(f"{st.verified} verified against SEC XBRL", className="erw-ap-st-ver"),
+                    " · ",
+                    html.Span(f"{st.reviewed} reviewed by you", className="erw-ap-st-rev"),
+                    f" · {st.pending} waiting",
+                ]
+            ),
+        ],
+        className="erw-ap-status-line",
+    )
+
+
+def _group(stage: StageId, key: str, items: list[tr.Triage], payload: dict[str, Any], is_open: bool) -> Any:
+    _k, label, hint = next(g for g in tr.GROUPS if g[0] == key)
+    return html.Details(
+        [
+            html.Summary(
+                [
+                    html.Span(label, className="erw-ap-group-title"),
+                    html.Span(str(len(items)), className="erw-ap-group-n"),
+                    html.Span(hint, className="erw-muted erw-ap-group-hint"),
+                ]
+            ),
+            *[card(stage, t.proposal, payload, t.check, t.reasons) for t in items],
+        ],
+        open=is_open,
+        className=f"erw-ap-group erw-ap-group-{key}",
+    )
+
+
+def proposal_cards(stage: StageId, current: StageOutput | None, f: ar.Filters, wf: Any = None) -> Any:
     if current is None or not current.proposals:
         return html.Div(
             [html.I(className="bi bi-inbox"), html.Div("No proposals yet. Press Run agent.")],
@@ -511,13 +671,76 @@ def proposal_cards(stage: StageId, current: StageOutput | None, f: ar.Filters) -
         )
     shown = ar.filter_proposals(current.proposals, f)
     pending = sum(1 for p in current.proposals if p.decision is None)
+    checks = vf.check_all(current.proposals)
+    st = vf.review_status(wf, current) if wf is not None else None
+    ready = len(vf.verified_pending(current, checks))
     summary = html.Div(
-        f"Showing {len(shown)} of {len(current.proposals)} proposals · {pending} pending",
-        className="erw-muted erw-ap-count",
+        [
+            status_line(st) if st is not None else None,
+            html.Div(
+                f"Showing {len(shown)} of {len(current.proposals)} proposals · {pending} pending"
+                + (f" · {ready} match SEC XBRL and can be accepted with “Accept verified”" if ready else ""),
+                className="erw-muted erw-ap-count",
+            ),
+        ]
     )
     if not shown:
         return [summary, html.Div("No proposals match these filters.", className="erw-muted mt-2")]
-    return [summary, *[card(stage, p, current.payload) for p in shown]]
+    groups = tr.triage_all(shown, current.payload, checks)
+    pending_left = sum(len(v) for k, v in groups.items() if k != "verified")
+    out: list[Any] = [summary]
+    for key, _label, _hint in tr.GROUPS:
+        if groups[key]:
+            # open what needs a person; low impact opens when nothing else is waiting
+            is_open = key in ("judgment", "check") or (
+                key == "low" and not groups["judgment"] + groups["check"]
+            )
+            is_open = is_open or (key == "verified" and not pending_left)
+            out.append(_group(stage, key, groups[key], current.payload, is_open))
+    decided = [p for p in shown if p.decision is not None]
+    if decided:
+        out.append(html.Div("Decided", className="erw-ap-decided-title") if len(out) > 1 else None)
+        out += [card(stage, p, current.payload, checks.get(p.proposal_id)) for p in decided]
+    return out
+
+
+def verified_summary(current: StageOutput, props: list[Proposal], checks: dict[str, vf.ProposalCheck]) -> Any:
+    """What the confirmation lists: how many, how many figures, and one line per proposal."""
+    figures = sum(len(checks[p.proposal_id].facts) for p in props)
+    left = sum(1 for p in current.proposals if p.decision is None) - len(props)
+    rows = [
+        html.Tr(
+            [
+                html.Td(p.rationale.split(" from XBRL")[0].split(":")[0][:80] or p.target_path),
+                html.Td(str(len(checks[p.proposal_id].facts)), className="text-end"),
+            ]
+        )
+        for p in props
+    ]
+    return [
+        html.P(
+            [
+                html.B(f"{len(props)} proposal{'s' if len(props) != 1 else ''}"),
+                f" ({figures:,} figures) are reported facts whose every figure equals the value SEC "
+                "companyfacts holds for the same concept, period and unit, within rounding. "
+                f"{left} other pending proposal{'s' if left != 1 else ''} stay for you to review.",
+            ]
+        ),
+        html.P(
+            "Each is recorded as your decision, with the note “" + vf.VERIFIED_NOTE + "”.",
+            className="erw-muted",
+        ),
+        html.Div(
+            html.Table(
+                [
+                    html.Thead(html.Tr([html.Th("Proposal"), html.Th("Figures", className="text-end")])),
+                    html.Tbody(rows),
+                ],
+                className="table table-sm",
+            ),
+            className="erw-ap-ver-table",
+        ),
+    ]
 
 
 def field_options(current: StageOutput | None) -> list[dict[str, str]]:
@@ -623,6 +846,83 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             return {"ok": True, "msg": msg, "n": ctx.triggered[0]["value"], "pid": sid, "act": act}
         except (WorkflowError, ValueError) as exc:
             return {"ok": False, "msg": str(exc), "pid": sid, "act": act}
+
+    @app.callback(
+        Output({"type": "prop-editor", "stage": MATCH, "pid": MATCH}, "children"),
+        Output({"type": "prop-edit-open", "stage": MATCH, "pid": MATCH}, "style"),
+        Input({"type": "prop-edit-open", "stage": MATCH, "pid": MATCH}, "n_clicks"),
+        State("research-run", "value"),
+        prevent_initial_call=True,
+    )
+    def _open_editor(n, run_id):  # type: ignore[no-untyped-def]
+        trig = ctx.triggered_id
+        if not n or not run_id or not isinstance(trig, dict):
+            return no_update, no_update
+        stage = StageId(int(trig["stage"]))
+        cur = workflow().current(run_id, stage)
+        prop = next((p for p in (cur.proposals if cur else []) if p.proposal_id == trig["pid"]), None)
+        if cur is None or prop is None:
+            return html.Span("That proposal is no longer on the draft.", className="erw-muted"), no_update
+        return editor(stage, prop, get_path(cur.payload, prop.target_path), is_open=True), {"display": "none"}
+
+    @app.callback(
+        Output(pid("verified-open", MATCH), "children"),
+        Output(pid("verified-open", MATCH), "disabled"),
+        Input(pid("proposals", MATCH), "children"),
+        State("research-run", "value"),
+        State(pid("proposals", MATCH), "id"),
+    )
+    def _verified_count(_proposals, run_id, proposals_id):  # type: ignore[no-untyped-def]
+        n = 0
+        if run_id and proposals_id:
+            cur = workflow().current(run_id, StageId(int(proposals_id["stage"])))
+            if cur is not None and any(p.decision is None for p in cur.proposals):
+                n = len(vf.verified_pending(cur, vf.check_all(cur.proposals)))
+        return [html.I(className="bi bi-patch-check"), f"Accept verified ({n})"], n == 0
+
+    @app.callback(
+        Output(pid("verified-modal", MATCH), "is_open"),
+        Output(pid("verified-summary", MATCH), "children"),
+        Output(pid("verified-ids", MATCH), "data"),
+        Output(pid("agent-tick", MATCH), "data", allow_duplicate=True),
+        Input(pid("verified-open", MATCH), "n_clicks"),
+        Input(pid("verified-confirm", MATCH), "n_clicks"),
+        Input(pid("verified-cancel", MATCH), "n_clicks"),
+        State(pid("verified-ids", MATCH), "data"),
+        State("research-run", "value"),
+        prevent_initial_call=True,
+    )
+    def _verified(_open, _confirm, _cancel, ids, run_id):  # type: ignore[no-untyped-def]
+        trig = ctx.triggered_id
+        if not isinstance(trig, dict) or not ctx.triggered or not ctx.triggered[0].get("value") or not run_id:
+            return no_update, no_update, no_update, no_update
+        stage, kind = StageId(int(trig["stage"])), trig["type"].removeprefix("stage-")
+        if kind == "verified-cancel":
+            return False, no_update, [], no_update
+        wf = workflow()
+        if kind == "verified-open":
+            cur = wf.current(run_id, stage)
+            checks = vf.check_all(cur.proposals) if cur else {}
+            props = vf.verified_pending(cur, checks)
+            if cur is None or not props:
+                body = html.P("No pending proposal matches SEC XBRL in full. Nothing to accept in bulk.")
+                return True, body, [], no_update
+            return True, verified_summary(cur, props, checks), [p.proposal_id for p in props], no_update
+        try:
+            accepted, skipped = vf.accept_verified(wf, run_id, stage, list(ids or []))
+            msg = f"Accepted {accepted} proposal(s) whose figures all match SEC XBRL."
+            if skipped:
+                msg += f" {len(skipped)} no longer matched or were already decided, and stay for you."
+            tick = {
+                "ok": True,
+                "msg": msg,
+                "n": ctx.triggered[0]["value"],
+                "pid": "",
+                "act": "accept-verified",
+            }
+        except (WorkflowError, ValueError) as exc:
+            tick = {"ok": False, "msg": str(exc), "pid": "", "act": "accept-verified"}
+        return False, no_update, [], tick
 
     @app.callback(
         Output("research-stage-tabs", "value", allow_duplicate=True),

@@ -154,6 +154,7 @@ def layout() -> html.Div:
                 children=[
                     dcc.Tab(
                         label=STAGES[s].title,
+                        id=pid("step", s),
                         value=str(int(s)),
                         className="erw-step",
                         selected_className="erw-step--selected",
@@ -300,7 +301,7 @@ def _render(
         inherited,
         json.dumps(payload, indent=2, default=str),
         uins,
-        agent_panel.proposal_cards(stage, current, filters),
+        agent_panel.proposal_cards(stage, current, filters, wf),
         history,
         gate_view(stage, current, payload),
         agent_panel.history_view(wf, run_id, stage),
