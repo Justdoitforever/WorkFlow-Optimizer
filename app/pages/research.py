@@ -23,6 +23,7 @@ from app.pages import (
     stage2_sentiment,
     stage3_history,
     stage4_forecast,
+    stage5_valuation,
     stage6_view,
 )
 from app.services import runs, workflow
@@ -40,6 +41,7 @@ WORK_AREAS = {
     StageId.BUSINESS: stage2_business.work_area,
     StageId.HISTORY: stage3_history.work_area,
     StageId.FORECAST: stage4_forecast.work_area,
+    StageId.VALUATION: stage5_valuation.work_area,
     StageId.VIEW: stage6_view.work_area,
 }
 # Stage tools shown under a stage's workspace (they feed the agent panel as proposals).
@@ -237,6 +239,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     stage1_brief.register_callbacks(app)
     stage3_history.register_callbacks(app)
     stage4_forecast.register_callbacks(app)
+    stage5_valuation.register_callbacks(app)
     stage6_view.register_callbacks(app)
     stage2_business.register_callbacks(app)
     stage2_sentiment.register_callbacks(app)

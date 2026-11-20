@@ -1,0 +1,998 @@
+"""Stage 5 valuation engine (blueprint 4.4, 4.5): pure functions, no I/O. $ in millions, shares in millions.
+
+``compute(forecast, inputs, previous=None)`` turns an approved Stage 4 forecast plus the analyst's inputs
+into a Stage 5 payload:
+
+* WACC build (each input with value, source and claim type), explicit and terminal WACC
+* per case: DCF with a perpetuity terminal value and with an exit multiple (mid-year or year-end
+  discounting, stub for a part-elapsed first year), optional comparable-company multiples from a manual
+  peer table, method weights -> blended value per case, Stage 4 case weights -> probability-weighted value
+* equity bridge: EV + cash + investments - debt - leases - minorities + other -> equity / diluted shares
+* reverse DCF: the growth scale on the base-case path that makes the perpetuity DCF equal the price
+* sensitivities (WACC x terminal growth, exit multiple x WACC, revenue growth x margin), football field,
+  value bridge vs the previous valuation of the same company, and checks with pass / fail / override
+
+Forecast formats read: the Stage 4 engine (``statements[case]`` with ``periods``, ``income_statement``,
+``cash_flow`` and ``unlevered_fcf`` lists; ``schedules.base``) and the older per-year format
+(``statements[case][year] = {revenue, ebit, da, fcf, ...}``). With an engine forecast, growth and margin
+changes are re-projected exactly through ``erw.engine.forecast.project``; otherwise they scale the paths
+(free cash flow keeps its share of revenue, a margin change flows through after tax).
+
+Output shapes stay compatible with ``erw.services.scorecard``: ``wacc_build.share_price.value``,
+``football_field`` rows with ``case``/``blended`` incl. ``probability-weighted``,
+``reverse_dcf.implied_growth_path``, and a "Terminal value share of EV ..." check whose detail holds a %.
+"""
+
+from __future__ import annotations
+
+import copy
+import math
+from dataclasses import dataclass, field
+from datetime import date
+from statistics import median
+from typing import Any
+
+from erw.engine import forecast as fc
+
+CASES = ("base", "upside", "downside")
+METHODS = ("dcf_perpetuity", "dcf_exit_multiple", "comps")
+METHOD_LABELS = {
+    "dcf_perpetuity": "DCF, perpetuity growth",
+    "dcf_exit_multiple": "DCF, exit multiple",
+    "comps": "Comparable companies",
+}
+MULTIPLES = {
+    "ev_ebit": ("EV / EBIT", "ebit"),
+    "ev_ebitda": ("EV / EBITDA", "ebitda"),
+    "ev_sales": ("EV / Sales", "revenue"),
+    "pe": ("P / E", "net_income"),
+}
+WACC_KEYS = ("risk_free", "erp", "beta", "terminal_beta", "cost_of_debt", "tax_rate")
+TERMINAL_KEYS = ("terminal_growth", "exit_multiple", "exit_metric")
+TV_SHARE_LIMIT = 0.75
+EXIT_GAP_LIMIT = 0.25
+DEFAULT_SOURCE_PREFIX = "Default"  # inputs whose source still starts with this have not been sourced
+
+DEFAULT_INPUTS: dict[str, Any] = {
+    "share_price": {"value": None, "date": "", "source": ""},
+    "risk_free": {
+        "value": 0.045,
+        "source": "Default: enter the current 10-year Treasury yield",
+        "claim_type": "reported_fact",
+    },
+    "erp": {
+        "value": 0.05,
+        "source": "Default: enter your equity risk premium and its source",
+        "claim_type": "analyst_assumption",
+    },
+    "beta": {
+        "value": 1.2,
+        "source": "Default: enter a regression or bottom-up beta",
+        "claim_type": "analyst_assumption",
+    },
+    "terminal_beta": {
+        "value": 1.0,
+        "source": "Default: beta drifts toward 1 at maturity",
+        "claim_type": "analyst_assumption",
+    },
+    "cost_of_debt": {
+        "value": 0.05,
+        "source": "Default: enter the pre-tax cost of debt",
+        "claim_type": "analyst_assumption",
+    },
+    "tax_rate": {
+        "value": 0.21,
+        "source": "Default: US federal statutory rate",
+        "claim_type": "analyst_assumption",
+    },
+    "terminal_growth": {
+        "value": 0.03,
+        "source": "Default: long-run nominal GDP growth",
+        "claim_type": "analyst_assumption",
+    },
+    "exit_multiple": {
+        "value": 12.0,
+        "source": "Default: enter a peer-based exit multiple",
+        "claim_type": "analyst_assumption",
+    },
+    "exit_metric": "ev_ebit",
+    "mid_year": True,
+    "valuation_date": "",
+    "method_weights": {"dcf_perpetuity": 0.6, "dcf_exit_multiple": 0.4, "comps": 0.0},
+    "bridge": {
+        "cash": None,
+        "investments": 0.0,
+        "debt": None,
+        "leases": 0.0,
+        "minorities": 0.0,
+        "other": 0.0,
+        "diluted_shares": None,
+        "source": "",
+    },
+    "peers": [],  # [{ticker, multiple: ev_ebit|ev_ebitda|ev_sales|pe, value, source, date}]
+    "comps_multiple": "ev_ebit",
+    "check_overrides": {},  # check name -> reason
+}
+
+
+# ------------------------------------------------------------------ small helpers
+def _num(v: Any) -> float | None:
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return float(v) if math.isfinite(v) else None
+    if isinstance(v, dict):
+        return _num(v.get("value"))
+    if isinstance(v, str):
+        try:
+            return float(v.replace(",", "").strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _date(v: Any) -> date | None:
+    try:
+        return date.fromisoformat(str(v)[:10]) if v else None
+    except ValueError:
+        return None
+
+
+def merge_inputs(inputs: dict[str, Any] | None, base: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Defaults, then the forecast's base-year balances for the bridge, then the analyst's inputs."""
+    out = copy.deepcopy(DEFAULT_INPUTS)
+    base = base or {}
+    for k, v in (
+        ("cash", base.get("cash")),
+        ("debt", base.get("debt")),
+        ("diluted_shares", base.get("diluted_shares")),
+    ):
+        if v is not None:
+            out["bridge"][k] = v
+    if base.get("cash") is not None:
+        out["bridge"]["source"] = f"Stage 4 base year {base.get('label', '')} balance sheet".strip()
+    for k, v in (inputs or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict) and k not in ("check_overrides",):
+            merged = dict(out[k])
+            merged.update({kk: vv for kk, vv in v.items() if vv is not None or kk not in merged})
+            out[k] = merged
+        elif v is not None:
+            out[k] = v
+    return out
+
+
+# ------------------------------------------------------------------ forecast adapter
+@dataclass
+class CasePath:
+    periods: list[str]
+    revenue: list[float]
+    ebit: list[float]
+    da: list[float]
+    fcf: list[float]
+    net_income: list[float]
+    base_revenue: float | None = None
+    tax: list[float] = field(default_factory=list)  # effective tax rate per year (for margin shifts)
+
+    @property
+    def ebitda(self) -> list[float]:
+        return [e + d for e, d in zip(self.ebit, self.da, strict=True)]
+
+    def metric(self, name: str) -> list[float]:
+        return {
+            "ebit": self.ebit,
+            "ebitda": self.ebitda,
+            "revenue": self.revenue,
+            "net_income": self.net_income,
+        }[name]
+
+    @property
+    def growth(self) -> list[float]:
+        prev = [self.base_revenue, *self.revenue[:-1]]
+        return [r / p - 1 if p else 0.0 for r, p in zip(self.revenue, prev, strict=True)]
+
+
+def _engine_path(st: dict[str, Any], drivers: dict[str, dict[str, float]] | None) -> CasePath | None:
+    periods = list(st.get("periods") or [])[1:]
+    inc, cf = st.get("income_statement") or {}, st.get("cash_flow") or {}
+    rev = (inc.get("revenue") or [])[1:]
+    fcf = (st.get("unlevered_fcf") or [])[1:]
+    if not periods or len(rev) != len(periods) or len(fcf) != len(periods) or None in rev or None in fcf:
+        return None
+    ebit = [v or 0.0 for v in (inc.get("operating_income") or [None])[1:]]
+    da = [v or 0.0 for v in (cf.get("da") or [None])[1:]]
+    ni = [v or 0.0 for v in (inc.get("net_income") or [None])[1:]]
+    tax = [(drivers or {}).get("tax_rate", {}).get(p, 0.0) for p in periods]
+    base_rev = (inc.get("revenue") or [None])[0]
+    return CasePath(periods, rev, ebit, da or [0.0] * len(periods), fcf, ni, base_rev, tax)
+
+
+def _legacy_path(st: dict[str, Any], growth: dict[str, float] | None) -> CasePath | None:
+    years = [y for y, v in st.items() if isinstance(v, dict) and v.get("revenue") is not None]
+    if not years:
+        return None
+    rows = [st[y] for y in years]
+
+    def col(*keys: str) -> list[float]:
+        return [next((float(r[k]) for k in keys if _num(r.get(k)) is not None), 0.0) for r in rows]
+
+    rev, fcf = col("revenue"), col("fcf", "unlevered_fcf")
+    ebit, da, ni = col("ebit", "operating_income"), col("da"), col("net_income", "nopat")
+    taxes, ebits = col("tax"), col("ebit", "operating_income")
+    tax = [t / e if e else 0.0 for t, e in zip(taxes, ebits, strict=True)]
+    base_rev = None
+    if growth and years[0] in growth and growth[years[0]] > -1:
+        base_rev = rev[0] / (1 + growth[years[0]])
+    return CasePath(years, rev, ebit, da, fcf, ni, base_rev, tax)
+
+
+def case_paths(forecast: dict[str, Any]) -> dict[str, CasePath]:
+    """Per-case revenue / EBIT / D&A / FCF paths from either Stage 4 format."""
+    statements = forecast.get("statements") or {}
+    by_case = fc._drivers_by_case(forecast.get("assumptions") or []) if forecast.get("assumptions") else {}
+    out: dict[str, CasePath] = {}
+    for case, st in statements.items():
+        if not isinstance(st, dict):
+            continue
+        if "unlevered_fcf" in st:
+            p = _engine_path(st, by_case.get(case))
+        else:
+            growth = next(
+                (
+                    a.get("values")
+                    for a in forecast.get("assumptions") or []
+                    if a.get("case") == case
+                    and str(a.get("driver", "")).lower() in ("revenue_growth", "revenue growth")
+                ),
+                None,
+            )
+            p = _legacy_path(st, growth)
+        if p is not None:
+            out[case] = p
+    return out
+
+
+def reproject(
+    forecast: dict[str, Any], case: str, growth_scale: float = 1.0, margin_shift: float = 0.0
+) -> CasePath | None:
+    """The case's path with revenue growth scaled and the operating margin shifted (decimal points)."""
+    base = (forecast.get("schedules") or {}).get("base")
+    by_case = fc._drivers_by_case(forecast.get("assumptions") or []) if forecast.get("assumptions") else {}
+    drivers = by_case.get(case)
+    if base and drivers and all(k in drivers for k in fc.required_drivers(base)):
+        d = copy.deepcopy(drivers)
+        d["revenue_growth"] = {p: v * growth_scale for p, v in d["revenue_growth"].items()}
+        key = "opex_pct" if "gross_margin" in d else "ebit_margin"
+        sign = -1.0 if key == "opex_pct" else 1.0  # lower opex % = higher margin
+        d[key] = {p: v + sign * margin_shift for p, v in d[key].items()}
+        return _engine_path(fc.project(base, d), d)
+    path = case_paths(forecast).get(case)
+    if path is None or path.base_revenue is None:
+        return None
+    rev, prev = [], path.base_revenue
+    for g in path.growth:
+        prev = prev * (1 + g * growth_scale)
+        rev.append(prev)
+    ratio = [n / o if o else 1.0 for n, o in zip(rev, path.revenue, strict=True)]
+    tax = path.tax or [0.0] * len(rev)
+    ebit = [e * r + margin_shift * nr for e, r, nr in zip(path.ebit, ratio, rev, strict=True)]
+    fcf = [f * r + margin_shift * nr * (1 - t) for f, r, nr, t in zip(path.fcf, ratio, rev, tax, strict=True)]
+    da = [d * r for d, r in zip(path.da, ratio, strict=True)]
+    ni = [
+        n * r + margin_shift * nr * (1 - t)
+        for n, r, nr, t in zip(path.net_income, ratio, rev, tax, strict=True)
+    ]
+    return CasePath(path.periods, rev, ebit, da, fcf, ni, path.base_revenue, tax)
+
+
+# ------------------------------------------------------------------ WACC + timing
+def wacc_rates(inp: dict[str, Any]) -> dict[str, float]:
+    rf, erp = _num(inp["risk_free"]) or 0.0, _num(inp["erp"]) or 0.0
+    beta, tbeta = _num(inp["beta"]) or 1.0, _num(inp["terminal_beta"]) or 1.0
+    kd, tax = _num(inp["cost_of_debt"]) or 0.0, _num(inp["tax_rate"]) or 0.0
+    b = inp["bridge"]
+    debt = (_num(b.get("debt")) or 0.0) + (_num(b.get("leases")) or 0.0)
+    price, shares = _num(inp["share_price"]), _num(b.get("diluted_shares"))
+    equity = price * shares if price and shares else None
+    w_d = debt / (equity + debt) if equity and equity + debt > 0 else 0.0
+    ke, ke_t = rf + beta * erp, rf + tbeta * erp
+    kd_at = kd * (1 - tax)
+    return {
+        "cost_of_equity": ke,
+        "terminal_cost_of_equity": ke_t,
+        "after_tax_cost_of_debt": kd_at,
+        "debt_weight": w_d,
+        "equity_weight": 1 - w_d,
+        "market_cap": equity or 0.0,
+        "wacc": (1 - w_d) * ke + w_d * kd_at,
+        "terminal_wacc": (1 - w_d) * ke_t + w_d * kd_at,
+    }
+
+
+def year_ends(base_end: date | None, n: int) -> list[date | None]:
+    if base_end is None:
+        return [None] * n
+    out: list[date | None] = []
+    for i in range(1, n + 1):
+        try:
+            out.append(base_end.replace(year=base_end.year + i))
+        except ValueError:  # 29 Feb
+            out.append(base_end.replace(year=base_end.year + i, day=28))
+    return out
+
+
+def timing(ends: list[date | None], val_date: date, mid_year: bool) -> list[tuple[float, float, float]]:
+    """Per forecast year: (share of the year's cash flow still to come, discount time, years to year end).
+
+    A first year already partly elapsed at the valuation date is a stub: only the remaining share of its
+    cash flow counts, discounted from the middle of the remaining stretch (mid-year) or its end."""
+    out = []
+    for i, end in enumerate(ends):
+        t_end = (end - val_date).days / 365.25 if end else i + 1.0
+        start = max(t_end - 1.0, 0.0)
+        frac = min(max(t_end, 0.0), 1.0)
+        t = (start + max(t_end, 0.0)) / 2 if mid_year else max(t_end, 0.0)
+        out.append((frac, t, max(t_end, 0.0)))
+    return out
+
+
+# ------------------------------------------------------------------ DCF
+def dcf(
+    path: CasePath,
+    wacc: float,
+    twacc: float,
+    g: float,
+    exit_multiple: float,
+    exit_metric: str,
+    times: list[tuple[float, float, float]],
+    mid_year: bool,
+) -> dict[str, Any]:
+    rows, pv = [], 0.0
+    for p, f, (frac, t, _end) in zip(path.periods, path.fcf, times, strict=True):
+        df = (1 + wacc) ** -t
+        cash = f * frac
+        pv += cash * df
+        rows.append(
+            {
+                "period": p,
+                "fcf": f,
+                "fraction": round(frac, 4),
+                "t": round(t, 4),
+                "discount_factor": df,
+                "pv": cash * df,
+            }
+        )
+    t_n = times[-1][2]  # end of the final forecast year
+    metric_n = path.metric(MULTIPLES.get(exit_metric, MULTIPLES["ev_ebit"])[1])[-1]
+    ebit_n = path.ebit[-1]
+    out: dict[str, Any] = {"schedule": rows, "pv_fcf": pv, "t_final": t_n}
+    # perpetuity: Gordon on the final year's FCF, discounted from mid-year when the flows are
+    tv_g = path.fcf[-1] * (1 + g) / (twacc - g) if twacc > g else math.nan
+    t_tv_g = max(t_n - 0.5, 0.0) if mid_year else t_n
+    pv_tv_g = tv_g * (1 + wacc) ** -t_tv_g
+    out["perpetuity"] = {
+        "tv": tv_g,
+        "pv_tv": pv_tv_g,
+        "ev": pv + pv_tv_g,
+        "tv_share": pv_tv_g / (pv + pv_tv_g) if pv + pv_tv_g else math.nan,
+        "implied_exit_multiple": tv_g / ebit_n if ebit_n else math.nan,
+    }
+    tv_x = exit_multiple * metric_n
+    pv_tv_x = tv_x * (1 + wacc) ** -t_n
+    implied_g = (tv_x * twacc - path.fcf[-1]) / (tv_x + path.fcf[-1]) if tv_x + path.fcf[-1] else math.nan
+    out["exit"] = {
+        "tv": tv_x,
+        "pv_tv": pv_tv_x,
+        "ev": pv + pv_tv_x,
+        "tv_share": pv_tv_x / (pv + pv_tv_x) if pv + pv_tv_x else math.nan,
+        "metric": exit_metric,
+        "metric_value": metric_n,
+        "implied_growth": implied_g,
+    }
+    return out
+
+
+def bridge_items(inp: dict[str, Any]) -> dict[str, float]:
+    b = inp["bridge"]
+    return {
+        k: _num(b.get(k)) or 0.0 for k in ("cash", "investments", "debt", "leases", "minorities", "other")
+    }
+
+
+def equity_value(ev: float, items: dict[str, float]) -> float:
+    return (
+        ev
+        + items["cash"]
+        + items["investments"]
+        - items["debt"]
+        - items["leases"]
+        - items["minorities"]
+        + items["other"]
+    )
+
+
+def per_share(ev: float, inp: dict[str, Any]) -> float | None:
+    shares = _num(inp["bridge"].get("diluted_shares"))
+    if not shares or not math.isfinite(ev):
+        return None
+    return equity_value(ev, bridge_items(inp)) / shares
+
+
+def comps(path: CasePath, inp: dict[str, Any]) -> dict[str, Any]:
+    kind = inp.get("comps_multiple") or "ev_ebit"
+    vals = [
+        v
+        for p in inp.get("peers") or []
+        if isinstance(p, dict)
+        and (p.get("multiple") or kind) == kind
+        and (v := _num(p.get("value"))) is not None
+        and v > 0
+    ]
+    label, metric = MULTIPLES.get(kind, MULTIPLES["ev_ebit"])
+    out: dict[str, Any] = {"multiple": kind, "label": label, "n": len(vals)}
+    if not vals:
+        return out
+    vals.sort()
+    q = _quartiles(vals)
+    m1 = path.metric(metric)[0]  # first forecast year (forward multiple)
+    out.update(median=q[1], p25=q[0], p75=q[2], metric=metric, metric_value=m1, period=path.periods[0])
+    shares = _num(inp["bridge"].get("diluted_shares"))
+    if not shares:
+        return out
+    if kind == "pe":
+        out["per_share"] = {k: v * m1 / shares for k, v in zip(("p25", "median", "p75"), q, strict=True)}
+    else:
+        out["per_share"] = {
+            k: equity_value(v * m1, bridge_items(inp)) / shares
+            for k, v in zip(("p25", "median", "p75"), q, strict=True)
+        }
+    return out
+
+
+def _quartiles(vals: list[float]) -> tuple[float, float, float]:
+    if len(vals) == 1:
+        return vals[0], vals[0], vals[0]
+
+    def pct(p: float) -> float:
+        k = (len(vals) - 1) * p
+        lo, hi = math.floor(k), math.ceil(k)
+        return vals[lo] + (vals[hi] - vals[lo]) * (k - lo)
+
+    return pct(0.25), median(vals), pct(0.75)
+
+
+# ------------------------------------------------------------------ core valuation (one set of inputs)
+def value_cases(forecast: dict[str, Any], inp: dict[str, Any]) -> dict[str, Any]:
+    """Per-case method values, blended values and the probability-weighted value."""
+    paths = case_paths(forecast)
+    rates = wacc_rates(inp)
+    w, tw = rates["wacc"], rates["terminal_wacc"]
+    g = _num(inp["terminal_growth"]) or 0.0
+    xm = _num(inp["exit_multiple"]) or 0.0
+    metric = str(inp.get("exit_metric") or "ev_ebit")
+    mid = bool(inp.get("mid_year", True))
+    base = (forecast.get("schedules") or {}).get("base") or {}
+    val_date = _date(inp.get("valuation_date")) or date.today()
+    weights = {m: _num(v) or 0.0 for m, v in (inp.get("method_weights") or {}).items()}
+    cases: dict[str, Any] = {}
+    for case in [c for c in CASES if c in paths] + [c for c in paths if c not in CASES]:
+        path = paths[case]
+        ends = year_ends(_date(base.get("fy_end")), len(path.periods))
+        times = timing(ends, val_date, mid)
+        d = dcf(path, w, tw, g, xm, metric, times, mid)
+        c = comps(path, inp)
+        values = {
+            "dcf_perpetuity": per_share(d["perpetuity"]["ev"], inp),
+            "dcf_exit_multiple": per_share(d["exit"]["ev"], inp),
+            "comps": (c.get("per_share") or {}).get("median"),
+        }
+        used = {m: weights.get(m, 0.0) for m in METHODS if weights.get(m, 0.0) > 0}
+        computable = all(values[m] is not None for m in used)
+        blended = sum((values[m] or 0.0) * wt for m, wt in used.items()) if used and computable else None
+        cases[case] = {
+            "dcf": d,
+            "comps": c,
+            "values": values,
+            "weights": used,
+            "blended": blended,
+            "periods": path.periods,
+            "fcf": path.fcf,
+            "revenue": path.revenue,
+        }
+    cw = {str(k): _num(v) or 0.0 for k, v in (forecast.get("case_weights") or {}).items()}
+    present = [c for c in cases if cases[c]["blended"] is not None]
+    if present and not any(cw.get(c) for c in present):
+        cw = {c: 1 / len(present) for c in present}
+    total = sum(cw.get(c, 0.0) for c in present)
+    weighted = (sum(cases[c]["blended"] * cw.get(c, 0.0) for c in present) / total) if total else None
+    return {
+        "rates": rates,
+        "cases": cases,
+        "case_weights": {c: cw.get(c, 0.0) for c in cases},
+        "weighted": weighted,
+        "valuation_date": val_date.isoformat(),
+    }
+
+
+def base_value(forecast: dict[str, Any], inp: dict[str, Any], method: str = "dcf_perpetuity") -> float | None:
+    v = value_cases(forecast, inp)["cases"].get("base")
+    return v["values"].get(method) if v else None
+
+
+# ------------------------------------------------------------------ reverse DCF + sensitivities
+def _with_path(forecast: dict[str, Any], case: str, path: CasePath) -> dict[str, Any]:
+    """A minimal forecast holding one re-projected case (legacy format, so no further re-projection)."""
+    st = {
+        p: {"revenue": r, "ebit": e, "da": d, "fcf": f, "net_income": n}
+        for p, r, e, d, f, n in zip(
+            path.periods, path.revenue, path.ebit, path.da, path.fcf, path.net_income, strict=True
+        )
+    }
+    return {
+        "statements": {case: st},
+        "schedules": forecast.get("schedules") or {},
+        "case_weights": {case: 1.0},
+    }
+
+
+def reverse_dcf(forecast: dict[str, Any], inp: dict[str, Any]) -> dict[str, Any]:
+    price = _num(inp["share_price"])
+    base = case_paths(forecast).get("base")
+    if not price or base is None:
+        return {"note": "Needs a share price and a base case."}
+
+    def value_at(k: float) -> float | None:
+        p = reproject(forecast, "base", growth_scale=k)
+        return base_value(_with_path(forecast, "base", p), inp) if p else None
+
+    lo, hi = -3.0, 4.0
+    v_lo, v_hi = value_at(lo), value_at(hi)
+    if v_lo is None or v_hi is None:
+        return {"price": price, "note": "Base case cannot be re-projected (no base-year revenue)."}
+    if not (v_lo <= price <= v_hi):
+        return {
+            "price": price,
+            "note": "The price is outside what growth alone can explain "
+            f"(value ranges {v_lo:,.2f} to {v_hi:,.2f} as growth is scaled from -3x to 4x).",
+        }
+    for _ in range(80):
+        mid = (lo + hi) / 2
+        v = value_at(mid)
+        if v is None:
+            break
+        lo, hi = (mid, hi) if v < price else (lo, mid)
+    k = (lo + hi) / 2
+    implied = reproject(forecast, "base", growth_scale=k)
+    assert implied is not None
+    path = dict(zip(implied.periods, [round(g, 4) for g in implied.growth], strict=True))
+    first = next(iter(path.values()))
+    return {
+        "price": price,
+        "method": "dcf_perpetuity",
+        "implied_growth_scale_vs_base": round(k, 3),
+        "implied_growth_path": path,
+        "base_growth_path": dict(zip(base.periods, [round(g, 4) for g in base.growth], strict=True)),
+        "implied_final_year_revenue_musd": round(implied.revenue[-1]),
+        "reading": f"At {price:,.2f} the market implies {implied.periods[0]} revenue growth of {first:+.1%} "
+        f"(base case {base.growth[0]:+.1%}): the base-case growth path scaled by {k:.2f}x, holding "
+        "base-case margins and the discount rate.",
+    }
+
+
+def _grid(rows: list[float], cols: list[float], fn: Any, rfmt: str, cfmt: str) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for r in rows:
+        out[rfmt.format(r)] = {
+            cfmt.format(c): (round(v, 2) if (v := fn(r, c)) is not None else None) for c in cols
+        }
+    return out
+
+
+def sensitivities(forecast: dict[str, Any], inp: dict[str, Any]) -> dict[str, Any]:
+    rates = wacc_rates(inp)
+    w0, spread = rates["wacc"], rates["wacc"] - rates["terminal_wacc"]
+    g0 = _num(inp["terminal_growth"]) or 0.0
+    x0 = _num(inp["exit_multiple"]) or 0.0
+    paths = case_paths(forecast)
+    if "base" not in paths:
+        return {}
+    base = (forecast.get("schedules") or {}).get("base") or {}
+    path = paths["base"]
+    mid = bool(inp.get("mid_year", True))
+    times = timing(
+        year_ends(_date(base.get("fy_end")), len(path.periods)),
+        _date(inp.get("valuation_date")) or date.today(),
+        mid,
+    )
+    metric = str(inp.get("exit_metric") or "ev_ebit")
+
+    def dcf_ps(w: float, g: float, x: float, which: str, p: CasePath = path) -> float | None:
+        d = dcf(p, w, w - spread, g, x, metric, times, mid)
+        return per_share(d[which]["ev"], inp)
+
+    waccs = [w0 + s for s in (-0.01, -0.005, 0.0, 0.005, 0.01)]
+    out: dict[str, Any] = {
+        "wacc_x_terminal_growth": {
+            "title": "DCF perpetuity value per share: WACC (rows) x terminal growth (columns), base case",
+            "grid": _grid(
+                waccs,
+                [g0 + s for s in (-0.01, -0.005, 0.0, 0.005, 0.01)],
+                lambda w, g: dcf_ps(w, g, x0, "perpetuity"),
+                "WACC {:.1%}",
+                "g {:.1%}",
+            ),
+        },
+        "exit_multiple_x_wacc": {
+            "title": "DCF exit-multiple value per share: exit multiple (rows) x WACC (columns), base case",
+            "grid": _grid(
+                [max(x0 + s, 0.5) for s in (-4, -2, 0, 2, 4)],
+                waccs,
+                lambda x, w: dcf_ps(w, g0, x, "exit"),
+                "{:.1f}x",
+                "WACC {:.1%}",
+            ),
+        },
+    }
+
+    def growth_margin(k: float, dm: float) -> float | None:
+        p = reproject(forecast, "base", growth_scale=k, margin_shift=dm)
+        if p is None:
+            return None
+        blended = value_cases(_with_path(forecast, "base", p), inp)["cases"]["base"]["blended"]
+        return blended
+
+    if path.base_revenue is not None or (forecast.get("schedules") or {}).get("base"):
+        out["growth_x_margin"] = {
+            "title": "Blended value per share: revenue growth vs base (rows) x operating margin change "
+            "(columns), base case",
+            "grid": _grid(
+                [0.8, 0.9, 1.0, 1.1, 1.2],
+                [-0.02, -0.01, 0.0, 0.01, 0.02],
+                growth_margin,
+                "growth x{:.1f}",
+                "margin {:+.0%}",
+            ),
+        }
+    return out
+
+
+# ------------------------------------------------------------------ checks, bridge, payload
+def _check(name: str, ok: bool, detail: str, overrides: dict[str, str]) -> dict[str, Any]:
+    if ok:
+        return {"name": name, "status": "pass", "detail": detail}
+    reason = (overrides.get(name) or "").strip()
+    if reason:
+        return {"name": name, "status": "override", "detail": f"{detail} Override: {reason}"}
+    return {"name": name, "status": "fail", "detail": detail}
+
+
+def checks(result: dict[str, Any], inp: dict[str, Any], forecast: dict[str, Any]) -> list[dict[str, Any]]:
+    ov = {str(k): str(v) for k, v in (inp.get("check_overrides") or {}).items()}
+    rates = result["rates"]
+    g = _num(inp["terminal_growth"]) or 0.0
+    xm = _num(inp["exit_multiple"]) or 0.0
+    base = result["cases"].get("base")
+    out = []
+    if base:
+        tv = base["dcf"]["perpetuity"]["tv_share"]
+        out.append(
+            _check(
+                f"Terminal value share of EV below {TV_SHARE_LIMIT:.0%}",
+                math.isfinite(tv) and tv < TV_SHARE_LIMIT,
+                f"Base perpetuity: {tv:.0%}",
+                ov,
+            )
+        )
+        imp = base["dcf"]["perpetuity"]["implied_exit_multiple"]
+        gap = abs(imp / xm - 1) if xm and math.isfinite(imp) else math.inf
+        out.append(
+            _check(
+                f"Perpetuity-implied exit multiple within {EXIT_GAP_LIMIT:.0%} of the exit assumption",
+                gap <= EXIT_GAP_LIMIT,
+                f"Implied {imp:.1f}x vs {xm:.1f}x assumed ({gap:.0%} apart)."
+                if math.isfinite(gap)
+                else "Not computable.",
+                ov,
+            )
+        )
+        ig = base["dcf"]["exit"]["implied_growth"]
+        out.append(
+            _check(
+                "Exit multiple implies a sustainable growth rate (below terminal WACC, at most 6%)",
+                math.isfinite(ig) and ig < min(rates["terminal_wacc"], 0.06),
+                f"Exit {xm:.1f}x implies perpetual growth of {ig:.1%}."
+                if math.isfinite(ig)
+                else "Not computable.",
+                ov,
+            )
+        )
+    else:
+        out.append(_check("Base case present in the forecast", False, "No base case in Stage 4.", ov))
+    out.append(
+        _check(
+            "Terminal growth below terminal WACC",
+            g < rates["terminal_wacc"],
+            f"{g:.1%} vs {rates['terminal_wacc']:.1%}.",
+            ov,
+        )
+    )
+    total = sum(_num(v) or 0.0 for v in (inp.get("method_weights") or {}).values())
+    out.append(
+        _check("Method weights sum to 100%", abs(total - 1) < 1e-6, f"Weights sum to {total:.0%}.", ov)
+    )
+    missing = [c for c, v in result["cases"].items() if v["weights"] and v["blended"] is None]
+    out.append(
+        _check(
+            "Every weighted method is computable",
+            not missing,
+            "All weighted methods have a value."
+            if not missing
+            else f"Missing values in: {', '.join(missing)} (e.g. comps weighted but no peers).",
+            ov,
+        )
+    )
+    cw = sum((forecast.get("case_weights") or {}).values()) if forecast.get("case_weights") else 1.0
+    out.append(_check("Case weights (Stage 4) sum to 100%", abs(cw - 1) < 1e-6, f"Sum {cw:.0%}.", ov))
+    price = _num(inp["share_price"])
+    sp = inp["share_price"] if isinstance(inp["share_price"], dict) else {}
+    out.append(
+        _check(
+            "Share price has a date and a source",
+            bool(price and sp.get("date") and sp.get("source")),
+            f"Price {price:,.2f} as of {sp.get('date') or '?'} ({sp.get('source') or 'no source'})."
+            if price
+            else "No share price entered.",
+            ov,
+        )
+    )
+    unsourced = [
+        k
+        for k in (*WACC_KEYS, "terminal_growth", "exit_multiple")
+        if not str((inp.get(k) or {}).get("source", "")).strip()
+        or str((inp.get(k) or {}).get("source", "")).startswith(DEFAULT_SOURCE_PREFIX)
+    ]
+    out.append(
+        _check(
+            "Every discount-rate and terminal input has its own source",
+            not unsourced,
+            "All sourced." if not unsourced else f"Still on defaults: {', '.join(unsourced)}.",
+            ov,
+        )
+    )
+    if (inp.get("method_weights") or {}).get("comps"):
+        n = (base or {}).get("comps", {}).get("n", 0)
+        out.append(_check("Comparable companies: at least 3 peers", n >= 3, f"{n} peer multiple(s).", ov))
+    if base:
+        d, items = base["dcf"], bridge_items(inp)
+        ev = d["perpetuity"]["ev"]
+        shares = _num(inp["bridge"].get("diluted_shares"))
+        eq = equity_value(ev, items)
+        ps = base["values"]["dcf_perpetuity"]
+        ok = shares is not None and ps is not None and abs(eq / shares - ps) < 1e-6
+        out.append(
+            _check(
+                "Equity bridge reconciles (EV + net cash items = equity value per share)",
+                ok,
+                f"EV {ev:,.0f} -> equity {eq:,.0f} / {shares or 0:,.0f} shares."
+                if shares
+                else "Diluted share count missing.",
+                ov,
+            )
+        )
+    return out
+
+
+def bridge_steps(
+    prev_forecast: dict[str, Any] | None,
+    prev_inputs: dict[str, Any] | None,
+    cur_forecast: dict[str, Any],
+    cur_inputs: dict[str, Any],
+    prev_weighted: float | None = None,
+    prev_label: str = "previous",
+) -> list[dict[str, Any]]:
+    """Value bridge from the previous valuation to this one, swapping inputs one group at a time."""
+    cur = value_cases(cur_forecast, cur_inputs)["weighted"]
+    if prev_forecast is None or not prev_inputs:
+        if prev_weighted is None:
+            return [{"step": "First valuation for this company", "value": cur}]
+        return [
+            {"step": f"Previous ({prev_label})", "value": prev_weighted, "kind": "total"},
+            {
+                "step": "Change (not attributable: the previous version has no engine inputs)",
+                "delta": (cur or 0) - prev_weighted,
+            },
+            {"step": "This valuation", "value": cur, "kind": "total"},
+        ]
+    prev_full = merge_inputs(prev_inputs)
+    cur_full = cur_inputs
+    stages = [
+        ("Forecast (Stage 4)", lambda i: (cur_forecast, i)),
+        (
+            "Discount rate",
+            lambda i: (
+                cur_forecast,
+                {**i, **{k: cur_full[k] for k in WACC_KEYS}, "share_price": cur_full["share_price"]},
+            ),
+        ),
+        ("Terminal assumptions", lambda i: (cur_forecast, {**i, **{k: cur_full[k] for k in TERMINAL_KEYS}})),
+        ("Bridge, shares, method weights and comps", lambda i: (cur_forecast, cur_full)),
+    ]
+    steps: list[dict[str, Any]] = []
+    prev_val = value_cases(prev_forecast, prev_full)["weighted"]
+    steps.append({"step": f"Previous ({prev_label})", "value": prev_val, "kind": "total"})
+    running_inputs, last = prev_full, prev_val
+    for name, fn in stages:
+        f, running_inputs = fn(running_inputs)
+        v = value_cases(f, running_inputs)["weighted"]
+        steps.append({"step": name, "delta": (v - last) if v is not None and last is not None else None})
+        last = v
+    steps.append({"step": "This valuation", "value": cur, "kind": "total"})
+    return steps
+
+
+def compute(
+    forecast: dict[str, Any], inputs: dict[str, Any] | None = None, previous: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Stage 5 payload from a Stage 4 forecast and the analyst's inputs.
+
+    ``previous``: ``{"forecast", "valuation", "label"}`` of the last completed valuation of this company,
+    for the value bridge (optional).
+    """
+    base_sched = (forecast.get("schedules") or {}).get("base") or {}
+    inp = merge_inputs(inputs, base_sched)
+    if not inp.get("valuation_date"):
+        inp["valuation_date"] = date.today().isoformat()
+    result = value_cases(forecast, inp)
+    rates = result["rates"]
+    price = _num(inp["share_price"])
+    sp = inp["share_price"] if isinstance(inp["share_price"], dict) else {"value": price}
+
+    def src(k: str) -> dict[str, Any]:
+        v = inp[k] if isinstance(inp[k], dict) else {"value": inp[k]}
+        return {
+            "value": _num(v.get("value")),
+            "source": v.get("source", ""),
+            "claim_type": v.get("claim_type", "analyst_assumption"),
+        }
+
+    items = bridge_items(inp)
+    wacc_build = {
+        "risk_free": src("risk_free"),
+        "equity_risk_premium": src("erp"),
+        "beta": src("beta"),
+        "terminal_beta": src("terminal_beta"),
+        "cost_of_debt_pre_tax": src("cost_of_debt"),
+        "tax_rate": src("tax_rate"),
+        "share_price": {"value": price, "date": sp.get("date", ""), "source": sp.get("source", "")},
+        "diluted_shares_m": {
+            "value": _num(inp["bridge"].get("diluted_shares")),
+            "source": inp["bridge"].get("source", ""),
+        },
+        "cost_of_equity": round(rates["cost_of_equity"], 4),
+        "after_tax_cost_of_debt": round(rates["after_tax_cost_of_debt"], 4),
+        "debt_weight": round(rates["debt_weight"], 4),
+        "wacc": round(rates["wacc"], 4),
+        "terminal_wacc": round(rates["terminal_wacc"], 4),
+        "terminal_growth": src("terminal_growth"),
+        "exit_multiple": {**src("exit_multiple"), "metric": inp.get("exit_metric", "ev_ebit")},
+        "net_cash_musd": {
+            "value": items["cash"] - items["debt"] - items["leases"],
+            "source": inp["bridge"].get("source", ""),
+        },
+        "equity_investments_musd": {"value": items["investments"], "source": inp["bridge"].get("source", "")},
+    }
+    methods, ff = [], []
+    for case, c in result["cases"].items():
+        for m in METHODS:
+            if m in c["weights"] or (m != "comps" and c["values"][m] is not None):
+                methods.append(
+                    {
+                        "method": m,
+                        "case": case,
+                        "value_per_share": _round(c["values"][m]),
+                        "weight": round(c["weights"].get(m, 0.0), 6),
+                    }
+                )
+        vals = [v for m, v in c["values"].items() if v is not None and (m in c["weights"] or m != "comps")]
+        ff.append(
+            {
+                "case": case,
+                "low": _round(min(vals)) if vals else None,
+                "high": _round(max(vals)) if vals else None,
+                "blended": _round(c["blended"]),
+            }
+        )
+    ff.append(
+        {
+            "case": "probability-weighted",
+            "blended": _round(result["weighted"]),
+            "weights": result["case_weights"],
+        }
+    )
+    if price:
+        ff.append({"case": "current price", "blended": price})
+    by_method: dict[str, dict[str, float | None]] = {}
+    for m in METHODS:
+        case_vals = {c: v["values"][m] for c, v in result["cases"].items() if v["values"][m] is not None}
+        if case_vals:
+            by_method[m] = {k: _round(v) for k, v in case_vals.items()}
+    prev = previous or {}
+    payload: dict[str, Any] = {
+        "wacc_build": wacc_build,
+        "methods": methods,
+        "sensitivities": sensitivities(forecast, inp),
+        "reverse_dcf": reverse_dcf(forecast, inp),
+        "football_field": ff,
+        "value_bridge": bridge_steps(
+            prev.get("forecast"),
+            (prev.get("valuation") or {}).get("inputs"),
+            forecast,
+            inp,
+            _prev_weighted(prev.get("valuation")),
+            prev.get("label", "previous"),
+        ),
+        "checks": checks(result, inp, forecast),
+        "inputs": inp,
+        "results": {
+            "valuation_date": result["valuation_date"],
+            "weighted_value": _round(result["weighted"]),
+            "share_price": price,
+            "upside": round(result["weighted"] / price - 1, 4) if price and result["weighted"] else None,
+            "case_weights": result["case_weights"],
+            "by_method": by_method,
+            "cases": {c: _case_summary(v) for c, v in result["cases"].items()},
+        },
+    }
+    if result["cases"].get("base"):
+        payload["tv_share"] = round(result["cases"]["base"]["dcf"]["perpetuity"]["tv_share"], 4)
+    return _clean(payload)
+
+
+def _prev_weighted(valuation: dict[str, Any] | None) -> float | None:
+    for row in (valuation or {}).get("football_field") or []:
+        if isinstance(row, dict) and str(row.get("case", "")).lower() == "probability-weighted":
+            return _num(row.get("blended"))
+    return None
+
+
+def _case_summary(c: dict[str, Any]) -> dict[str, Any]:
+    d = c["dcf"]
+    return {
+        "blended": _round(c["blended"]),
+        "values": {k: _round(v) for k, v in c["values"].items()},
+        "weights": c["weights"],
+        "pv_fcf": d["pv_fcf"],
+        "perpetuity": {
+            k: d["perpetuity"][k] for k in ("tv", "pv_tv", "ev", "tv_share", "implied_exit_multiple")
+        },
+        "exit": {
+            k: d["exit"][k]
+            for k in ("tv", "pv_tv", "ev", "tv_share", "metric", "metric_value", "implied_growth")
+        },
+        "schedule": d["schedule"],
+        "comps": c["comps"],
+    }
+
+
+def _round(v: float | None, n: int = 2) -> float | None:
+    return round(v, n) if v is not None and math.isfinite(v) else None
+
+
+def _clean(obj: Any) -> Any:
+    """JSON-safe: NaN / inf -> None, floats rounded to 6 places."""
+    if isinstance(obj, float):
+        return round(obj, 6) if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _clean(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_clean(v) for v in obj]
+    return obj
+
+
+def is_fresh(payload: dict[str, Any], forecast: dict[str, Any]) -> bool:
+    """True when the stored results match a recomputation from the stored inputs (bridge excluded)."""
+    inputs = payload.get("inputs")
+    if not inputs:
+        return True
+    fresh = compute(forecast, inputs)
+    keys = ("methods", "football_field")
+    return all(_clean(fresh.get(k)) == _clean(payload.get(k)) for k in keys)

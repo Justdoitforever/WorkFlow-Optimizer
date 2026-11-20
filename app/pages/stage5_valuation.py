@@ -1,0 +1,1159 @@
+"""Stage 5 work area: valuation inputs, Calculate, and a readable results view (blueprint 2.2 E).
+
+The analyst enters the market data and assumptions (share price, WACC inputs with sources, terminal growth
+and exit multiple, method weights, equity bridge, optional peer multiples) and presses Calculate. The
+engine (``erw.engine.valuation``) values every case of the approved Stage 4 forecast and writes the result
+into this stage's draft payload; nothing is approved here — the review gate still decides. The payload
+textarea (``pid("payload", 5)``) stays the single record; its JSON is under "Advanced".
+
+Results: summary tiles, football field, method values per case, the DCF schedule for a chosen case,
+sensitivity heatmaps, the reverse DCF, the value bridge vs the previous valuation, and the checks (with an
+override reason for any that fail).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import date
+from typing import Any
+
+import dash_bootstrap_components as dbc
+from dash import Input, Output, State, ctx, dash_table, dcc, html, no_update
+
+from app.components import valuation_charts as charts
+from app.components.stage_panel import pid
+from app.services import session_factory
+from erw.domain.models import StageId
+from erw.engine import valuation as val
+
+STAGE = StageId.VALUATION
+P = "val"
+
+# rows of the assumptions table: key -> (label, unit); "%" values are shown in percent
+RATE_ROWS: dict[str, tuple[str, str]] = {
+    "risk_free": ("Risk-free rate (10-year government yield)", "%"),
+    "erp": ("Equity risk premium", "%"),
+    "beta": ("Beta (forecast period)", "x"),
+    "terminal_beta": ("Beta (terminal period)", "x"),
+    "cost_of_debt": ("Pre-tax cost of debt", "%"),
+    "tax_rate": ("Tax rate (for the debt shield)", "%"),
+    "terminal_growth": ("Terminal growth", "%"),
+    "exit_multiple": ("Exit multiple", "x"),
+}
+BRIDGE_ROWS: dict[str, str] = {
+    "cash": "Cash and short-term investments ($M)",
+    "investments": "Equity investments / other non-operating assets ($M)",
+    "debt": "Debt ($M)",
+    "leases": "Lease liabilities treated as debt ($M)",
+    "minorities": "Minority interests ($M)",
+    "other": "Other adjustments ($M, + adds to equity)",
+    "diluted_shares": "Diluted shares (millions)",
+}
+CLAIMS = ["reported_fact", "consensus", "analyst_assumption", "analyst_judgment"]
+CLAIM_LABELS = {
+    "reported_fact": "Fact",
+    "consensus": "Consensus",
+    "analyst_assumption": "Assumption",
+    "analyst_judgment": "Judgment",
+}
+CASES = ("base", "upside", "downside")
+TABLE_STYLE: dict[str, Any] = dict(
+    style_table={"overflowX": "auto"},
+    style_cell={
+        "fontFamily": "Inter, Segoe UI, system-ui, sans-serif",
+        "fontSize": "13px",
+        "padding": "6px",
+        "textAlign": "left",
+        "whiteSpace": "normal",
+        "height": "auto",
+    },
+    style_header={"fontWeight": "600"},
+)
+
+
+# ------------------------------------------------------------------ helpers (pure, tested)
+def load(text: Any) -> dict[str, Any]:
+    if isinstance(text, dict):
+        return text
+    try:
+        data = json.loads(text) if isinstance(text, str) and text.strip() else {}
+    except json.JSONDecodeError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _num(v: Any) -> float | None:
+    return val._num(v)
+
+
+def rate_rows(inputs: dict[str, Any]) -> list[dict[str, Any]]:
+    rows = []
+    for key, (label, unit) in RATE_ROWS.items():
+        item = inputs.get(key) or {}
+        v = _num(item)
+        rows.append(
+            {
+                "key": key,
+                "input": label,
+                "value": None if v is None else round(v * 100, 4) if unit == "%" else v,
+                "unit": unit,
+                "source": item.get("source", "") if isinstance(item, dict) else "",
+                "claim_type": item.get("claim_type", "analyst_assumption")
+                if isinstance(item, dict)
+                else "analyst_assumption",
+            }
+        )
+    return rows
+
+
+def bridge_rows(inputs: dict[str, Any]) -> list[dict[str, Any]]:
+    b = inputs.get("bridge") or {}
+    return [{"key": k, "item": label, "value": _num(b.get(k))} for k, label in BRIDGE_ROWS.items()]
+
+
+def override_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    ov = (payload.get("inputs") or {}).get("check_overrides") or {}
+    rows = []
+    for c in payload.get("checks") or []:
+        if c.get("status") in ("fail", "override"):
+            rows.append(
+                {
+                    "check": c.get("name", ""),
+                    "status": c.get("status", ""),
+                    "reason": ov.get(c.get("name", ""), ""),
+                }
+            )
+    return rows
+
+
+def form_values(payload: dict[str, Any], forecast: dict[str, Any]) -> dict[str, Any]:
+    """Everything the inputs panel shows, from the stored inputs (or defaults + the forecast base year)."""
+    base = (forecast.get("schedules") or {}).get("base") or {}
+    inp = val.merge_inputs(payload.get("inputs") or {}, base)
+    sp = inp["share_price"] if isinstance(inp["share_price"], dict) else {"value": inp["share_price"]}
+    w = inp.get("method_weights") or {}
+    return {
+        "price": _num(sp.get("value")),
+        "price_date": sp.get("date") or None,
+        "price_source": sp.get("source", ""),
+        "valuation_date": inp.get("valuation_date") or date.today().isoformat(),
+        "mid_year": ["mid"] if inp.get("mid_year", True) else [],
+        "exit_metric": inp.get("exit_metric", "ev_ebit"),
+        "comps_multiple": inp.get("comps_multiple", "ev_ebit"),
+        "w_perp": round((_num(w.get("dcf_perpetuity")) or 0) * 100, 2),
+        "w_exit": round((_num(w.get("dcf_exit_multiple")) or 0) * 100, 2),
+        "w_comps": round((_num(w.get("comps")) or 0) * 100, 2),
+        "rates": rate_rows(inp),
+        "bridge": bridge_rows(inp),
+        "bridge_source": (inp.get("bridge") or {}).get("source", ""),
+        "peers": [dict(p) for p in inp.get("peers") or []],
+        "overrides": override_rows(payload),
+    }
+
+
+def inputs_from_form(f: dict[str, Any]) -> dict[str, Any]:
+    """The engine's inputs from the panel's values (percent -> fraction)."""
+    inp: dict[str, Any] = {
+        "share_price": {
+            "value": _num(f.get("price")),
+            "date": f.get("price_date") or "",
+            "source": (f.get("price_source") or "").strip(),
+        },
+        "valuation_date": f.get("valuation_date") or date.today().isoformat(),
+        "mid_year": "mid" in (f.get("mid_year") or []),
+        "exit_metric": f.get("exit_metric") or "ev_ebit",
+        "comps_multiple": f.get("comps_multiple") or "ev_ebit",
+        "method_weights": {
+            "dcf_perpetuity": (_num(f.get("w_perp")) or 0) / 100,
+            "dcf_exit_multiple": (_num(f.get("w_exit")) or 0) / 100,
+            "comps": (_num(f.get("w_comps")) or 0) / 100,
+        },
+    }
+    for r in f.get("rates") or []:
+        key = r.get("key")
+        if key not in RATE_ROWS:
+            continue
+        v = _num(r.get("value"))
+        if v is not None and RATE_ROWS[key][1] == "%":
+            v = v / 100
+        inp[key] = {
+            "value": v,
+            "source": (r.get("source") or "").strip(),
+            "claim_type": r.get("claim_type") or "analyst_assumption",
+        }
+    bridge: dict[str, Any] = {"source": (f.get("bridge_source") or "").strip()}
+    for r in f.get("bridge") or []:
+        if r.get("key") in BRIDGE_ROWS:
+            bridge[r["key"]] = _num(r.get("value"))
+    inp["bridge"] = bridge
+    inp["peers"] = [
+        {
+            "ticker": (p.get("ticker") or "").strip().upper(),
+            "multiple": p.get("multiple") or inp["comps_multiple"],
+            "value": _num(p.get("value")),
+            "source": (p.get("source") or "").strip(),
+            "date": p.get("date") or "",
+        }
+        for p in f.get("peers") or []
+        if (p.get("ticker") or "").strip() or _num(p.get("value")) is not None
+    ]
+    inp["check_overrides"] = {
+        r["check"]: r["reason"].strip() for r in f.get("overrides") or [] if (r.get("reason") or "").strip()
+    }
+    return inp
+
+
+def previous_valuation(ticker: str, run_id: str | None) -> dict[str, Any] | None:
+    """The last completed valuation of this company in another run (for the value bridge)."""
+    if not ticker:
+        return None
+    from erw.services import coverage as cov
+
+    co = cov.company(session_factory(), ticker)
+    if co is None:
+        return None
+    for r in reversed(co.runs):
+        if r.run.run_id == run_id:
+            continue
+        valuation = r.payloads.get(StageId.VALUATION)
+        if valuation:
+            date_ = f"{r.approved_at:%d %b %Y}" if r.approved_at else ""
+            return {
+                "forecast": r.payloads.get(StageId.FORECAST) or {},
+                "valuation": valuation,
+                "label": f"v{r.model_version}, {date_}".strip(", "),
+            }
+    return None
+
+
+# ------------------------------------------------------------------ results view
+def _money(v: Any) -> str:
+    return f"${v:,.2f}" if isinstance(v, (int, float)) else "–"
+
+
+def _m(v: Any) -> str:
+    if not isinstance(v, (int, float)):
+        return ""
+    return f"({abs(v):,.0f})" if v < 0 else f"{v:,.0f}"
+
+
+def _pct(v: Any) -> str:
+    return f"{v:+.1%}" if isinstance(v, (int, float)) else "–"
+
+
+def _tile(label: str, value: str, sub: str = "", tone: float | None = None) -> html.Div:
+    cls = "erw-stat-sub" + ("" if tone is None else " erw-good" if tone >= 0 else " erw-bad")
+    return html.Div(
+        [
+            html.Div(label, className="erw-label"),
+            html.Div(value, className="erw-stat-value"),
+            html.Div(sub, className=cls) if sub else None,
+        ],
+        className="erw-stat",
+    )
+
+
+def _section(title: str, icon: str, children: list[Any], hint: str = "") -> html.Div:
+    return html.Div(
+        [
+            html.Div([html.I(className=f"bi {icon}"), title], className="erw-form-title"),
+            html.Small(hint, className="erw-hint d-block mb-2") if hint else None,
+            *children,
+        ],
+        className="erw-form-section",
+    )
+
+
+def football_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    by_method = (payload.get("results") or {}).get("by_method") or {}
+    rows = []
+    for m in val.METHODS:
+        vals = by_method.get(m) or {}
+        if vals.get("base") is None:
+            continue
+        weighted = ((payload.get("inputs") or {}).get("method_weights") or {}).get(m, 0) or 0
+        label = charts.METHOD_LABELS[m] + ("" if weighted else " (not weighted)")
+        rows.append(
+            {
+                "label": label,
+                "base": vals.get("base"),
+                "low": vals.get("downside"),
+                "high": vals.get("upside"),
+            }
+        )
+    ff = {r.get("case"): r for r in payload.get("football_field") or [] if isinstance(r, dict)}
+    if ff.get("base", {}).get("blended") is not None:
+        rows.append(
+            {
+                "label": charts.METHOD_LABELS["blended"],
+                "base": ff["base"]["blended"],
+                "low": ff.get("downside", {}).get("blended"),
+                "high": ff.get("upside", {}).get("blended"),
+            }
+        )
+    return rows
+
+
+def _methods_table(payload: dict[str, Any]) -> html.Div:
+    res = payload.get("results") or {}
+    cases = [c for c in CASES if c in (res.get("cases") or {})]
+    weights = res.get("case_weights") or {}
+    head = html.Thead(
+        html.Tr([html.Th("Method"), *[html.Th(c.capitalize(), className="erw-num") for c in cases]])
+    )
+    body = []
+    for m in val.METHODS:
+        vals = [(res["cases"][c]["values"].get(m), res["cases"][c]["weights"].get(m, 0)) for c in cases]
+        if all(v is None for v, _ in vals):
+            continue
+        body.append(
+            html.Tr(
+                [
+                    html.Td(charts.METHOD_LABELS[m]),
+                    *[
+                        html.Td(f"{_money(v)} · {w:.0%}" if v is not None else "–", className="erw-num")
+                        for v, w in vals
+                    ],
+                ]
+            )
+        )
+    body.append(
+        html.Tr(
+            [
+                html.Td("Blended value"),
+                *[html.Td(_money(res["cases"][c].get("blended")), className="erw-num") for c in cases],
+            ],
+            className="erw-strong",
+        )
+    )
+    body.append(
+        html.Tr(
+            [
+                html.Td("Case weight (Stage 4)"),
+                *[html.Td(f"{weights.get(c, 0):.0%}", className="erw-num") for c in cases],
+            ]
+        )
+    )
+    return html.Div(
+        dbc.Table([head, html.Tbody(body)], size="sm", className="erw-fin"), className="table-responsive"
+    )
+
+
+def dcf_table(payload: dict[str, Any], case: str) -> Any:
+    c = ((payload.get("results") or {}).get("cases") or {}).get(case)
+    if not c:
+        return html.P("No DCF for this case.", className="erw-muted")
+    sched = c.get("schedule") or []
+    periods = [r["period"] for r in sched]
+    rows = [
+        ("Unlevered free cash flow ($M)", [_m(r["fcf"]) for r in sched]),
+        ("Share of the year still to come", [f"{r['fraction']:.0%}" for r in sched]),
+        ("Discount time (years)", [f"{r['t']:.2f}" for r in sched]),
+        ("Discount factor", [f"{r['discount_factor']:.3f}" for r in sched]),
+        ("Present value ($M)", [_m(r["pv"]) for r in sched]),
+    ]
+    body = [
+        html.Tr([html.Td(label), *[html.Td(v, className="erw-num") for v in vals]]) for label, vals in rows
+    ]
+    table = dbc.Table(
+        [
+            html.Thead(
+                html.Tr([html.Th("Explicit forecast"), *[html.Th(p, className="erw-num") for p in periods]])
+            ),
+            html.Tbody(body),
+        ],
+        size="sm",
+        className="erw-fin",
+    )
+    perp, ex = c.get("perpetuity") or {}, c.get("exit") or {}
+    inp = payload.get("inputs") or {}
+    b = inp.get("bridge") or {}
+    bridge_lines = [
+        ("Sum of PV of free cash flow", c.get("pv_fcf"), c.get("pv_fcf")),
+        ("PV of terminal value", perp.get("pv_tv"), ex.get("pv_tv")),
+        ("Enterprise value", perp.get("ev"), ex.get("ev")),
+        ("+ Cash", b.get("cash"), b.get("cash")),
+        ("+ Investments", b.get("investments"), b.get("investments")),
+        ("− Debt", b.get("debt"), b.get("debt")),
+        ("− Leases", b.get("leases"), b.get("leases")),
+        ("− Minorities", b.get("minorities"), b.get("minorities")),
+        ("+ Other", b.get("other"), b.get("other")),
+    ]
+    vals = c.get("values") or {}
+    tbl2 = dbc.Table(
+        [
+            html.Thead(
+                html.Tr(
+                    [
+                        html.Th("Equity bridge ($M)"),
+                        html.Th("Perpetuity", className="erw-num"),
+                        html.Th("Exit multiple", className="erw-num"),
+                    ]
+                )
+            ),
+            html.Tbody(
+                [
+                    html.Tr(
+                        [
+                            html.Td(label),
+                            html.Td(_m(a), className="erw-num"),
+                            html.Td(_m(e), className="erw-num"),
+                        ]
+                    )
+                    for label, a, e in bridge_lines
+                    if a or e
+                ]
+                + [
+                    html.Tr(
+                        [
+                            html.Td(f"÷ Diluted shares ({_m(b.get('diluted_shares'))}M) = value per share"),
+                            html.Td(_money(vals.get("dcf_perpetuity")), className="erw-num"),
+                            html.Td(_money(vals.get("dcf_exit_multiple")), className="erw-num"),
+                        ],
+                        className="erw-strong",
+                    ),
+                    html.Tr(
+                        [
+                            html.Td("Terminal value share of EV"),
+                            html.Td(f"{perp.get('tv_share') or 0:.0%}", className="erw-num"),
+                            html.Td(f"{ex.get('tv_share') or 0:.0%}", className="erw-num"),
+                        ]
+                    ),
+                    html.Tr(
+                        [
+                            html.Td("Cross-check"),
+                            html.Td(
+                                f"implies {perp.get('implied_exit_multiple') or 0:.1f}x "
+                                f"{val.MULTIPLES.get(ex.get('metric') or 'ev_ebit', ('EV / EBIT',))[0]}",
+                                className="erw-num",
+                            ),
+                            html.Td(
+                                f"implies {ex.get('implied_growth') or 0:.1%} growth", className="erw-num"
+                            ),
+                        ]
+                    ),
+                ]
+            ),
+        ],
+        size="sm",
+        className="erw-fin",
+    )
+    return html.Div(
+        [html.Div(table, className="table-responsive"), html.Div(tbl2, className="table-responsive")]
+    )
+
+
+def _comps_view(payload: dict[str, Any]) -> Any:
+    c = (((payload.get("results") or {}).get("cases") or {}).get("base") or {}).get("comps") or {}
+    if not c.get("n"):
+        return None
+    ps = c.get("per_share") or {}
+    return html.Div(
+        [
+            html.Div(
+                f"{c['label']}: median {c.get('median', 0):.1f}x "
+                f"(IQR {c.get('p25', 0):.1f}x–{c.get('p75', 0):.1f}x), "
+                f"{c['n']} peers, applied to {c.get('period')} {c.get('metric')} "
+                f"of {_m(c.get('metric_value'))}M "
+                f"→ {_money(ps.get('p25'))} / {_money(ps.get('median'))} / {_money(ps.get('p75'))} per share "
+                "(25th / median / 75th).",
+                className="erw-muted",
+            )
+        ]
+    )
+
+
+def _checks_list(payload: dict[str, Any]) -> html.Ul:
+    icon = {
+        "pass": "bi-check-circle-fill erw-good",
+        "fail": "bi-x-circle-fill erw-bad",
+        "override": "bi-exclamation-circle-fill erw-warn",
+    }
+    label = {"pass": "Pass", "fail": "Fail", "override": "Override"}
+    return html.Ul(
+        [
+            html.Li(
+                [
+                    html.I(className=f"bi {icon.get(c.get('status'), 'bi-circle')}"),
+                    html.Div(
+                        [
+                            html.B(c.get("name", "")),
+                            html.Span(f" · {label.get(c.get('status'), '')}", className="erw-muted"),
+                            html.Div(c.get("detail", ""), className="erw-src"),
+                        ]
+                    ),
+                ],
+                className="erw-check-row",
+            )
+            for c in payload.get("checks") or []
+        ],
+        className="erw-check-list",
+    )
+
+
+URL = re.compile(r"https?://[^\s;)\]]+")
+WACC_ROWS = [
+    ("risk_free", "Risk-free rate", "%"),
+    ("equity_risk_premium", "Equity risk premium", "%"),
+    ("beta", "Beta (forecast period)", "x"),
+    ("terminal_beta", "Beta (terminal period)", "x"),
+    ("cost_of_debt_pre_tax", "Pre-tax cost of debt", "%"),
+    ("tax_rate", "Tax rate", "%"),
+    ("terminal_growth", "Terminal growth", "%"),
+    ("exit_multiple", "Exit multiple", "x"),
+    ("share_price", "Share price", "$"),
+    ("diluted_shares_m", "Diluted shares", "m"),
+    ("net_cash_musd", "Net cash (cash − debt − leases)", "$m"),
+    ("equity_investments_musd", "Equity investments", "$m"),
+]
+
+
+def _source(text: Any) -> Any:
+    s = str(text or "").strip()
+    if not s:
+        return html.Span("no source", className="erw-bad")
+    links = URL.findall(s)
+    plain = URL.sub("", s).replace("()", "").strip(" ;,")
+    return [plain, *[html.A(" source", href=u, target="_blank") for u in links[:2]]]
+
+
+def _fmt_unit(v: Any, unit: str) -> str:
+    if not isinstance(v, (int, float)):
+        return "–"
+    return {
+        "%": f"{v:.2%}",
+        "x": f"{v:.2f}x",
+        "$": f"${v:,.2f}",
+        "m": f"{v:,.0f}m",
+        "$m": f"${v:,.0f}m",
+    }.get(unit, f"{v}")
+
+
+def wacc_table(payload: dict[str, Any]) -> Any:
+    wb = payload.get("wacc_build") or {}
+    rows = []
+    for key, label, unit in WACC_ROWS:
+        item = wb.get(key)
+        if item is None:
+            continue
+        item = item if isinstance(item, dict) else {"value": item}
+        claim = CLAIM_LABELS.get(item.get("claim_type", ""), "")
+        rows.append(
+            html.Tr(
+                [
+                    html.Td(label),
+                    html.Td(_fmt_unit(_num(item.get("value")), unit), className="erw-num"),
+                    html.Td(claim),
+                    html.Td(_source(item.get("source")), className="erw-src"),
+                ]
+            )
+        )
+    for key, label in (
+        ("cost_of_equity", "Cost of equity"),
+        ("after_tax_cost_of_debt", "After-tax cost of debt"),
+        ("debt_weight", "Debt weight (market values)"),
+        ("wacc", "WACC"),
+        ("terminal_wacc", "Terminal WACC"),
+    ):
+        if isinstance(wb.get(key), (int, float)):
+            rows.append(
+                html.Tr(
+                    [
+                        html.Td(label),
+                        html.Td(f"{wb[key]:.2%}", className="erw-num"),
+                        html.Td("Derived"),
+                        html.Td("calculated", className="erw-src"),
+                    ],
+                    className="erw-strong" if key in ("wacc", "terminal_wacc") else None,
+                )
+            )
+    head = html.Thead(
+        html.Tr([html.Th("Input"), html.Th("Value", className="erw-num"), html.Th("Type"), html.Th("Source")])
+    )
+    return html.Div(
+        dbc.Table([head, html.Tbody(rows)], size="sm", className="erw-fin"), className="table-responsive"
+    )
+
+
+def results(payload: dict[str, Any], case: str = "base") -> Any:
+    res = payload.get("results") or {}
+    if not res:
+        return html.Div(
+            [
+                html.I(className="bi bi-calculator"),
+                html.H5("No valuation yet"),
+                html.Div(
+                    "Fill in the inputs above (share price, discount-rate inputs and their sources) "
+                    "and press "
+                    "Calculate valuation."
+                ),
+            ],
+            className="erw-empty",
+        )
+    price, weighted = res.get("share_price"), res.get("weighted_value")
+    cases = res.get("cases") or {}
+    wb = payload.get("wacc_build") or {}
+    tiles = html.Div(
+        [
+            _tile(
+                "Probability-weighted value",
+                _money(weighted),
+                f"{_pct(res.get('upside'))} vs price {_money(price)}" if price else "no share price",
+                res.get("upside"),
+            ),
+            *[
+                _tile(
+                    f"{c.capitalize()} case",
+                    _money((cases.get(c) or {}).get("blended")),
+                    _pct(((cases.get(c) or {}).get("blended") or 0) / price - 1)
+                    if price and (cases.get(c) or {}).get("blended")
+                    else "",
+                    ((cases.get(c) or {}).get("blended") or 0) / price - 1
+                    if price and (cases.get(c) or {}).get("blended")
+                    else None,
+                )
+                for c in CASES
+                if c in cases
+            ],
+            _tile("WACC", f"{wb.get('wacc', 0):.1%}", f"terminal {wb.get('terminal_wacc', 0):.1%}"),
+        ],
+        className="erw-stats",
+    )
+    ff = football_rows(payload)
+    rev = payload.get("reverse_dcf") or {}
+    rev_view = html.Div(
+        [
+            html.P(rev.get("reading") or rev.get("note") or "Not computed.", className="mb-2"),
+            dbc.Table(
+                [
+                    html.Thead(
+                        html.Tr(
+                            [
+                                html.Th("Revenue growth"),
+                                *[
+                                    html.Th(p, className="erw-num")
+                                    for p in (rev.get("implied_growth_path") or {})
+                                ],
+                            ]
+                        )
+                    ),
+                    html.Tbody(
+                        [
+                            html.Tr(
+                                [
+                                    html.Td("Base case"),
+                                    *[
+                                        html.Td(f"{g:.1%}", className="erw-num")
+                                        for g in (rev.get("base_growth_path") or {}).values()
+                                    ],
+                                ]
+                            ),
+                            html.Tr(
+                                [
+                                    html.Td("Implied by the price"),
+                                    *[
+                                        html.Td(f"{g:.1%}", className="erw-num")
+                                        for g in (rev.get("implied_growth_path") or {}).values()
+                                    ],
+                                ],
+                                className="erw-strong",
+                            ),
+                        ]
+                    ),
+                ],
+                size="sm",
+                className="erw-fin",
+            )
+            if rev.get("implied_growth_path")
+            else None,
+        ]
+    )
+    sens = payload.get("sensitivities") or {}
+    sens_tabs = (
+        dbc.Tabs(
+            [
+                dbc.Tab(
+                    dcc.Graph(
+                        figure=charts.heatmap(s["grid"], price, *_axis_titles(k)),
+                        config={"displayModeBar": False},
+                    ),
+                    label={
+                        "wacc_x_terminal_growth": "WACC × terminal growth",
+                        "exit_multiple_x_wacc": "Exit multiple × WACC",
+                        "growth_x_margin": "Growth × margin",
+                    }.get(k, k),
+                    tab_id=k,
+                )
+                for k, s in sens.items()
+                if s.get("grid")
+            ],
+            active_tab=next(iter(sens), None),
+        )
+        if sens
+        else html.P("No sensitivities.", className="erw-muted")
+    )
+    bridge_fig = charts.bridge(payload.get("value_bridge") or [])
+    bridge_view = (
+        dcc.Graph(figure=bridge_fig, config={"displayModeBar": False})
+        if bridge_fig
+        else html.P(
+            "; ".join(f"{s.get('step')}: {_money(s.get('value'))}" for s in payload.get("value_bridge") or [])
+            or "No previous valuation.",
+            className="erw-muted",
+        )
+    )
+    return html.Div(
+        [
+            tiles,
+            _section(
+                "Football field",
+                "bi-bar-chart-steps",
+                [
+                    dcc.Graph(
+                        figure=charts.football_field(ff, price, weighted), config={"displayModeBar": False}
+                    )
+                ],
+                "Dot = base case, whisker = downside to upside; dashed line = share price.",
+            ),
+            _section("Value by method and case", "bi-table", [_methods_table(payload), _comps_view(payload)]),
+            _section(
+                "DCF detail",
+                "bi-calculator",
+                [
+                    dbc.RadioItems(
+                        id=f"{P}-dcf-case",
+                        options=[{"label": c.capitalize(), "value": c} for c in CASES if c in cases],
+                        value=case if case in cases else "base",
+                        className="erw-segmented mb-2",
+                        inputClassName="btn-check",
+                        labelClassName="btn btn-outline-secondary btn-sm",
+                        labelCheckedClassName="active",
+                    ),
+                    html.Div(dcf_table(payload, case), id=f"{P}-dcf"),
+                ],
+            ),
+            _section(
+                "Sensitivities",
+                "bi-grid-3x3",
+                [sens_tabs],
+                "Value per share; blue above the share price, red below, grey at the price; the outlined "
+                "cell is your input.",
+            ),
+            _section(
+                "Discount rate (WACC build)",
+                "bi-percent",
+                [wacc_table(payload)],
+                "Each input with its type and source; derived rates below.",
+            ),
+            _section("Reverse DCF: what the price implies", "bi-arrow-left-right", [rev_view]),
+            _section("Value bridge vs the previous valuation", "bi-signpost-split", [bridge_view]),
+            _section(
+                "Checks",
+                "bi-shield-check",
+                [_checks_list(payload)],
+                "A failing check blocks approval unless you give an override reason in the inputs above.",
+            ),
+        ]
+    )
+
+
+def _axis_titles(key: str) -> tuple[str, str]:
+    return {
+        "wacc_x_terminal_growth": ("WACC", "Terminal growth"),
+        "exit_multiple_x_wacc": ("Exit multiple", "WACC"),
+        "growth_x_margin": ("Revenue growth vs base case", "Operating margin change"),
+    }.get(key, ("", ""))
+
+
+# ------------------------------------------------------------------ layout
+def _num_input(id_: str, placeholder: str = "", step: Any = "any") -> dbc.Input:
+    return dbc.Input(id=f"{P}-{id_}", type="number", step=step, placeholder=placeholder, size="sm")
+
+
+def work_area() -> html.Div:
+    rates_table = dash_table.DataTable(
+        id=f"{P}-rates",
+        columns=[
+            {"name": "Input", "id": "input", "editable": False},
+            {"name": "Value", "id": "value", "type": "numeric", "editable": True},
+            {"name": "Unit", "id": "unit", "editable": False},
+            {"name": "Source (required)", "id": "source", "editable": True},
+            {"name": "Claim type", "id": "claim_type", "editable": True, "presentation": "dropdown"},
+        ],
+        dropdown={"claim_type": {"options": [{"label": CLAIM_LABELS[c], "value": c} for c in CLAIMS]}},
+        data=[],
+        editable=True,
+        **TABLE_STYLE,
+        style_cell_conditional=[
+            {"if": {"column_id": "input"}, "minWidth": "220px"},
+            {"if": {"column_id": "source"}, "minWidth": "260px"},
+            {"if": {"column_id": "value"}, "width": "90px", "textAlign": "right"},
+        ],
+    )
+    bridge_table = dash_table.DataTable(
+        id=f"{P}-bridge",
+        columns=[
+            {"name": "Item", "id": "item", "editable": False},
+            {"name": "Value", "id": "value", "type": "numeric", "editable": True},
+        ],
+        data=[],
+        editable=True,
+        **TABLE_STYLE,
+        style_cell_conditional=[{"if": {"column_id": "value"}, "width": "140px", "textAlign": "right"}],
+    )
+    peers_table = dash_table.DataTable(
+        id=f"{P}-peers",
+        columns=[
+            {"name": "Peer ticker", "id": "ticker", "editable": True},
+            {"name": "Multiple", "id": "multiple", "editable": True, "presentation": "dropdown"},
+            {"name": "Value (x)", "id": "value", "type": "numeric", "editable": True},
+            {"name": "Source", "id": "source", "editable": True},
+            {"name": "As of", "id": "date", "editable": True},
+        ],
+        dropdown={
+            "multiple": {"options": [{"label": lbl, "value": k} for k, (lbl, _) in val.MULTIPLES.items()]}
+        },
+        data=[],
+        editable=True,
+        row_deletable=True,
+        **TABLE_STYLE,
+    )
+    overrides_table = dash_table.DataTable(
+        id=f"{P}-overrides",
+        columns=[
+            {"name": "Check", "id": "check", "editable": False},
+            {"name": "Status", "id": "status", "editable": False},
+            {"name": "Override reason (leave empty to keep it failing)", "id": "reason", "editable": True},
+        ],
+        data=[],
+        editable=True,
+        **TABLE_STYLE,
+    )
+    multiple_opts = [{"label": lbl, "value": k} for k, (lbl, _) in val.MULTIPLES.items()]
+    inputs = html.Details(
+        [
+            html.Summary("Valuation inputs", className="erw-form-title"),
+            _section(
+                "Market data and timing",
+                "bi-currency-dollar",
+                [
+                    dbc.Row(
+                        [
+                            dbc.Col(
+                                [
+                                    html.Label("Share price ($)", className="erw-label"),
+                                    _num_input("price", "e.g. 159.20"),
+                                ],
+                                md=3,
+                            ),
+                            dbc.Col(
+                                [
+                                    html.Label("Price date", className="erw-label"),
+                                    dbc.Input(id=f"{P}-price-date", type="date", size="sm"),
+                                ],
+                                md=3,
+                            ),
+                            dbc.Col(
+                                [
+                                    html.Label("Price source", className="erw-label"),
+                                    dbc.Input(
+                                        id=f"{P}-price-source",
+                                        placeholder="e.g. Nasdaq close, broker quote",
+                                        size="sm",
+                                    ),
+                                ],
+                                md=6,
+                            ),
+                        ],
+                        className="g-2 mb-2",
+                    ),
+                    dbc.Row(
+                        [
+                            dbc.Col(
+                                [
+                                    html.Label("Valuation date", className="erw-label"),
+                                    dbc.Input(id=f"{P}-valuation-date", type="date", size="sm"),
+                                ],
+                                md=3,
+                            ),
+                            dbc.Col(
+                                [
+                                    html.Label("Discounting", className="erw-label"),
+                                    dbc.Checklist(
+                                        id=f"{P}-mid-year",
+                                        options=[{"label": "Mid-year convention", "value": "mid"}],
+                                        value=["mid"],
+                                        switch=True,
+                                    ),
+                                ],
+                                md=4,
+                            ),
+                        ],
+                        className="g-2",
+                    ),
+                ],
+            ),
+            _section(
+                "Discount rate and terminal value",
+                "bi-percent",
+                [
+                    rates_table,
+                    dbc.Row(
+                        [
+                            dbc.Col(
+                                [
+                                    html.Label("Exit multiple applies to", className="erw-label"),
+                                    dbc.Select(
+                                        id=f"{P}-exit-metric",
+                                        options=[o for o in multiple_opts if o["value"] != "pe"],
+                                        value="ev_ebit",
+                                        size="sm",
+                                    ),
+                                ],
+                                md=4,
+                            )
+                        ],
+                        className="g-2 mt-2",
+                    ),
+                ],
+                "Rates in %. Every input needs its own source; values still on “Default” fail the "
+                "sourcing check.",
+            ),
+            _section(
+                "Method weights (%)",
+                "bi-sliders",
+                [
+                    dbc.Row(
+                        [
+                            dbc.Col(
+                                [html.Label("DCF, perpetuity", className="erw-label"), _num_input("w-perp")],
+                                md=3,
+                            ),
+                            dbc.Col(
+                                [
+                                    html.Label("DCF, exit multiple", className="erw-label"),
+                                    _num_input("w-exit"),
+                                ],
+                                md=3,
+                            ),
+                            dbc.Col(
+                                [
+                                    html.Label("Comparable companies", className="erw-label"),
+                                    _num_input("w-comps"),
+                                ],
+                                md=3,
+                            ),
+                        ],
+                        className="g-2",
+                    ),
+                ],
+                "Applied to every case; must sum to 100%. Case weights come from the approved Stage 4 "
+                "forecast.",
+            ),
+            _section(
+                "Equity bridge",
+                "bi-diagram-2",
+                [
+                    bridge_table,
+                    dbc.Input(
+                        id=f"{P}-bridge-source",
+                        placeholder="Source for the bridge items (filing, date)",
+                        size="sm",
+                        className="mt-2",
+                    ),
+                ],
+                "Pre-filled from the Stage 4 base-year balance sheet; update to the latest filing.",
+            ),
+            _section(
+                "Comparable companies (optional)",
+                "bi-people",
+                [
+                    dbc.Row(
+                        [
+                            dbc.Col(
+                                [
+                                    html.Label("Multiple used", className="erw-label"),
+                                    dbc.Select(
+                                        id=f"{P}-comps-multiple",
+                                        options=multiple_opts,
+                                        value="ev_ebit",
+                                        size="sm",
+                                    ),
+                                ],
+                                md=4,
+                            ),
+                            dbc.Col(
+                                dbc.Button(
+                                    [html.I(className="bi bi-plus-lg"), "Add peer"],
+                                    id=f"{P}-add-peer",
+                                    n_clicks=0,
+                                    size="sm",
+                                    color="outline-secondary",
+                                ),
+                                md=3,
+                                className="d-flex align-items-end",
+                            ),
+                        ],
+                        className="g-2 mb-2",
+                    ),
+                    peers_table,
+                ],
+                "Enter forward multiples yourself, each with its source and date (no licensed data is "
+                "pulled). The median is applied to the company's first forecast year; give comps a "
+                "weight above to use it.",
+            ),
+            _section(
+                "Check overrides",
+                "bi-shield-exclamation",
+                [overrides_table],
+                "Failing checks from the last calculation. A reason turns a fail into an accepted override.",
+            ),
+            html.Div(
+                [
+                    dbc.Button(
+                        [html.I(className="bi bi-calculator"), "Calculate valuation"],
+                        id=f"{P}-calc",
+                        n_clicks=0,
+                        color="primary",
+                    ),
+                    html.Span(id=f"{P}-msg", className="erw-muted"),
+                ],
+                className="d-flex gap-3 align-items-center mt-2",
+            ),
+        ],
+        open=True,
+        className="erw-form-section",
+    )
+    return html.Div(
+        [
+            html.Small(
+                "Calculate writes the valuation into this stage's draft; press Save draft on the review-gate "
+                "bar to keep it. The JSON is under “Advanced” below.",
+                className="erw-hint d-block mb-3",
+            ),
+            inputs,
+            html.Div(id=f"{P}-results", className="mt-3"),
+        ],
+        className="erw-form",
+    )
+
+
+# ------------------------------------------------------------------ callbacks
+FORM_IDS = [
+    ("price", "value"),
+    ("price-date", "value"),
+    ("price-source", "value"),
+    ("valuation-date", "value"),
+    ("mid-year", "value"),
+    ("exit-metric", "value"),
+    ("comps-multiple", "value"),
+    ("w-perp", "value"),
+    ("w-exit", "value"),
+    ("w-comps", "value"),
+    ("rates", "data"),
+    ("bridge", "data"),
+    ("bridge-source", "value"),
+    ("peers", "data"),
+    ("overrides", "data"),
+]
+FORM_KEYS = [
+    "price",
+    "price_date",
+    "price_source",
+    "valuation_date",
+    "mid_year",
+    "exit_metric",
+    "comps_multiple",
+    "w_perp",
+    "w_exit",
+    "w_comps",
+    "rates",
+    "bridge",
+    "bridge_source",
+    "peers",
+    "overrides",
+]
+
+
+def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
+    payload_id, inherited_id = pid("payload", STAGE), pid("inherited", STAGE)
+
+    @app.callback(
+        Output(f"{P}-results", "children"),
+        *[Output(f"{P}-{i}", prop) for i, prop in FORM_IDS],
+        Input(payload_id, "value"),
+        State(inherited_id, "children"),
+    )
+    def _render(payload_text, inherited_text):  # type: ignore[no-untyped-def]
+        payload = load(payload_text)
+        forecast = load(inherited_text).get(StageId.FORECAST.key) or {}
+        f = form_values(payload, forecast)
+        return (results(payload), *[f[k] for k in FORM_KEYS])
+
+    @app.callback(
+        Output(f"{P}-dcf", "children"),
+        Input(f"{P}-dcf-case", "value"),
+        State(payload_id, "value"),
+        prevent_initial_call=True,
+    )
+    def _dcf_case(case, payload_text):  # type: ignore[no-untyped-def]
+        return dcf_table(load(payload_text), case or "base")
+
+    @app.callback(
+        Output(f"{P}-peers", "data", allow_duplicate=True),
+        Input(f"{P}-add-peer", "n_clicks"),
+        State(f"{P}-peers", "data"),
+        State(f"{P}-comps-multiple", "value"),
+        prevent_initial_call=True,
+    )
+    def _add_peer(n, rows, multiple):  # type: ignore[no-untyped-def]
+        if not n:
+            return no_update
+        return [
+            *(rows or []),
+            {
+                "ticker": "",
+                "multiple": multiple or "ev_ebit",
+                "value": None,
+                "source": "",
+                "date": date.today().isoformat(),
+            },
+        ]
+
+    @app.callback(
+        Output(payload_id, "value", allow_duplicate=True),
+        Output(f"{P}-msg", "children"),
+        Input(f"{P}-calc", "n_clicks"),
+        *[State(f"{P}-{i}", prop) for i, prop in FORM_IDS],
+        State(payload_id, "value"),
+        State(inherited_id, "children"),
+        State("research-run", "value"),
+        prevent_initial_call=True,
+    )
+    def _calculate(n, *args):  # type: ignore[no-untyped-def]
+        if not n or ctx.triggered_id != f"{P}-calc":
+            return no_update, no_update
+        form = dict(zip(FORM_KEYS, args[: len(FORM_KEYS)], strict=True))
+        payload_text, inherited_text, run_id = args[len(FORM_KEYS) :]
+        inherited = load(inherited_text)
+        forecast = inherited.get(StageId.FORECAST.key) or {}
+        if not forecast:
+            return no_update, "No approved forecast: approve Stage 4 first."
+        payload = load(payload_text)
+        if not payload and payload_text is None:
+            return no_update, "Start a draft for this stage first (New draft / re-run)."
+        ticker = ((inherited.get(StageId.BRIEF.key) or {}).get("company") or {}).get("ticker", "")
+        try:
+            prev = previous_valuation(ticker, run_id)
+        except Exception:  # bridge is optional; never block the calculation on it
+            prev = None
+        out = val.compute(forecast, inputs_from_form(form), prev)
+        merged = {**payload, **out}
+        fails = sum(c["status"] == "fail" for c in out["checks"])
+        msg = (
+            f"Calculated. {fails} check{'s' if fails != 1 else ''} failing."
+            if fails
+            else "Calculated. All checks pass."
+        )
+        return json.dumps(merged, indent=2, default=str), msg + " Press Save draft to keep it."

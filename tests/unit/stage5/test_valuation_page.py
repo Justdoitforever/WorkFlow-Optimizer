@@ -1,0 +1,99 @@
+"""Stage 5 page: form <-> inputs round trip, results view, charts and callback wiring."""
+
+from __future__ import annotations
+
+import json
+
+from app.components import valuation_charts as charts
+from app.pages import stage5_valuation as page
+from erw.engine import valuation as v
+from tests.unit.stage5.test_valuation_engine import BASE, INPUTS, forecast
+
+
+def test_form_round_trip_keeps_inputs():
+    f = forecast()
+    out = v.compute(
+        f, {**INPUTS, "peers": [{"ticker": "AMD", "multiple": "ev_ebit", "value": 20, "source": "s"}]}
+    )
+    form = page.form_values(out, f)
+    assert form["price"] == 40.0 and form["w_perp"] == 60 and form["w_exit"] == 40
+    rates = {r["key"]: r for r in form["rates"]}
+    assert rates["risk_free"]["value"] == 4.0 and rates["beta"]["value"] == 1.2  # % shown, beta raw
+    back = page.inputs_from_form(form)
+    assert back["risk_free"]["value"] == 0.04 and back["beta"]["value"] == 1.2
+    assert back["share_price"] == {"value": 40.0, "date": "2026-01-01", "source": "test"}
+    assert back["peers"][0]["ticker"] == "AMD" and back["mid_year"] is False
+    again = v.compute(f, back)
+    assert again["football_field"] == out["football_field"]
+
+
+def test_defaults_prefill_bridge_from_the_forecast_base_year():
+    form = page.form_values({}, forecast())
+    bridge = {r["key"]: r["value"] for r in form["bridge"]}
+    assert bridge["cash"] == BASE["cash"] and bridge["debt"] == BASE["debt"]
+    assert bridge["diluted_shares"] == BASE["diluted_shares"]
+    assert form["price"] is None
+
+
+def test_override_rows_list_failing_checks_with_reasons():
+    raw = {**INPUTS, "risk_free": {"value": 0.04, "source": "Default: placeholder"}}
+    out = v.compute(forecast(), raw)
+    rows = page.override_rows(out)
+    assert any(r["check"].startswith("Every discount-rate") and r["status"] == "fail" for r in rows)
+    form = page.form_values(out, forecast())
+    form["overrides"] = [{**r, "reason": "class exercise"} for r in rows]
+    assert page.inputs_from_form(form)["check_overrides"]
+
+
+def test_results_view_and_charts_render():
+    out = v.compute(forecast(), INPUTS)
+    text = json.dumps(page.results(out).to_plotly_json(), default=str)
+    for part in (
+        "Probability-weighted value",
+        "Football field",
+        "Value by method and case",
+        "DCF detail",
+        "Sensitivities",
+        "Reverse DCF",
+        "Discount rate (WACC build)",
+        "Value bridge",
+        "Checks",
+    ):
+        assert part in text
+    rows = page.football_rows(out)
+    assert rows[-1]["label"].startswith("Blended") and all(r["base"] for r in rows)
+    fig = charts.football_field(rows, 40.0, 45.0)
+    assert fig.data[0].error_x.array is not None
+    grid = out["sensitivities"]["wacc_x_terminal_growth"]["grid"]
+    assert charts.heatmap(grid, 40.0, "WACC", "g").data[0].zmid == 40.0
+    assert "No valuation yet" in json.dumps(page.results({}).to_plotly_json(), default=str)
+    detail = json.dumps(page.dcf_table(out, "upside").to_plotly_json(), default=str)
+    assert "Explicit forecast" in detail and "Equity bridge" in detail
+
+
+def test_bridge_chart_needs_a_previous_value():
+    assert charts.bridge([{"step": "First valuation for this company", "value": 10.0}]) is None
+    steps = [
+        {"step": "Previous (v1)", "value": 10.0, "kind": "total"},
+        {"step": "Forecast (Stage 4)", "delta": 2.0},
+        {"step": "Discount rate", "delta": -1.0},
+        {"step": "This valuation", "value": 11.0, "kind": "total"},
+    ]
+    fig = charts.bridge(steps)
+    assert fig is not None and list(fig.data[0].text) == ["$10.00", "+$2.00", "−$1.00", "$11.00"]
+
+
+def test_page_wires_into_the_app(db_url, monkeypatch):
+    monkeypatch.setenv("ERW_DB_URL", db_url)
+    from app.main import create_app
+    from app.services import _factory
+
+    _factory.cache_clear()
+    app = create_app()
+    layout = json.dumps(app.layout().to_plotly_json(), default=str)
+    for name, _ in page.FORM_IDS:
+        assert f"val-{name}" in layout
+    assert "val-calc" in layout and "val-results" in layout
+    outputs = " ".join(app.callback_map)
+    assert "val-results.children" in outputs and "val-msg.children" in outputs
+    _factory.cache_clear()

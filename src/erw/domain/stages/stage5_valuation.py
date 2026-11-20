@@ -31,6 +31,11 @@ class ValuationView(BaseModel):
     football_field: list[dict[str, Any]] = Field(default_factory=list)
     value_bridge: list[dict[str, Any]] = Field(default_factory=list)
     checks: list[Check] = Field(default_factory=list)
+    # engine-built valuations (erw.engine.valuation): the analyst's inputs, the detailed results and the
+    # base-case terminal value share; a hand-built payload may leave them empty
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    results: dict[str, Any] = Field(default_factory=dict)
+    tv_share: float | None = None
 
 
 class ValuationStage(StageSpec):
@@ -38,7 +43,10 @@ class ValuationStage(StageSpec):
     title = "5. Valuation"
     summary = "DCF, multiples, SOTP and others from the forecast, with WACC build, reverse DCF and checks."
     fields_in = "Forecast, prices, rates, peers"
-    approval_rule = "All checks pass or have accepted overrides; method weights sum to 100%."
+    approval_rule = (
+        "All checks pass or have accepted overrides; method weights sum to 100%; results match the "
+        "approved forecast and the inputs."
+    )
     payload_model = ValuationView
 
     def rule_issues(self, model: ValuationView) -> list[str]:
@@ -59,3 +67,16 @@ class ValuationStage(StageSpec):
         else:
             issues.append("no valuation methods")
         return issues
+
+    def context_issues(self, model: ValuationView, inherited: dict[str, Any]) -> list[str]:
+        """An engine-built valuation must match the approved forecast it was calculated from."""
+        if not model.inputs:
+            return []
+        from erw.engine.valuation import is_fresh
+
+        forecast = inherited.get(StageId.FORECAST.key) or {}
+        if not forecast:
+            return ["no approved forecast (Stage 4) to value"]
+        if not is_fresh(model.model_dump(mode="json"), forecast):
+            return ["valuation is out of date with the inputs or the approved forecast: press Calculate"]
+        return []
