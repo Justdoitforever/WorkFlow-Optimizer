@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink">
+  <link:calculationLink xlink:role="http://acme.com/role/BalanceSheets" xlink:type="extended">
+    <link:loc xlink:label="a" xlink:href="https://xbrl.fasb.org/us-gaap-2025.xsd#us-gaap_Assets"/>
+    <link:loc xlink:label="c" xlink:href="https://xbrl.fasb.org/us-gaap-2025.xsd#us-gaap_CashAndCashEquivalentsAtCarryingValue"/>
+    <link:loc xlink:label="w" xlink:href="acme-20251231.xsd#acme_WidgetInventory"/>
+    <link:calculationArc xlink:from="a" xlink:to="c" weight="1.0" order="1"/>
+    <link:calculationArc xlink:from="a" xlink:to="w" weight="1.0" order="2"/>
+  </link:calculationLink>
+</link:linkbase>

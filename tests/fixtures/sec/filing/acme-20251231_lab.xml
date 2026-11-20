@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink">
+  <link:labelLink xlink:role="http://www.xbrl.org/2003/role/link" xlink:type="extended">
+    <link:loc xlink:label="loc_cash" xlink:href="https://xbrl.fasb.org/us-gaap-2025.xsd#us-gaap_CashAndCashEquivalentsAtCarryingValue"/>
+    <link:label xlink:label="lab_cash" xlink:role="http://www.xbrl.org/2003/role/label" xml:lang="en-US">Cash and cash&#160;equivalents</link:label>
+    <link:labelArc xlink:from="loc_cash" xlink:to="lab_cash"/>
+    <link:loc xlink:label="loc_w" xlink:href="acme-20251231.xsd#acme_WidgetInventory"/>
+    <link:label xlink:label="lab_w" xlink:role="http://www.xbrl.org/2003/role/label" xml:lang="en-US">Widget inventory</link:label>
+    <link:labelArc xlink:from="loc_w" xlink:to="lab_w"/>
+    <link:loc xlink:label="loc_a" xlink:href="https://xbrl.fasb.org/us-gaap-2025.xsd#us-gaap_Assets"/>
+    <link:label xlink:label="lab_a" xlink:role="http://www.xbrl.org/2003/role/label" xml:lang="en-US">Assets</link:label>
+    <link:label xlink:label="lab_a_t" xlink:role="http://www.xbrl.org/2003/role/totalLabel" xml:lang="en-US">Total assets</link:label>
+    <link:labelArc xlink:from="loc_a" xlink:to="lab_a"/>
+    <link:labelArc xlink:from="loc_a" xlink:to="lab_a_t"/>
+  </link:labelLink>
+</link:linkbase>

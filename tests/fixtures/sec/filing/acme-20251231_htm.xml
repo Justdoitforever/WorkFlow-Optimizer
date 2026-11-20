@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:us-gaap="http://fasb.org/us-gaap/2025" xmlns:acme="http://acme.com/20251231" xmlns:xbrldi="http://xbrl.org/2006/xbrldi" xmlns:srt="http://fasb.org/srt/2025" xmlns:iso4217="http://www.xbrl.org/2003/iso4217">
+  <xbrli:context id="c2025"><xbrli:entity><xbrli:identifier scheme="http://www.sec.gov/CIK">0000000001</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:instant>2025-12-31</xbrli:instant></xbrli:period></xbrli:context>
+  <xbrli:context id="d2025"><xbrli:entity><xbrli:identifier scheme="http://www.sec.gov/CIK">0000000001</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2025-01-01</xbrli:startDate><xbrli:endDate>2025-12-31</xbrli:endDate></xbrli:period></xbrli:context>
+  <xbrli:context id="d2025g"><xbrli:entity><xbrli:identifier scheme="http://www.sec.gov/CIK">0000000001</xbrli:identifier><xbrli:segment><xbrldi:explicitMember dimension="srt:ProductOrServiceAxis">acme:GadgetsMember</xbrldi:explicitMember></xbrli:segment></xbrli:entity><xbrli:period><xbrli:startDate>2025-01-01</xbrli:startDate><xbrli:endDate>2025-12-31</xbrli:endDate></xbrli:period></xbrli:context>
+  <xbrli:unit id="usd"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>
+  <us-gaap:CashAndCashEquivalentsAtCarryingValue contextRef="c2025" unitRef="usd" decimals="-6">100000000</us-gaap:CashAndCashEquivalentsAtCarryingValue>
+  <acme:WidgetInventory contextRef="c2025" unitRef="usd" decimals="-6">50000000</acme:WidgetInventory>
+  <us-gaap:Assets contextRef="c2025" unitRef="usd" decimals="-6">150000000</us-gaap:Assets>
+  <us-gaap:Revenues contextRef="d2025" unitRef="usd" decimals="-6">900000000</us-gaap:Revenues>
+  <us-gaap:Revenues contextRef="d2025g" unitRef="usd" decimals="-6">300000000</us-gaap:Revenues>
+</xbrli:xbrl>

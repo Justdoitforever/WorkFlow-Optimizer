@@ -84,18 +84,22 @@ class SecClient:
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
 
     # ------------------------------------------------------------------ transport
-    def get_json(self, url: str, cache_key: str, max_age_s: float) -> Any:
-        path = self.cache_dir / "sec" / f"{cache_key}.json"
-        if path.is_file() and time.time() - path.stat().st_mtime < max_age_s:
-            return json.loads(path.read_text(encoding="utf-8"))
+    def fetch_raw(self, url: str) -> bytes:
+        """One rate-limited request with the declared User-Agent; no caching (callers cache)."""
         with self._lock:
             wait = self.min_interval - (self.clock() - self._last_call)
             if wait > 0:
                 self.sleep(wait)
             try:
-                body = self.fetch(url, {"User-Agent": self.user_agent, "Accept-Encoding": "gzip"})
+                return self.fetch(url, {"User-Agent": self.user_agent, "Accept-Encoding": "gzip"})
             finally:
                 self._last_call = self.clock()
+
+    def get_json(self, url: str, cache_key: str, max_age_s: float) -> Any:
+        path = self.cache_dir / "sec" / f"{cache_key}.json"
+        if path.is_file() and time.time() - path.stat().st_mtime < max_age_s:
+            return json.loads(path.read_text(encoding="utf-8"))
+        body = self.fetch_raw(url)
         try:
             data = json.loads(body)
         except ValueError as exc:

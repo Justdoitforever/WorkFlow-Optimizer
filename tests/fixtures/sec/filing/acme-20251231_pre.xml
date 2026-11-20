@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink">
+  <link:presentationLink xlink:role="http://acme.com/role/BalanceSheets" xlink:type="extended">
+    <link:loc xlink:label="root" xlink:href="https://xbrl.fasb.org/us-gaap-2025.xsd#us-gaap_StatementOfFinancialPositionAbstract"/>
+    <link:loc xlink:label="assetsAbs" xlink:href="https://xbrl.fasb.org/us-gaap-2025.xsd#us-gaap_AssetsAbstract"/>
+    <link:loc xlink:label="cash" xlink:href="https://xbrl.fasb.org/us-gaap-2025.xsd#us-gaap_CashAndCashEquivalentsAtCarryingValue"/>
+    <link:loc xlink:label="widgets" xlink:href="acme-20251231.xsd#acme_WidgetInventory"/>
+    <link:loc xlink:label="assets" xlink:href="https://xbrl.fasb.org/us-gaap-2025.xsd#us-gaap_Assets"/>
+    <link:loc xlink:label="liab" xlink:href="https://xbrl.fasb.org/us-gaap-2025.xsd#us-gaap_Liabilities"/>
+    <link:loc xlink:label="eq" xlink:href="https://xbrl.fasb.org/us-gaap-2025.xsd#us-gaap_StockholdersEquity"/>
+    <link:loc xlink:label="le" xlink:href="https://xbrl.fasb.org/us-gaap-2025.xsd#us-gaap_LiabilitiesAndStockholdersEquity"/>
+    <link:presentationArc xlink:from="root" xlink:to="assetsAbs" order="1"/>
+    <link:presentationArc xlink:from="assetsAbs" xlink:to="widgets" order="2"/>
+    <link:presentationArc xlink:from="assetsAbs" xlink:to="cash" order="1"/>
+    <link:presentationArc xlink:from="assetsAbs" xlink:to="assets" order="3" preferredLabel="http://www.xbrl.org/2003/role/totalLabel"/>
+    <link:presentationArc xlink:from="root" xlink:to="liab" order="2"/>
+    <link:presentationArc xlink:from="root" xlink:to="eq" order="3"/>
+    <link:presentationArc xlink:from="root" xlink:to="le" order="4" preferredLabel="http://www.xbrl.org/2003/role/totalLabel"/>
+  </link:presentationLink>
+  <link:presentationLink xlink:role="http://acme.com/role/Income" xlink:type="extended">
+    <link:loc xlink:label="isroot" xlink:href="https://xbrl.fasb.org/us-gaap-2025.xsd#us-gaap_IncomeStatementAbstract"/>
+    <link:loc xlink:label="table" xlink:href="https://xbrl.fasb.org/us-gaap-2025.xsd#us-gaap_StatementTable"/>
+    <link:loc xlink:label="axis" xlink:href="https://xbrl.fasb.org/srt-2025.xsd#srt_ProductOrServiceAxis"/>
+    <link:loc xlink:label="member" xlink:href="acme-20251231.xsd#acme_GadgetsMember"/>
+    <link:loc xlink:label="items" xlink:href="https://xbrl.fasb.org/us-gaap-2025.xsd#us-gaap_StatementLineItems"/>
+    <link:loc xlink:label="rev" xlink:href="https://xbrl.fasb.org/us-gaap-2025.xsd#us-gaap_Revenues"/>
+    <link:loc xlink:label="ni" xlink:href="https://xbrl.fasb.org/us-gaap-2025.xsd#us-gaap_NetIncomeLoss"/>
+    <link:presentationArc xlink:from="isroot" xlink:to="table" order="1"/>
+    <link:presentationArc xlink:from="table" xlink:to="axis" order="1"/>
+    <link:presentationArc xlink:from="axis" xlink:to="member" order="1"/>
+    <link:presentationArc xlink:from="table" xlink:to="items" order="2"/>
+    <link:presentationArc xlink:from="items" xlink:to="rev" order="1"/>
+    <link:presentationArc xlink:from="items" xlink:to="ni" order="2" preferredLabel="http://www.xbrl.org/2003/role/totalLabel"/>
+  </link:presentationLink>
+</link:linkbase>

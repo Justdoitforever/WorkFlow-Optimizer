@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FilingSummary><MyReports>
+  <Report instance="acme-20251231.htm"><HtmlFileName>R1.htm</HtmlFileName><Role>http://acme.com/role/Cover</Role><ShortName>Cover</ShortName><MenuCategory>Cover</MenuCategory></Report>
+  <Report instance="acme-20251231.htm"><HtmlFileName>R2.htm</HtmlFileName><Role>http://acme.com/role/BalanceSheets</Role><ShortName>Consolidated Balance Sheets</ShortName><MenuCategory>Statements</MenuCategory></Report>
+  <Report instance="acme-20251231.htm"><HtmlFileName>R3.htm</HtmlFileName><Role>http://acme.com/role/BalanceSheetsParenthetical</Role><ShortName>Consolidated Balance Sheets (Parenthetical)</ShortName><MenuCategory>Statements</MenuCategory></Report>
+  <Report instance="acme-20251231.htm"><HtmlFileName>R4.htm</HtmlFileName><Role>http://acme.com/role/Income</Role><ShortName>Consolidated Statements of Operations</ShortName><MenuCategory>Statements</MenuCategory></Report>
+</MyReports></FilingSummary>
