@@ -27,6 +27,11 @@ class ForecastView(BaseModel):
     case_weights: dict[str, float] = Field(default_factory=dict)
     guidance_track: list[dict[str, Any]] = Field(default_factory=list)
     model_checks: dict[str, bool] = Field(default_factory=dict)
+    # Discount rate & capital structure set on the Stage 4 page (erw.engine.discount): same
+    # {value, source, claim_type} entries as Stage 5's inputs (risk_free, beta, erp, size_premium,
+    # cost_of_debt, tax_rate, target_debt_weight, terminal_beta, terminal_growth, exit_multiple);
+    # Stage 5 uses them as its starting WACC build.
+    discount_inputs: dict[str, Any] = Field(default_factory=dict)
 
 
 def _rounded(obj: Any) -> Any:
@@ -76,4 +81,11 @@ class ForecastStage(StageSpec):
         ]
         if model.case_weights and abs(sum(model.case_weights.values()) - 1.0) > 1e-6:
             issues.append("case weights must sum to 100%")
+        if model.discount_inputs:
+            from erw.engine.discount import discount_inputs, rates
+
+            r = rates(discount_inputs(model.model_dump(mode="json")))
+            g, tw = r["terminal_growth"], r["terminal_wacc"]
+            if g is not None and tw is not None and g >= tw:
+                issues.append(f"terminal growth {g:.1%} must be below the terminal WACC {tw:.1%}")
         return issues

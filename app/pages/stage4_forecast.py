@@ -8,6 +8,11 @@ circular callback keeps everything in step:
 * the analyst edits the grid (driver values in %, outlier justification) -> assumptions for that case are
   updated in the payload and the model recalculates
 
+* the analyst moves a slider or types in its box (revenue growth path, margins, capex, D&A, working
+  capital, tax, payout, interest, discount rate & capital structure, terminal value, case weights) ->
+  slider and box are synced, the input is written into the payload (erw.engine.discount) and the model
+  recalculates; computed cost of equity and WACC and the guard-rail warnings refresh
+
 Press Save draft on the review-gate bar to keep the recalculated model.
 """
 
@@ -17,10 +22,11 @@ import json
 from typing import Any
 
 import dash_bootstrap_components as dbc
-from dash import Input, Output, State, ctx, dash_table, html, no_update
+from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html, no_update
 
 from app.components.stage_panel import pid
 from erw.domain.models import StageId
+from erw.engine import discount as disc
 from erw.engine.forecast import CASES, DRIVERS, recalc, required_drivers
 
 STAGE = StageId.FORECAST
@@ -237,6 +243,155 @@ def render(payload: dict[str, Any], case: str) -> tuple[Any, Any]:
     return tables, pills
 
 
+# ------------------------------------------------------------------ adjustable inputs (slider + box)
+SL, BX, HINT, ROW = f"{P}-sl", f"{P}-bx", f"{P}-hint", f"{P}-row"
+KEYS = [s.key for s in disc.SPECS]
+
+
+def _input_row(spec: disc.InputSpec) -> html.Div:
+    return html.Div(
+        [
+            html.Div(
+                [
+                    html.Span(spec.label, className="erw-in-label"),
+                    html.Span(spec.help, className="erw-in-help") if spec.help else None,
+                ],
+                className="erw-in-head",
+            ),
+            html.Div(
+                [
+                    html.Div(
+                        dcc.Slider(
+                            id={"type": SL, "key": spec.key},
+                            min=spec.lo,
+                            max=spec.hi,
+                            step=spec.step,
+                            marks=disc.marks(spec.key),
+                            updatemode="mouseup",
+                            tooltip={"placement": "bottom", "always_visible": False},
+                        ),
+                        className="erw-in-slider",
+                    ),
+                    dbc.InputGroup(
+                        [
+                            dbc.Input(
+                                id={"type": BX, "key": spec.key},
+                                type="number",
+                                step=spec.step,
+                                min=spec.lo,
+                                max=spec.hi,
+                                debounce=True,
+                                placeholder="market" if spec.key == "target_debt_weight" else "",
+                            ),
+                            dbc.InputGroupText(spec.unit) if spec.unit else None,
+                        ],
+                        size="sm",
+                        className="erw-in-box",
+                    ),
+                ],
+                className="erw-in-controls",
+            ),
+            html.Div(id={"type": HINT, "key": spec.key}, className="erw-in-hint"),
+        ],
+        id={"type": ROW, "key": spec.key},
+        className="erw-in-row",
+    )
+
+
+def inputs_panel() -> html.Div:
+    groups = []
+    for gid, title in disc.GROUPS.items():
+        specs = [s for s in disc.SPECS if s.group == gid]
+        scope = "this case" if specs[0].per_case else "all cases"
+        groups.append(
+            html.Div(
+                [
+                    html.Div(
+                        [title, html.Span(f"applies to {scope}", className="erw-in-scope")],
+                        className="erw-in-group-title",
+                    ),
+                    *[_input_row(s) for s in specs],
+                ],
+                className="erw-in-group",
+            )
+        )
+    return html.Div(
+        [
+            html.Div([html.I(className="bi bi-sliders"), "Model inputs"], className="erw-form-title"),
+            html.Small(
+                "Drag a slider or type in its box. Driver sliders set every forecast year of the selected "
+                "case (revenue growth fades from the first-year to the final-year rate); fine-tune single "
+                "years in the grid below. Discount-rate inputs carry into Stage 5 as its starting WACC.",
+                className="erw-hint d-block mb-2",
+            ),
+            html.Div(id=f"{P}-wacc", className="erw-in-readout"),
+            html.Div(id=f"{P}-warn"),
+            html.Div(groups, className="erw-in-groups"),
+        ],
+        className="erw-in-panel",
+    )
+
+
+def readout(payload: dict[str, Any]) -> list[Any]:
+    """Computed cost of equity, after-tax cost of debt, WACC and terminal WACC."""
+    inp = disc.discount_inputs(payload)
+    r = disc.rates(inp)
+    target = (inp.get("target_debt_weight") or {}).get("value")
+    weight_note = (
+        f"debt weight {r['debt_weight']:.0%} (target)"
+        if target is not None
+        else "all-equity here; Stage 5 adds market weights from price and debt"
+    )
+    tiles = [
+        ("Cost of equity", f"{r['cost_of_equity']:.2%}", "risk-free + beta x ERP + premium"),
+        ("After-tax cost of debt", f"{r['after_tax_cost_of_debt']:.2%}", "pre-tax x (1 - tax shield)"),
+        ("WACC", f"{r['wacc']:.2%}", weight_note),
+        ("Terminal WACC", f"{r['terminal_wacc']:.2%}", "terminal beta"),
+    ]
+    return [
+        html.Div(
+            [
+                html.Div(t, className="erw-label"),
+                html.Div(v, className="erw-stat-value"),
+                html.Div(n, className="erw-stat-sub"),
+            ],
+            className="erw-stat",
+        )
+        for t, v, n in tiles
+    ]
+
+
+def warn_view(payload: dict[str, Any]) -> Any:
+    items = disc.warnings(payload)
+    if not items:
+        return None
+    return html.Div(
+        [html.Div([html.I(className="bi bi-exclamation-triangle me-1"), w]) for w in items],
+        className="erw-plan-note mb-2",
+    )
+
+
+def input_values(payload: dict[str, Any], case: str) -> tuple[list[Any], list[Any], list[Any]]:
+    """Slider values, box values (display units) and hints for every input, in KEYS order."""
+    stored = disc.read(payload, case)
+    shown = [disc.to_display(k, stored[k]) for k in KEYS]
+    hints = [disc.history_hint(payload, k) for k in KEYS]
+    return shown, list(shown), hints
+
+
+def row_styles(payload: dict[str, Any]) -> list[dict[str, str]]:
+    avail = disc.available(payload)
+    return [{} if k in avail else {"display": "none"} for k in KEYS]
+
+
+def apply_input(payload: dict[str, Any], case: str, key: str, raw: Any) -> dict[str, Any] | None:
+    """Payload with one slider/box value written in, or None when the value is unusable."""
+    stored = disc.from_display(key, raw)
+    if stored is None and key != "target_debt_weight":
+        return None
+    return disc.write(payload, case, key, stored)
+
+
 # ------------------------------------------------------------------ layout + callback
 def work_area() -> html.Div:
     return html.Div(
@@ -257,7 +412,8 @@ def work_area() -> html.Div:
                 className="mb-2",
             ),
             html.Div(id=f"{P}-checks", className="erw-gate-summary mb-3"),
-            html.Div("Assumptions", className="erw-form-title"),
+            inputs_panel(),
+            html.Div("Assumptions, year by year", className="erw-form-title mt-3"),
             dash_table.DataTable(
                 id=f"{P}-grid",
                 data=[],
@@ -296,24 +452,52 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Output(f"{P}-grid", "columns"),
         Output(f"{P}-tables", "children"),
         Output(f"{P}-checks", "children"),
+        Output({"type": SL, "key": ALL}, "value"),
+        Output({"type": BX, "key": ALL}, "value"),
+        Output({"type": HINT, "key": ALL}, "children"),
+        Output({"type": ROW, "key": ALL}, "style"),
+        Output(f"{P}-wacc", "children"),
+        Output(f"{P}-warn", "children"),
         Input(payload_id, "value"),
         Input(f"{P}-case", "value"),
         Input(f"{P}-grid", "data_timestamp"),
+        Input({"type": SL, "key": ALL}, "value"),
+        Input({"type": BX, "key": ALL}, "value"),
         State(f"{P}-grid", "data"),
         prevent_initial_call=True,
     )
-    def _sync(payload_text, case, _ts, grid):  # type: ignore[no-untyped-def]
+    def _sync(payload_text, case, _ts, sliders, boxes, grid):  # type: ignore[no-untyped-def]
         payload = _load(payload_text)
         case = case or "base"
-        from_grid = ctx.triggered_id == f"{P}-grid"
-        if from_grid:
-            payload = apply_grid(payload, case, grid or [])
-        fresh = recalc(payload) if payload else payload
+        trig = ctx.triggered_id
+        edited = False
+        if isinstance(trig, dict) and trig.get("type") in (SL, BX):
+            i = KEYS.index(trig["key"])
+            raw = boxes[i] if trig["type"] == BX else sliders[i]
+            changed = apply_input(payload, case, trig["key"], raw)
+            if changed is not None:
+                payload, edited = changed, True
+        elif trig == f"{P}-grid":
+            payload, edited = apply_grid(payload, case, grid or []), True
+        fresh = recalc(payload) if (payload.get("schedules") or {}).get("base") else payload
         write = (
             json.dumps(fresh, indent=2, default=str)
-            if (from_grid or not _same(fresh, payload))
+            if (edited and not _same(fresh, _load(payload_text))) or not _same(fresh, payload)
             else no_update
         )
         rows, cols = grid_rows(fresh, case)
         tables, checks = render(fresh, case)
-        return write, rows, cols, tables, checks
+        sl, bx, hints = input_values(fresh, case)
+        return (
+            write,
+            rows,
+            cols,
+            tables,
+            checks,
+            sl,
+            bx,
+            hints,
+            row_styles(fresh),
+            readout(fresh),
+            warn_view(fresh),
+        )

@@ -8,3 +8,28 @@
 #fc-grid .dash-spreadsheet td.focused { background: var(--erw-primary-soft) !important; }
 #fc-grid .dash-spreadsheet td, #fc-grid .dash-spreadsheet th { font-family: var(--erw-font) !important; font-variant-numeric: tabular-nums; }
 #fc-grid .dash-spreadsheet td[data-dash-column="label"] { color: var(--erw-ink); }
+
+/* Stage 4 adjustable inputs: a slider and a small number box per input (erw.engine.discount specs). */
+.erw-in-panel {
+  border: 1px solid var(--erw-border); border-radius: var(--erw-radius-sm); padding: 14px 16px;
+  background: var(--erw-surface); margin-bottom: 8px;
+}
+.erw-in-readout { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin: 6px 0 12px; }
+.erw-in-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; }
+.erw-in-group { background: var(--erw-surface-2); border: 1px solid var(--erw-border); border-radius: var(--erw-radius-sm); padding: 10px 12px 4px; }
+.erw-in-group-title { display: flex; justify-content: space-between; align-items: baseline; font-weight: 600; color: var(--erw-ink); font-size: 13px; margin-bottom: 6px; }
+.erw-in-scope { font-weight: 500; font-size: 11px; color: var(--erw-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.erw-in-row { padding: 6px 0 8px; border-top: 1px solid var(--erw-border); }
+.erw-in-group-title + .erw-in-row { border-top: 0; }
+.erw-in-head { display: flex; flex-direction: column; gap: 1px; margin-bottom: 2px; }
+.erw-in-label { font-size: 13px; color: var(--erw-text); font-weight: 500; }
+.erw-in-help { font-size: 11.5px; color: var(--erw-muted); }
+.erw-in-controls { display: flex; align-items: center; gap: 10px; }
+.erw-in-slider { flex: 1 1 auto; min-width: 0; padding-top: 6px; }
+.erw-in-slider .rc-slider { margin-bottom: 14px; }
+.erw-in-slider .rc-slider-track { background-color: var(--erw-primary); }
+.erw-in-slider .rc-slider-handle { border-color: var(--erw-primary); }
+.erw-in-slider .rc-slider-mark-text { font-size: 10.5px; color: var(--erw-muted); }
+.erw-in-box { flex: 0 0 116px; }
+.erw-in-box .form-control { text-align: right; font-variant-numeric: tabular-nums; }
+.erw-in-hint { font-size: 11.5px; color: var(--erw-muted); }
