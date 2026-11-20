@@ -480,7 +480,7 @@ def member_of(label: str) -> str:
 # a unit in brackets after a label: "(%)", "($m)", "(US$bn)", "(000s)", "(#)", "(bps)", "(mboe/d)", "(x)"
 UNIT_NOTE = re.compile(
     r"\s*\((?:%|#|x|bps|(?:us)?[$€£]?\s?(?:m|mn|mm|bn|b|k|000s?|millions?|billions?|thousands?)?|"
-    r"[a-z]{1,5}/d|in [^)]{1,20})\)",
+    r"[a-z]{1,5}/d|[$€£]/[a-z]{2,5}|in [^)]{1,20})\)",
     re.I,
 )
 
@@ -537,6 +537,10 @@ def metric_of(label: str) -> tuple[str, str]:
         base, b2 = metric_of(stripped) if stripped and stripped != t2 else ("", "")
         if base:
             return ("revenue_growth" if base == "revenue" else base + "_growth"), b2 or basis
+    tpl = current_template()
+    tm = tpl.match(t2) if tpl else None
+    if tm and not tm.key.startswith("seg."):  # an industry measure wins over a like-named member
+        return tm.key, basis
     # the company's own segment / product ("Data Center revenue", "revenue from Data Center")
     subject = re.sub(r"^(?:net )?(?:revenues?|sales) (?:for|from|in|of) ", "", t2)
     if member_of(subject):
@@ -545,8 +549,6 @@ def metric_of(label: str) -> tuple[str, str]:
     for pat, metric in head:
         if re.search(pat, t2):
             return ("multiple." + slug(t2) if metric == "multiple" else metric), basis
-    tpl = current_template()
-    tm = tpl.match(t2) if tpl else None
     if tm:  # the industry template: "Paid members" for a retailer, "Combined ratio" for an insurer
         return tm.key, basis
     known = _known_measure(t2)
@@ -779,17 +781,26 @@ def breakdown_checks(values: list[Value]) -> list[dict[str, Any]]:
         if v.unit == "usd_m" and not v.metric.endswith("_growth"):
             groups.setdefault((v.page, v.table, v.period, v.role), []).append(v)
     for (page, _table, period, role), vals in groups.items():
-        parts_by_total: dict[str, dict[str, float]] = {}
+        # the segment lines of one table are one breakdown; a template may say what they add up to
+        # (an oil major's segment earnings add up to net income)
+        parts: dict[str, float] = {}
+        named = ""
         for v in vals:
             if not v.metric.startswith("seg.") or v.metric == "seg.total":
                 continue
             m = template_measure_for(v.metric)
-            of = m.breakdown_of if m and m.breakdown_of else "revenue"
-            parts_by_total.setdefault(of, {}).setdefault(v.metric, v.value)
-        for total_metric, parts in parts_by_total.items():
-            total = next((v.value for v in vals if v.metric == total_metric and v.basis == ""), None)
-            if total is None:
-                total = next((v.value for v in vals if v.metric == total_metric), None)
+            named = named or (m.breakdown_of if m else "")
+            parts.setdefault(v.metric, v.value)
+        for of in [named or "revenue"] if parts else []:
+            total_metric, total = of, None
+            # a table of segment earnings has no revenue row: compare with the profit line it shows
+            for cand in dict.fromkeys((of, "revenue", "operating_income", "net_income")):
+                total = next((v.value for v in vals if v.metric == cand and v.basis == ""), None)
+                if total is None:
+                    total = next((v.value for v in vals if v.metric == cand), None)
+                if total is not None:
+                    total_metric = cand
+                    break
             if total is None or not total or len(parts) < 2:
                 continue
             s = sum(parts.values())
@@ -822,6 +833,11 @@ def _check_note(c: dict[str, Any]) -> str:
         return (
             f"{what} ({when}, page {c['page']}): cover {c['share']:.0%} of the total; the rest is not "
             "broken down (other / corporate)."
+        )
+    if c["total_metric"] != "revenue":
+        return (
+            f"{what} ({when}, page {c['page']}): add up to {c['share']:.0%} of the total; the rest "
+            "(corporate, financing, eliminations) is negative."
         )
     return f"{what} ({when}, page {c['page']}): add up to {c['share']:.0%} of the total; check the lines."
 
@@ -1651,7 +1667,13 @@ def _general_kpis(s: str, period: str, page: int) -> list[Statement]:
         std, basis = metric_of(label)
         if std and not std.startswith(("kpi.", "seg.", "fin.")):
             continue  # a standard line (revenue, EPS, margins): read from tables and guidance instead
-        key = std if std.startswith("seg.") and member_of(label) else canonical(label)
+        tpl = current_template()
+        if std.startswith("seg.") and member_of(label):
+            key = std
+        elif std.startswith(("kpi.", "fin.")) and tpl and tpl.measure(std):
+            key = std  # the industry template's measure ("Paid members" for a retailer)
+        else:
+            key = canonical(label)
         if key.startswith("seg."):
             pass  # the company's own segment ("NVIDIA's Gaming revenue was $4.3 billion")
         elif not key.startswith("kpi.") and not (key.startswith("fin.") and family_of(key)):

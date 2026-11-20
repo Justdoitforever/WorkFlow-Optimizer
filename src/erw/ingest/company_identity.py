@@ -115,7 +115,9 @@ class CompanyIdentity:
         out: dict[str, str] = {}
         for n in (self.name, *self.former_names, *self.extra_names):
             raw = re.sub(r"\s*/[a-z]{2,4}/?\s*$", "", n.strip(), flags=re.I).rstrip(" .,")
-            for v in (raw, clean_name(n), *short_names(n)):
+            # a former name counts whole only: "Chemical" alone is a word, not JPMorgan's old name
+            short = short_names(n) if n == self.name or n not in self.former_names else [clean_name(n)]
+            for v in (raw, clean_name(n), *short):
                 if len(v) >= 2:
                     out.setdefault(v.lower(), v)
         return sorted(out.values(), key=lambda s: (-len(s), s.lower()))
@@ -260,6 +262,13 @@ def merge(primary: CompanyIdentity, extra: CompanyIdentity) -> CompanyIdentity:
     return CompanyIdentity(**out)
 
 
+TOTAL_LIKE = re.compile(
+    r"^(?:total\b.*|consolidated\b.*|net (?:sales|revenues?)|revenues?|sales|membership fees?|other|"
+    r"eliminations?|corporate(?: and other)?|all other|reconciling items)$",
+    re.I,
+)
+
+
 def segment_members(facts: list[dict[str, Any]]) -> tuple[str, ...]:
     """The company's segment / product / geography member names from Stage 3 facts (``co.segments.*``
     lines; labels like "Digital Media: Revenue" or "Data Center")."""
@@ -273,6 +282,8 @@ def segment_members(facts: list[dict[str, Any]]) -> tuple[str, ...]:
         label = str(f.get("line_label") or "")
         member = re.split(r"\s*[:|–—]\s*|\s+-\s+", label)[0].strip()
         member = re.sub(r"\s*\[member\]\s*$|\s+member$", "", member, flags=re.I)
+        if TOTAL_LIKE.match(member):
+            continue  # a total or a revenue type ("Net sales", "Membership fees"), not a business
         if 2 <= len(member) <= 60 and not re.search(r"\d{4}", member):
             out.setdefault(member.lower(), member)
     return tuple(out.values())

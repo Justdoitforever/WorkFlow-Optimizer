@@ -158,3 +158,21 @@ def test_identity_from_the_run_and_sec():
     assert got.members == ("Digital Media", "Digital Experience")
     offline = identity_from_payloads(parts, sec=False)
     assert offline.name == "Adobe" and offline.sic == "7372"
+
+
+def test_former_names_count_whole_and_totals_are_not_members():
+    jpm = ci.from_submissions(
+        {
+            "name": "JPMORGAN CHASE & CO",
+            "tickers": ["JPM"],
+            "formerNames": [{"name": "CHEMICAL BANKING CORP"}, {"name": "JPMORGAN CHASE & CO"}],
+        }
+    )
+    assert jpm.without_names("Chemical Banking net revenue") == "net revenue"
+    assert jpm.without_names("Chemical revenue") == "Chemical revenue"  # one word of an old name
+    assert jpm.without_names("JPMorgan NII") == "NII"
+    facts = [
+        {"line_item": "co.segments.a", "line_label": label}
+        for label in ("United States", "Net sales", "Membership fees", "Total international", "Canada")
+    ]
+    assert ci.segment_members(facts) == ("United States", "Canada")
