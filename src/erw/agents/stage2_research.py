@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
@@ -271,6 +272,7 @@ class Corpus:
 
     company: str = ""
     cik: str = ""
+    tickers: list[str] = field(default_factory=list)  # the company's own tickers, never a peer
     filing_url: str = ""
     filing_ref: str = ""  # "10-K filed 2026-02-25, accession ..."
     filing_date: str = ""
@@ -377,18 +379,69 @@ class PeerHit:
     sources: list[SourceRef] = field(default_factory=list)
 
 
-def resolve_peer(client: SecClient, cand: str, self_cik: str) -> tuple[str, str] | None:
+NAME_SUFFIXES = {
+    "inc",
+    "corp",
+    "corporation",
+    "co",
+    "com",
+    "company",
+    "ltd",
+    "llc",
+    "plc",
+    "holdings",
+    "group",
+    "the",
+    "sa",
+    "ag",
+    "nv",
+}
+
+
+def _words(text: str) -> list[str]:
+    return [w for w in (re.sub(r"[^a-z0-9&]", "", x) for x in text.lower().split()) if w]
+
+
+def common_words(*texts: str) -> set[str]:
+    """Words the text also uses in lower case ("new", "consumers"): ordinary words, not names."""
+    return {w for t in texts for w in re.findall(r"\b[a-z][a-z'\-]+\b", t)}
+
+
+def name_matches(cand: str, name: str, ticker: str, common: AbstractSet[str] = frozenset()) -> bool:
+    """Whether ``cand`` (a capitalised phrase from the text) names the company ``name`` / ``ticker``.
+
+    * A ticker only counts when written in capitals ("AMD"), so "Sam" (Sam's Club) is not SAM.
+    * The whole first word must match ("How" must not match "Howmet").
+    * If that word is an ordinary word the text also uses in lower case ("New competitors",
+      "Consumers may..."), the candidate must name the company fully: every word of a multi-word
+      candidate is in the name, or a one-word candidate is the whole name less "Inc", "Corp" etc.
+    """
+    if cand.isupper() and ticker.upper() == cand:
+        return True
+    cw, nw = _words(cand), _words(name)
+    if not cw or not nw or len(cw[0]) < 3 or cw[0] != nw[0]:
+        return False
+    if cw[0] not in common:
+        return True
+    if len(cw) > 1:
+        return set(cw) <= set(nw)
+    return cw == [w for w in nw if w not in NAME_SUFFIXES]
+
+
+def resolve_peer(
+    client: SecClient,
+    cand: str,
+    self_cik: str,
+    common: AbstractSet[str] = frozenset(),
+) -> tuple[str, str] | None:
     try:
         matches = client.search(cand)
     except SecError:
         return None
-    first = re.sub(r"[^a-z0-9&]", "", cand.lower().split()[0])
     for m in matches[:5]:
         if not m.ticker or m.cik == self_cik:
             continue
-        name_first = re.sub(r"[^a-z0-9&]", "", (m.name.lower().split() or [""])[0])
-        # whole first word must match ("How" must not match "Howmet"), or the ticker itself
-        if m.ticker.upper() == cand.upper() or (len(first) >= 3 and name_first == first):
+        if name_matches(cand, m.name, m.ticker, common):
             return m.ticker.upper(), m.name
     return None
 
@@ -402,6 +455,8 @@ def suggest_peers(client: SecClient | None, c: Corpus, pack: Pack, have: set[str
     for doc in c.docs:
         for s in cue_sentences(doc.text):
             passages.append((s, partial(doc_source, doc)))
+    own = {t.upper() for t in c.tickers}
+    common = common_words(*c.parts.values(), *(d.text for d in c.docs))
     if client is not None:
         seen: dict[str, tuple[str, str] | None] = {}
         for sentence, make in passages:
@@ -411,9 +466,9 @@ def suggest_peers(client: SecClient | None, c: Corpus, pack: Pack, have: set[str
                 if cand not in seen:
                     if len(seen) >= MAX_CANDIDATES:
                         continue
-                    seen[cand] = resolve_peer(client, cand, c.cik)
+                    seen[cand] = resolve_peer(client, cand, c.cik, common)
                 res = seen[cand]
-                if res is None or res[0] in have:
+                if res is None or res[0] in have or res[0] in own:
                     continue
                 hit = hits.setdefault(res[0], PeerHit(res[0], res[1]))
                 if not any(src.quote == sentence for src in hit.sources):
@@ -434,7 +489,7 @@ def suggest_peers(client: SecClient | None, c: Corpus, pack: Pack, have: set[str
         out.append(proposal("peers[]", peer, peer.reason, claim, 0.8 if "10-K" in kinds else 0.6))
     if not out:
         for t in pack.sample_peers:
-            if t in have or t == (c.company or "").upper():
+            if t in have or t in own:
                 continue
             peer = Peer(
                 ticker=t,
@@ -571,6 +626,8 @@ def build_corpus(
     notes: list[str] = []
     company = brief.get("company") or {}
     c = Corpus(company=company.get("name") or company.get("ticker") or "", cik=company.get("cik") or "")
+    if company.get("ticker"):
+        c.tickers.append(str(company["ticker"]).upper())
     profile = None
     query = company.get("cik") or company.get("ticker") or company.get("name")
     if client is not None and query:
@@ -580,6 +637,7 @@ def build_corpus(
             notes.append(f"EDGAR lookup failed: {exc}")
     if profile:
         c.company, c.cik = profile.name or c.company, profile.cik
+        c.tickers += [t.upper() for t in profile.tickers if t.upper() not in c.tickers]
         tenk = profile.latest("10-K", "20-F", "40-F")
         if tenk:
             c.filing_url, c.accession, c.filing_date = tenk.url, tenk.accession, tenk.filed

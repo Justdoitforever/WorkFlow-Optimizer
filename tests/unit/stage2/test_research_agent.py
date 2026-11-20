@@ -174,3 +174,30 @@ def test_keyword_counts_are_whole_word_with_plurals():
     assert count_mentions(risk, ["export control"]) == 2  # plural counted
     assert count_mentions("Our software and hardware.", ["war"]) == 0  # not inside other words
     assert find_sentence(risk, ["war"]) == ""
+
+
+def test_peer_names_need_a_real_match_not_an_ordinary_word():
+    from erw.agents.stage2_research import common_words, name_matches
+
+    common = common_words("New rivals emerge with new products; consumers may buy less. We hit the target.")
+    # ordinary words that start a sentence are not companies (seen on JPM's and KO's real 10-Ks)
+    assert not name_matches("New", "NEW PACIFIC METALS CORP", "NEWP", common)
+    assert not name_matches("Consumers", "CONSUMERS ENERGY CO", "CMS-PB", common)
+    # a ticker counts only when written in capitals: "Sam" (Sam's Club) is not SAM (Boston Beer)
+    assert not name_matches("Sam", "BOSTON BEER CO INC", "SAM", common)
+    assert name_matches("AMD", "ADVANCED MICRO DEVICES INC", "AMD", common)
+    assert not name_matches("How", "Howmet Aerospace Inc.", "HWM", common)
+    # proper names still match on their first word, and full names match even when the word is common
+    assert name_matches("Marvell", "Marvell Technology, Inc.", "MRVL", common)
+    assert name_matches("Target", "TARGET CORP", "TGT", common)
+    assert name_matches("New Relic", "NEW RELIC INC", "NEWR", common)
+
+
+def test_pack_peer_fallback_never_lists_the_company_itself():
+    from erw.agents.stage2_packs import pack_by_id
+    from erw.agents.stage2_research import Corpus, suggest_peers
+
+    c = Corpus(company="ADVANCED MICRO DEVICES INC", tickers=["AMD"])
+    props = suggest_peers(None, c, pack_by_id("semis_accelerated_compute"), set())
+    tickers = [p.proposed_value["ticker"] for p in props]
+    assert tickers and "AMD" not in tickers
