@@ -12,16 +12,16 @@ from typing import Any
 
 import plotly.graph_objects as go
 
-SERIES_1 = "#2a78d6"  # categorical slot 1 (blue)
-UP = "#2a78d6"  # diverging pole: above price / increase
-DOWN = "#e34948"  # diverging pole: below price / decrease
-MID = "#f0efec"  # diverging neutral midpoint
-INK = "#0e1a2b"
-INK_2 = "#52514e"
-MUTED = "#64748b"
-GRID = "#e2e8f0"
+SERIES_1 = "#1e4f8a"  # categorical slot 1 (blue)
+UP = "#1e4f8a"  # diverging pole: above price / increase
+DOWN = "#b3261e"  # diverging pole: below price / decrease
+MID = "#eef0f2"  # diverging neutral midpoint
+INK = "#10161d"
+INK_2 = "#5d6874"
+MUTED = "#8e98a3"
+GRID = "#e6e9ed"
 SURFACE = "#ffffff"
-FONT = "Inter, Segoe UI, system-ui, sans-serif"
+FONT = "Source Sans 3, Segoe UI, system-ui, sans-serif"
 
 METHOD_LABELS = {
     "dcf_perpetuity": "DCF, perpetuity growth",

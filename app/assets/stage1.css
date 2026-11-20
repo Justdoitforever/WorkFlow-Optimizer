@@ -1,6 +1,6 @@
 /* Stage 1 brief: company first, everything else optional with defaults (Issue: company-only start). */
 .erw-default-tag {
-  display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 999px; font-size: 11px;
+  display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: var(--erw-radius-pill); font-size: 11px;
   font-weight: 600; background: var(--erw-primary-soft); color: var(--erw-primary); vertical-align: middle;
 }
 .erw-optional { border: 1px solid var(--erw-border); border-radius: var(--erw-radius-sm); margin: 0 0 18px; }

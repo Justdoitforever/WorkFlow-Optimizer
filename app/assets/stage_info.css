@@ -1,7 +1,7 @@
 /* Stage header info pills (app/components/stage_info.py): details only on click. */
 .erw-info-pills { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .erw-info-pill {
-  display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 9px; border-radius: 999px;
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 9px; border-radius: var(--erw-radius-pill);
   border: 1px solid var(--erw-border); background: var(--erw-surface-2); color: var(--erw-text);
   font-size: 12px; font-weight: 600; cursor: pointer; line-height: 1.6;
 }

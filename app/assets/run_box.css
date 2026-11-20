@@ -1,7 +1,7 @@
 /* Research page run box (app/components/run_box.py): one search box to open a run or start one. */
 
 .erw-runbox-wrap { position: relative; }
-.erw-runbox.dash-dropdown { min-height: 44px; font-size: 14px; border-color: var(--erw-border-strong) !important; padding-right: 64px; }
+.erw-runbox.dash-dropdown { min-height: 44px; font-size: 15px; border-color: var(--erw-border-strong) !important; padding-right: 64px; }
 .erw-runbox.dash-dropdown:focus-visible,
 .erw-runbox.dash-dropdown[aria-expanded="true"] { border-color: var(--erw-primary) !important; box-shadow: 0 0 0 3px var(--erw-primary-soft); }
 .erw-kbd {
@@ -17,10 +17,10 @@
 .erw-runbox-note { flex: 0 0 auto; color: var(--erw-muted); font-size: 12px; }
 .erw-runbox-new { color: var(--erw-primary); }
 .erw-runbox-new .bi { color: var(--erw-primary); }
-.erw-runbox-head { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--erw-muted); }
+.erw-runbox-head { font-size: 12.5px; font-weight: 600; color: var(--erw-muted); }
 .erw-tick {
   flex: 0 0 auto; display: inline-grid; place-items: center; min-width: 46px; height: 22px; padding: 0 7px;
-  border-radius: 5px; background: var(--erw-ink); color: #fff; font-weight: 700; font-size: 11.5px; letter-spacing: 0.03em;
+  border-radius: var(--erw-radius-sm); background: var(--erw-ink); color: var(--erw-surface); font-weight: 700; font-size: 11.5px; letter-spacing: 0.03em;
 }
 /* Section headers are disabled options: show them as plain headings, not greyed-out choices. */
 .dash-dropdown-option:has(.erw-runbox-head) { opacity: 1 !important; cursor: default; padding-top: 10px; }

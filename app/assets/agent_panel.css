@@ -4,7 +4,7 @@
 .erw-ap-history { flex: 1 1 260px; font-size: 12.5px; padding-top: 4px; }
 .erw-ap-notes { margin: 4px 0 0; padding-left: 18px; font-size: 12.5px; color: var(--erw-warning); }
 .erw-ap-rerun {
-  display: inline-flex; align-items: center; margin-left: 8px; padding: 2px 10px; border-radius: 999px;
+  display: inline-flex; align-items: center; margin-left: 8px; padding: 2px 10px; border-radius: var(--erw-radius-pill);
   background: var(--erw-warning-soft); color: var(--erw-warning); font-weight: 600; font-size: 12px;
 }
 .erw-ap-learn:not(:empty) {
@@ -32,7 +32,7 @@
 .erw-ap-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12.5px; }
 .erw-ap-field-name { font-size: 12px; }
 .erw-ap-agent { margin-left: auto; font-size: 11.5px; }
-.erw-ap-status { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; padding: 1px 8px; border-radius: 999px; }
+.erw-ap-status { font-size: 12px; font-weight: 600; padding: 0 7px; border-radius: var(--erw-radius-pill); }
 .erw-ap-pending { background: var(--erw-warning-soft); color: var(--erw-warning); }
 .erw-ap-accepted { background: var(--erw-success-soft); color: var(--erw-success); }
 .erw-ap-edited { background: var(--erw-primary-soft); color: var(--erw-primary); }
@@ -42,7 +42,7 @@
 .erw-ap-evs { display: flex; flex-wrap: wrap; gap: 6px 10px; margin-top: 6px; font-size: 12px; }
 .erw-ap-ev { color: var(--erw-primary); }
 .erw-ap-goto {
-  border: 1px solid var(--erw-border-strong); background: var(--erw-surface-2); border-radius: 999px;
+  border: 1px solid var(--erw-border-strong); background: var(--erw-surface-2); border-radius: var(--erw-radius-pill);
   padding: 0 8px; font-size: 12px; color: var(--erw-ink-2); cursor: pointer;
 }
 .erw-ap-goto:hover { border-color: var(--erw-primary); color: var(--erw-primary); }

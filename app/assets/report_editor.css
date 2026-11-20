@@ -40,11 +40,11 @@
 
 /* claim highlights in the preview and Coverage */
 mark.erw-hl, span.erw-hl { padding: 0 2px; border-radius: 3px; color: inherit; }
-.erw-hl-reported_fact { background: #e3f4ee; box-shadow: inset 0 -2px 0 #0f7b5f; }
-.erw-hl-guidance { background: #e8efff; box-shadow: inset 0 -2px 0 #1d4ed8; }
-.erw-hl-consensus { background: #f1e9fe; box-shadow: inset 0 -2px 0 #7c3aed; }
-.erw-hl-analyst_assumption { background: #fdf3e2; box-shadow: inset 0 -2px 0 #b45309; }
-.erw-hl-analyst_judgment { background: #fce7f3; box-shadow: inset 0 -2px 0 #be185d; }
-.erw-hl-ai_generated { background: #eef1f5; box-shadow: inset 0 -2px 0 #64748b; }
+.erw-hl-reported_fact { background: var(--erw-success-soft); box-shadow: inset 0 -2px 0 var(--erw-claim-fact); }
+.erw-hl-guidance { background: var(--erw-primary-soft); box-shadow: inset 0 -2px 0 var(--erw-claim-guidance); }
+.erw-hl-consensus { background: #f1ecf7; box-shadow: inset 0 -2px 0 var(--erw-claim-consensus); }
+.erw-hl-analyst_assumption { background: var(--erw-warning-soft); box-shadow: inset 0 -2px 0 var(--erw-claim-assumption); }
+.erw-hl-analyst_judgment { background: #f7e9ef; box-shadow: inset 0 -2px 0 var(--erw-claim-judgment); }
+.erw-hl-ai_generated { background: var(--erw-stale-soft); box-shadow: inset 0 -2px 0 var(--erw-claim-ai); }
 .erw-hl-legend { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11.5px; margin: 0 0 12px; }
 .erw-hl-legend .erw-hl { padding: 1px 6px; }

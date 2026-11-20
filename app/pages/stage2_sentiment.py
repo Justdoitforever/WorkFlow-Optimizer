@@ -298,7 +298,7 @@ def _card(reader: Reader) -> html.Div:
             ),
             html.Div(id=sid_("msg"), className="erw-msg"),
             *compare_block,
-            dcc.Loading(html.Div(id=sid_("results"), className="mt-3"), type="dot", color="#1d4ed8"),
+            dcc.Loading(html.Div(id=sid_("results"), className="mt-3"), type="dot", color="#1e4f8a"),
             dcc.Store(id=sid_("store")),
         ],
         className="erw-card erw-sentiment",

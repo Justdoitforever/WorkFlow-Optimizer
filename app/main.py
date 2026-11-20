@@ -14,7 +14,10 @@ from app.registry import TABS
 from erw.config import settings
 
 DISCLAIMER = "Personal research for educational purposes only. Not investment advice."
-FONTS = "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+FONTS = (
+    "https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;500;600;700"
+    "&family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&display=swap"
+)
 
 
 def nav_id(tab_id: str) -> str:
@@ -116,7 +119,8 @@ def create_app() -> Dash:
 
 def main() -> None:
     cfg = settings()
-    create_app().run(host=cfg.host, port=cfg.port, debug=cfg.debug)
+    # Hot reload stays on in debug mode; the floating dev-tools bar is off (errors still reach the log).
+    create_app().run(host=cfg.host, port=cfg.port, debug=cfg.debug, dev_tools_ui=False)
 
 
 if __name__ == "__main__":
