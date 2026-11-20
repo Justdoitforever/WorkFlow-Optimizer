@@ -190,21 +190,42 @@ def _period(row: dict[str, Any], kind: str) -> tuple[str, str] | None:
     return None
 
 
+FILING_FORMS = ("10-K", "10-Q", "10-K/A", "10-Q/A", "20-F", "40-F")
+QUARTERLY_FORMS = ("10-Q", "10-Q/A")
+
+
+def _quarter_ends(gaap: dict[str, Any], quarters: int) -> list[str]:
+    """The company's latest ``quarters`` quarter ends, from every flow line item filed in a 10-Q.
+
+    Taken across all line items rather than from revenue alone: a company can keep tagging one revenue
+    concept for the fiscal year but stop using it in 10-Qs (JPMorgan's ``Revenues`` has no quarter after
+    2014), which would otherwise give quarter columns ten years old."""
+    ends: set[str] = set()
+    for _key, _label, concepts, kind, unit in LINE_ITEMS:
+        if kind != "flow":
+            continue
+        for concept in concepts:
+            for row in gaap.get(concept, {}).get("units", {}).get(unit, []):
+                if row.get("form") in QUARTERLY_FORMS and (_period(row, kind) or ("",))[0] == "Q":
+                    ends.add(row["end"])
+    return sorted(ends)[-quarters:] if quarters > 0 else []
+
+
 def extract(companyfacts: dict[str, Any], years: int = 4, quarters: int = 4) -> list[ReportedFact]:
     """Latest ``years`` fiscal years and ``quarters`` quarters (flows), and the balance sheet at each of
-    those fiscal year ends and at the latest quarter end (stocks)."""
+    those fiscal year ends and quarter ends (stocks)."""
     cik = companyfacts.get("cik", 0)
     gaap = companyfacts.get("facts", {}).get("us-gaap", {})
     out: list[ReportedFact] = []
-    quarter_ends: list[str] = []  # the company's latest quarter ends, set by the first flow item (revenue)
-    fy_ends: list[str] = []  # the company's latest fiscal year ends, set the same way
+    fy_ends: list[str] = []  # the company's latest fiscal year ends, set by the first flow item (revenue)
+    quarter_ends = _quarter_ends(gaap, quarters)
     for key, label, concepts, kind, unit in LINE_ITEMS:
         chosen: dict[tuple[str, str], ReportedFact] = {}
         for concept in concepts:
             rows = gaap.get(concept, {}).get("units", {}).get(unit, [])
             by_period: dict[tuple[str, str], list[dict[str, Any]]] = {}
             for row in rows:
-                if row.get("form") not in ("10-K", "10-Q", "10-K/A", "10-Q/A", "20-F", "40-F"):
+                if row.get("form") not in FILING_FORMS:
                     continue
                 p = _period(row, kind)
                 if p:
@@ -233,7 +254,6 @@ def extract(companyfacts: dict[str, Any], years: int = 4, quarters: int = 4) -> 
         facts = sorted(chosen.values(), key=lambda f: f.end)
         if not fy_ends and kind == "flow":
             fy_ends = [f.end for f in facts if f.period_type == "FY"][-years:]
-            quarter_ends = [f.end for f in facts if f.period_type == "Q"][-quarters:]
         # only the revenue fiscal years: a concept the company stopped tagging must not show stale years
         fy = [f for f in facts if f.period_type == "FY" and f.end in fy_ends]
         q = [f for f in facts if f.period_type == "Q" and f.end in quarter_ends]
@@ -243,9 +263,9 @@ def extract(companyfacts: dict[str, Any], years: int = 4, quarters: int = 4) -> 
             ytd = [f for f in facts if f.period_type == "YTD" and f.end == latest_q]
             q += ytd[-1:]
         if kind == "stock":
-            ends = set(fy_ends) or {f.end for f in facts}
-            inst = [f for f in facts if f.end in ends] + [f for f in facts if f.end == latest_q]
-            out.extend(dict.fromkeys(inst))  # each FY end + latest quarter end, deduplicated
+            # the balance sheet at every fiscal year end and every quarter end shown
+            ends = (set(fy_ends) or {f.end for f in facts}) | set(quarter_ends)
+            out.extend(f for f in facts if f.end in ends)
         else:
             out.extend(fy + q)
     return out

@@ -115,11 +115,50 @@ def test_extract_nvda_history(client):
     assert cfo[-1].period.startswith("6M") and cfo[-1].end == "2026-07-26"
     # the 10-for-1 split shows as a restated EPS
     assert any(f.key == "eps_diluted" and f.restated_from for f in facts)
-    # balance sheet at each fiscal year end shown (for the Stage 3 statement tabs) and the latest quarter end
+    # balance sheet at every fiscal year end and every quarter end shown (Stage 3 annual + quarterly tabs)
     ends = {f.end for f in facts if f.key == "total_assets"}
-    assert {"2026-01-25", "2026-07-26"} <= ends
-    assert ends <= {f.end for f in rev_fy} | {"2026-07-26"}
+    rev_q = {f.end for f in facts if f.key == "revenue" and f.period_type == "Q"}
+    assert {f.end for f in rev_fy} <= ends and rev_q <= ends
+    assert ends <= {f.end for f in rev_fy} | rev_q
+    for key in ("cash", "inventory", "receivables", "payables", "equity", "total_liabilities"):
+        assert {f.end for f in rev_fy} <= {f.end for f in facts if f.key == key}, key
     assert all(ok for _, ok, _ in balance_check(facts))
+
+
+def _row(start: str | None, end: str, val: float, form: str, filed: str) -> dict[str, object]:
+    row: dict[str, object] = {"end": end, "val": val, "form": form, "accn": f"acc-{end}", "filed": filed}
+    if start:
+        row["start"] = start
+    return row
+
+
+def test_quarters_come_from_recent_10qs_not_a_stale_revenue_concept():
+    """JPMorgan tags ``Revenues`` for the full year but stopped using it in 10-Qs in 2014; the quarter
+    columns (and quarterly balance sheets) must still be the latest quarters, not 2014."""
+    revenues = [
+        _row(f"{y}-01-01", f"{y}-12-31", 100.0 + y, "10-K", f"{y + 1}-02-15") for y in range(2020, 2026)
+    ]
+    revenues += [_row("2014-07-01", "2014-09-30", 25.0, "10-Q", "2014-11-01")]
+    net_rev = [_row("2026-04-01", "2026-06-30", 40.0, "10-Q", "2026-08-01")]
+    net_rev += [_row("2026-07-01", "2026-09-30", 41.0, "10-Q", "2026-11-01")]
+    assets = [
+        _row(None, e, 1000.0, "10-Q" if e.startswith("2026") else "10-K", "2026-11-01")
+        for e in ("2014-09-30", "2024-12-31", "2025-12-31", "2026-06-30", "2026-09-30")
+    ]
+    cf = {
+        "cik": 19617,
+        "facts": {
+            "us-gaap": {
+                "Revenues": {"units": {"USD": revenues}},
+                "NetIncomeLoss": {"units": {"USD": net_rev}},
+                "Assets": {"units": {"USD": assets}},
+            }
+        },
+    }
+    facts = extract(cf, years=2, quarters=2)
+    ta = sorted(f.end for f in facts if f.key == "total_assets")
+    assert ta == ["2024-12-31", "2025-12-31", "2026-06-30", "2026-09-30"]
+    assert not any(f.end.startswith("2014") for f in facts)
 
 
 def test_set_path_append():

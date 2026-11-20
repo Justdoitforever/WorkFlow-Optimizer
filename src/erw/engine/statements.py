@@ -316,37 +316,69 @@ def _put(rows: dict[str, Row], key: str, col: tuple[str, int, int], cell: Cell) 
         row.cells[col] = cell
 
 
+def _fy_ends(parsed: list[_Fact]) -> list[str]:
+    return sorted({f.parsed.end for f in parsed if f.parsed.kind == "FY" and f.parsed.end})
+
+
+def _column(p: Parsed, fy_ends: list[str]) -> Column | None:
+    """The statement column a period lands in, from the company's fiscal year ends."""
+    if p.kind == "FY":
+        fy = p.fy or date.fromisoformat(p.end or "1900-01-01").year
+        fy_end_of = {date.fromisoformat(e).year: e for e in fy_ends}
+        return Column("FY", fy, end=p.end or fy_end_of.get(fy, ""))
+    if p.kind in ("Q", "YTD"):
+        if p.fy and p.q:
+            return Column("Q", p.fy, p.q)
+        fy, q = _fiscal_position(p.end or "", fy_ends)
+        return Column("Q", fy, q, end=p.end or "")
+    if p.kind == "I":
+        if p.fy and not p.q:
+            return Column("FY", p.fy, end=p.end or "")
+        if p.fy and p.q:
+            return Column("Q", p.fy, p.q, end=p.end or "")
+        d = p.end or ""
+        if d in fy_ends:
+            return Column("FY", date.fromisoformat(d).year, end=d)
+        fy, q = _fiscal_position(d, fy_ends)
+        if q == 4 and not fy_ends:
+            return Column("FY", fy, end=d)
+        return Column("Q", fy, q, end=d)
+    return None
+
+
+def already_present(current: list[dict[str, Any]], candidates: list[dict[str, Any]]) -> list[bool]:
+    """For each candidate fact, whether ``current`` already holds a value for the same line item in the
+    same statement column, whatever its wording (``"Total assets" / "FY26 end (2026-01-25)"`` and
+    ``"total_assets" / "at 2026-01-25"`` are the same cell). Rejected facts don't count."""
+    cur = [f for f in _facts(current, include_proposed=True) if f.cell.status != "rejected"]
+    cand = _facts(candidates, include_proposed=True)
+    fy_ends = _fy_ends(cur + cand)
+    have = set()
+    for f in cur:
+        col = _column(f.parsed, fy_ends)
+        if col is not None:
+            have.add((f.key, f.parsed.kind == "I", col.key))
+    out = []
+    for c in candidates:
+        got = _facts([{**c, "status": "approved"}], include_proposed=True)
+        if not got:
+            out.append(False)
+            continue
+        col = _column(got[0].parsed, fy_ends)
+        out.append(col is not None and (got[0].key, got[0].parsed.kind == "I", col.key) in have)
+    return out
+
+
 def build(
     facts: list[dict[str, Any]], basis: str = "annual", include_proposed: bool = False
 ) -> dict[str, Statement]:
     """Statements for ``basis`` = annual | quarterly | ltm (annual columns plus a trailing-12-month
     column)."""
     parsed = _facts(facts, include_proposed)
-    fy_ends = sorted({f.parsed.end for f in parsed if f.parsed.kind == "FY" and f.parsed.end})
-    fy_end_of: dict[int, str] = {date.fromisoformat(e).year: e for e in fy_ends}
+    fy_ends = _fy_ends(parsed)
 
     def col_for(p: Parsed) -> Column | None:
-        if p.kind == "FY":
-            fy = p.fy or date.fromisoformat(p.end or "1900-01-01").year
-            return Column("FY", fy, end=p.end or fy_end_of.get(fy, ""))
-        if p.kind in ("Q", "YTD"):
-            if p.fy and p.q:
-                return Column("Q", p.fy, p.q)
-            fy, q = _fiscal_position(p.end or "", fy_ends)
-            return Column("Q", fy, q, end=p.end or "")
-        if p.kind == "I":
-            if p.fy and not p.q:
-                return Column("FY", p.fy, end=p.end or "")
-            if p.fy and p.q:
-                return Column("Q", p.fy, p.q, end=p.end or "")
-            d = p.end or ""
-            if d in fy_ends:
-                return Column("FY", date.fromisoformat(d).year, end=d)
-            fy, q = _fiscal_position(d, fy_ends)
-            if q == 4 and not fy_ends:
-                return Column("FY", fy, end=d)
-            return Column("Q", fy, q, end=d)
-        return None
+        return _column(p, fy_ends)
 
     annual: dict[tuple[str, int, int], Column] = {}
     quarterly: dict[tuple[str, int, int], Column] = {}

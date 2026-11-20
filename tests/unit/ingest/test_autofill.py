@@ -120,3 +120,40 @@ def _down(url, headers):
     from erw.ingest.sec import SecError
 
     raise SecError("Could not reach SEC EDGAR: offline")
+
+
+def test_history_agent_fills_missing_balance_sheet_years_only(client):
+    """A run whose Stage 3 was typed in by hand with only the latest balance sheet (the NVDA demo run)
+    gets proposals for the earlier year ends, and not for the cells it already has."""
+    from erw.domain.models import StageInput
+
+    src = "10-K FY26 accn 0001045810-26-000021"
+    payload = {
+        "facts": [
+            {
+                "line_item": "Total assets",
+                "period": "FY26 end (2026-01-25)",
+                "value": 206803.0,
+                "unit": "USD",
+                "scale": 1_000_000,
+                "source": src,
+                "status": "approved",
+            },
+            {
+                "line_item": "Revenue",
+                "period": "FY26",
+                "value": 215938.0,
+                "unit": "USD",
+                "scale": 1_000_000,
+                "source": src,
+                "status": "approved",
+            },
+        ]
+    }
+    inp = StageInput(inherited={"brief": {"company": {"ticker": "NVDA", "cik": "0001045810"}}})
+    props = HistoryAgent(client).propose(AgentContext("r", StageId.HISTORY, inp, payload))
+    rows = {p.proposed_value[0]["line_item"]: p.proposed_value for p in props if p.target_path == "facts[]"}
+    ta_ends = {r["period"] for r in rows["total_assets"]}
+    assert "at 2026-01-25" not in ta_ends
+    assert {"at 2022-01-30", "at 2023-01-29", "at 2024-01-28", "at 2025-01-26"} <= ta_ends
+    assert not any(r["period"] == "FY 2025-01-27..2026-01-25" for r in rows["revenue"])

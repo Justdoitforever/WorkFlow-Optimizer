@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from erw.agents.base import AgentContext, register
 from erw.domain.models import ClaimType, Evidence, Proposal, StageId
+from erw.engine.statements import already_present
 from erw.ingest.sec import COMPANYFACTS_URL, SecClient, SecError, default_client, pad_cik
 from erw.ingest.xbrl import ReportedFact, balance_check, extract
 
@@ -64,13 +65,14 @@ class HistoryAgent:
             facts = extract(client.companyfacts(cik), years=5, quarters=8)
         except SecError:
             return []
-        already = {
-            (r.get("line_item"), r.get("period")) for r in (ctx.current_payload or {}).get("facts", [])
-        }
+        current = list((ctx.current_payload or {}).get("facts", []))
+        already = {(r.get("line_item"), r.get("period")) for r in current}
+        # the same cell in other words (hand-entered "Total assets" / "FY26 end (2026-01-25)") counts too
+        present = already_present(current, [_fact_row(f) for f in facts])
         proposals: list[Proposal] = []
         by_item: dict[str, list[ReportedFact]] = {}
-        for f in facts:
-            if (f.key, f.period) not in already:
+        for f, have in zip(facts, present, strict=True):
+            if (f.key, f.period) not in already and not have:
                 by_item.setdefault(f.key, []).append(f)
         for items in by_item.values():
             unit = items[0].unit

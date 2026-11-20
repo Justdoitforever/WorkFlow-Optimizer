@@ -185,3 +185,19 @@ def test_quarterly_yoy_uses_four_quarters_back():
     i = labels.index("Q2 FY2027")
     assert yoy[i] == pytest.approx((rev["Q2 FY2027"] / rev["Q2 FY2026"] - 1) * 100)
     assert S.transform(q, "revenue", "pop", "quarterly")[1][i] != yoy[i]
+
+
+def test_already_present_matches_cells_across_wordings():
+    current = [
+        fact("Total assets", "FY26 end (2026-01-25)", 206_803),
+        fact("Revenue", "FY26", 215_938),
+        fact("Inventory", "FY25 end (2025-01-26)", 10_080, status="rejected"),
+    ]
+    candidates = [
+        fact("total_assets", "at 2026-01-25", 206_803),
+        fact("total_assets", "at 2025-01-26", 111_601),
+        fact("revenue", FY[2026], 215_938),
+        fact("revenue", FY[2025], 130_497),
+        fact("inventory", "at 2025-01-26", 10_080),
+    ]
+    assert S.already_present(current, candidates) == [True, False, True, False, False]
