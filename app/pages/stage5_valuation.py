@@ -942,8 +942,10 @@ def work_area() -> html.Div:
                         className="g-2 mt-2",
                     ),
                 ],
-                "Rates in %. Every input needs its own source; values still on “Default” fail the "
-                "sourcing check.",
+                "Rates in %. This stage owns the discount rate, capital structure and terminal value "
+                "(Stage 4 forecasts the cash flows). Every input needs its own source; values still on "
+                "“Default” fail the sourcing check. Cost of debt and terminal growth are checked "
+                "against the forecast's interest rate and final-year growth.",
             ),
             _section(
                 "Method weights (%)",

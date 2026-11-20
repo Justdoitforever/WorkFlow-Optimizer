@@ -1,13 +1,16 @@
-"""Stage 4 adjustable inputs: specs (ranges, steps, units), CAPM / WACC maths and payload helpers.
+"""Stage 4 adjustable inputs: specs (ranges, steps, units), payload helpers, and the shared CAPM / WACC
+maths for reading discount inputs.
 
-Two kinds of input live on the Stage 4 page:
+Stage 4 is the forecast, so its sliders are operating drivers only: forecast drivers per case (revenue
+growth path, margins, capex, D&A, working capital, operating tax rate, payout, interest rate on debt,
+interest on cash), written into ``assumptions`` and recomputed by ``erw.engine.forecast.recalc``, plus
+the case weights.
 
-* forecast drivers per case (revenue growth path, margins, capex, D&A, working capital, tax, payout,
-  interest), written into ``assumptions`` and recomputed by ``erw.engine.forecast.recalc``;
-* discount-rate and capital-structure inputs (risk-free, beta, ERP, size premium, cost of debt, tax
-  shield, target debt weight, terminal growth, exit multiple), stored in ``discount_inputs`` with the
-  same ``{value, source, claim_type}`` entries as Stage 5's ``erw.engine.valuation.DEFAULT_INPUTS`` so
-  Stage 5 can layer them under its own inputs; plus the case weights.
+The discount-rate, capital-structure and terminal-value inputs (risk-free, beta, ERP, size premium,
+marginal cost of debt and tax shield, target debt weight, terminal beta, terminal growth, exit multiple)
+belong to Stage 5, which prices the forecast: they are set on the Stage 5 page next to the WACC x growth
+sensitivity, and changing them does not reopen the forecast. Older forecasts may still carry them in
+``discount_inputs``; ``discount_inputs`` and ``rates`` read those, and Stage 5 layers them under its own.
 
 Values are stored as fractions (0.05 = 5%); specs carry a display ``scale`` (100 for percentages) so
 sliders and boxes show familiar numbers. Pure functions, no Dash.
@@ -44,8 +47,6 @@ GROUPS = {
     "margins": "Margins",
     "reinvestment": "Capex, D&A and working capital",
     "tax_capital": "Tax, payout and interest",
-    "discount": "Discount rate & capital structure",
-    "terminal": "Terminal value",
     "weights": "Case weights",
 }
 
@@ -106,7 +107,15 @@ SPECS: list[InputSpec] = [
         0.5,
         help="Receivables + inventory - payables, as % of revenue.",
     ),
-    InputSpec("tax_rate", "Effective tax rate", "tax_capital", 0, 40, 0.5),
+    InputSpec(
+        "tax_rate",
+        "Effective (operating) tax rate",
+        "tax_capital",
+        0,
+        40,
+        0.5,
+        help="Cash taxes in the forecast. The marginal rate for the debt tax shield is set in Stage 5.",
+    ),
     InputSpec(
         "payout_pct",
         "Buybacks + dividends % net income",
@@ -116,98 +125,17 @@ SPECS: list[InputSpec] = [
         1,
         help="Cash returned to shareholders; drives the cash balance and share count story.",
     ),
-    InputSpec("debt_rate", "Interest rate on debt", "tax_capital", 0, 15, 0.25),
-    InputSpec("cash_yield", "Interest earned on cash", "tax_capital", 0, 10, 0.25),
-    # discount rate & capital structure (one set for all cases)
     InputSpec(
-        "risk_free", "Risk-free rate (10-year government bond)", "discount", 0, 10, 0.05, per_case=False
-    ),
-    InputSpec(
-        "beta",
-        "Equity beta",
-        "discount",
-        0.3,
-        3.0,
-        0.05,
-        scale=1.0,
-        unit="",
-        per_case=False,
-        help="Regression or bottom-up (peer unlevered beta relevered).",
-    ),
-    InputSpec("erp", "Equity risk premium", "discount", 2, 10, 0.1, per_case=False),
-    InputSpec(
-        "size_premium",
-        "Size / company-specific premium",
-        "discount",
-        0,
-        6,
-        0.1,
-        per_case=False,
-        help="Optional add-on for small or idiosyncratic companies; 0 for large caps.",
-    ),
-    InputSpec(
-        "cost_of_debt",
-        "Pre-tax cost of debt",
-        "discount",
+        "debt_rate",
+        "Interest rate on debt",
+        "tax_capital",
         0,
         15,
-        0.05,
-        per_case=False,
-        help="Yield on the company's bonds or risk-free + credit spread.",
+        0.25,
+        help="The company's current borrowing cost, for interest expense. Stage 5 sets the marginal "
+        "cost of debt for WACC and checks it against this.",
     ),
-    InputSpec(
-        "tax_shield",
-        "Tax rate for the debt shield",
-        "discount",
-        0,
-        40,
-        0.5,
-        per_case=False,
-        help="Marginal tax rate; Stage 5 calls this tax_rate.",
-    ),
-    InputSpec(
-        "target_debt_weight",
-        "Target debt / (debt + equity)",
-        "discount",
-        0,
-        80,
-        0.5,
-        per_case=False,
-        help="Capital structure for WACC. Leave at the market weight Stage 5 computes, or set a target.",
-    ),
-    InputSpec(
-        "terminal_beta",
-        "Terminal (mature) beta",
-        "terminal",
-        0.5,
-        2.0,
-        0.05,
-        scale=1.0,
-        unit="",
-        per_case=False,
-        help="Beta drifts toward 1 as growth matures; sets the terminal WACC.",
-    ),
-    InputSpec(
-        "terminal_growth",
-        "Terminal growth rate",
-        "terminal",
-        0,
-        6,
-        0.1,
-        per_case=False,
-        help="Must stay below the terminal WACC.",
-    ),
-    InputSpec(
-        "exit_multiple",
-        "Exit multiple (EV / EBIT)",
-        "terminal",
-        3,
-        40,
-        0.5,
-        scale=1.0,
-        unit="x",
-        per_case=False,
-    ),
+    InputSpec("cash_yield", "Interest earned on cash", "tax_capital", 0, 10, 0.25),
     InputSpec("weight_base", "Base case weight", "weights", 0, 100, 5, per_case=False),
     InputSpec("weight_upside", "Upside case weight", "weights", 0, 100, 5, per_case=False),
     InputSpec("weight_downside", "Downside case weight", "weights", 0, 100, 5, per_case=False),
@@ -225,6 +153,7 @@ DRIVER_KEYS = (
     "debt_rate",
     "cash_yield",
 )
+# Discount-rate and terminal keys: Stage 5 inputs, read here only from older forecasts
 DISCOUNT_KEYS = (
     "risk_free",
     "beta",
@@ -322,23 +251,11 @@ def rates(
 
 
 def warnings(payload: dict[str, Any]) -> list[str]:
-    """Guard-rails shown next to the inputs (the Stage 4 approval rule enforces the terminal one)."""
-    inp = discount_inputs(payload)
-    r = rates(inp)
+    """Guard-rails shown next to the Stage 4 inputs (discount-rate checks are Stage 5's)."""
     out = []
-    g, tw = r["terminal_growth"], r["terminal_wacc"]
-    if g is not None and tw is not None and g >= tw:
-        out.append(
-            f"Terminal growth {g:.1%} is not below the terminal WACC {tw:.1%}: the perpetuity value breaks."
-        )
     weights = payload.get("case_weights") or {}
     if weights and abs(sum(weights.values()) - 1.0) > 1e-6:
         out.append(f"Case weights sum to {sum(weights.values()):.0%}, not 100%.")
-    rf, ke = _val(inp, "risk_free") or 0.0, r["cost_of_equity"] or 0.0
-    if ke > 0.20:
-        out.append(f"Cost of equity {ke:.1%} is unusually high (check beta, ERP and premium).")
-    if _val(inp, "cost_of_debt") is not None and (_val(inp, "cost_of_debt") or 0.0) < rf:
-        out.append("Pre-tax cost of debt is below the risk-free rate.")
     outliers = sorted(
         {
             a["driver"]
@@ -363,7 +280,7 @@ def _case_values(payload: dict[str, Any], case: str) -> dict[str, dict[str, floa
 def available(payload: dict[str, Any]) -> set[str]:
     """Keys that apply to this company's model (gross margin + opex, or EBIT margin)."""
     base = (payload.get("schedules") or {}).get("base") or {}
-    keys = set(DISCOUNT_KEYS) | {"weight_base", "weight_upside", "weight_downside"}
+    keys = {"weight_base", "weight_upside", "weight_downside"}
     if base:
         keys |= {"growth_y1", "growth_final"} | (set(required_drivers(base)) & set(DRIVER_KEYS))
     return keys
@@ -382,9 +299,6 @@ def read(payload: dict[str, Any], case: str) -> dict[str, float | None]:
         v = vals.get(k) or {}
         if periods and v:
             out[k] = v.get(periods[0])
-    inp = discount_inputs(payload)
-    for k in DISCOUNT_KEYS:
-        out[k] = _val(inp, STAGE5_KEY.get(k, k))
     weights = payload.get("case_weights") or DEFAULT_WEIGHTS
     for c in CASES:
         out[f"weight_{c}"] = weights.get(c, 0.0)
@@ -393,8 +307,8 @@ def read(payload: dict[str, Any], case: str) -> dict[str, float | None]:
 
 def write(payload: dict[str, Any], case: str, key: str, value: float | None) -> dict[str, Any]:
     """Payload with one input changed. Driver inputs set every forecast year of the case (revenue growth
-    fades linearly from the first-year to the final-year rate); discount inputs go to
-    ``discount_inputs``; case weights to ``case_weights``."""
+    fades linearly from the first-year to the final-year rate); case weights go to ``case_weights``.
+    Discount-rate and terminal keys are Stage 5's and are ignored here."""
     out = copy.deepcopy(payload)
     periods = ((out.get("schedules") or {}).get("base") or {}).get("periods") or []
     if key in ("growth_y1", "growth_final") and value is not None:
@@ -406,15 +320,6 @@ def write(payload: dict[str, Any], case: str, key: str, value: float | None) -> 
         return _set_driver(out, case, "revenue_growth", path)
     if key in DRIVER_KEYS and value is not None:
         return _set_driver(out, case, key, {p: value for p in periods})
-    if key in DISCOUNT_KEYS:
-        k5 = STAGE5_KEY.get(key, key)
-        inputs = dict(out.get("discount_inputs") or {})
-        prev = dict(DEFAULT_DISCOUNT.get(k5, {}))
-        prev.update(inputs.get(k5) or {})
-        prev.update(value=value, source=ANALYST_SOURCE if value is not None else prev.get("source", ""))
-        inputs[k5] = prev
-        out["discount_inputs"] = inputs
-        return out
     if key.startswith("weight_") and value is not None:
         weights = dict(out.get("case_weights") or DEFAULT_WEIGHTS)
         weights[key.removeprefix("weight_")] = value
@@ -455,7 +360,4 @@ def history_hint(payload: dict[str, Any], key: str) -> str:
         return (
             f"History: 3-yr avg {r['avg3']:.1%}, last {r['last']:.1%}, range {r['min']:.1%} to {r['max']:.1%}"
         )
-    if key in DISCOUNT_KEYS:
-        src = (discount_inputs(payload).get(STAGE5_KEY.get(key, key)) or {}).get("source", "")
-        return f"Source: {src}" if src else ""
     return ""

@@ -277,3 +277,31 @@ def test_size_premium_and_target_debt_weight():
     assert r["cost_of_equity"] == pytest.approx(0.04 + 1.2 * 0.05 + 0.02)
     assert r["debt_weight"] == pytest.approx(0.3)
     assert r["wacc"] == pytest.approx(0.7 * r["cost_of_equity"] + 0.3 * 0.05 * (1 - 0.21))
+
+
+# ------------------------------------------------------------------ inputs vs the forecast they value
+def _check_named(out, prefix):
+    return next(c for c in out["checks"] if c["name"].startswith(prefix))
+
+
+def test_cost_of_debt_checked_against_forecast_interest_rate():
+    f = forecast()
+    rate = v.forecast_driver(f, "debt_rate")[0]
+    near = v.compute(f, {**INPUTS, "cost_of_debt": {"value": rate + 0.01, "source": "s"}})
+    assert _check_named(near, "Cost of debt within")["status"] == "pass"
+    far = v.compute(f, {**INPUTS, "cost_of_debt": {"value": rate + 0.06, "source": "s"}})
+    assert _check_named(far, "Cost of debt within")["status"] == "fail"
+
+
+def test_terminal_growth_checked_against_final_year_growth():
+    f = forecast()
+    final = v.forecast_driver(f, "revenue_growth")[-1]
+    ok = v.compute(f, {**INPUTS, "terminal_growth": {"value": final, "source": "s"}})
+    assert _check_named(ok, "Terminal growth no higher")["status"] == "pass"
+    hot = v.compute(f, {**INPUTS, "terminal_growth": {"value": final + 0.02, "source": "s"}})
+    check = _check_named(hot, "Terminal growth no higher")
+    assert check["status"] == "fail" and "final forecast year" in check["detail"]
+
+
+def test_consistency_checks_skip_hand_built_forecasts():
+    assert v.consistency_checks(INPUTS, {"assumptions": []}, {}) == []

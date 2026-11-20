@@ -31,16 +31,22 @@ def payload() -> dict:
 
 # ------------------------------------------------------------------ slider <-> box
 def test_sync_box_wins_and_clamps():
-    assert disc.sync("risk_free", 4.5, 5.25, "box") == (5.25, 5.25)
-    assert disc.sync("risk_free", 4.5, 99, "box") == (10.0, 10.0)  # clamped to the 0-10% range
-    assert disc.sync("beta", 1.3, 9, "slider") == (1.3, 1.3)
-    assert disc.from_display("erp", "abc") is None and disc.from_display("erp", "") is None
+    assert disc.sync("capex_pct", 4.5, 5.25, "box") == (5.25, 5.25)
+    assert disc.sync("capex_pct", 4.5, 99, "box") == (30.0, 30.0)  # clamped to the 0-30% range
+    assert disc.sync("tax_rate", 21, 90, "slider") == (21.0, 21.0)
+    assert disc.from_display("da_pct", "abc") is None and disc.from_display("da_pct", "") is None
 
 
 def test_display_scale():
-    assert disc.to_display("erp", 0.055) == 5.5 and disc.from_display("erp", 5.5) == 0.055
-    assert disc.to_display("beta", 1.15) == 1.15 and disc.to_display("exit_multiple", 14.0) == 14.0
-    assert set(disc.marks("beta")) == {0.3, 1.65, 3.0}
+    assert disc.to_display("debt_rate", 0.055) == 5.5 and disc.from_display("debt_rate", 5.5) == 0.055
+    assert set(disc.marks("capex_pct")) == {0, 15, 30}
+
+
+def test_stage4_has_operating_inputs_only():
+    """Discount rate, capital structure and terminal value are Stage 5's inputs."""
+    assert not set(disc.DISCOUNT_KEYS) & set(disc.SPEC)
+    assert {"tax_rate", "debt_rate", "growth_final", "weight_base"} <= set(disc.SPEC)
+    assert set(disc.GROUPS) == {"revenue", "margins", "reinvestment", "tax_capital", "weights"}
 
 
 # ------------------------------------------------------------------ CAPM / WACC
@@ -70,13 +76,12 @@ def test_market_weight_used_when_no_target():
     assert disc.rates(disc.discount_inputs({}))["debt_weight"] == 0.0
 
 
-def test_terminal_growth_guard(payload):
-    bad = disc.write(payload, "base", "terminal_growth", 0.12)
-    assert any("Terminal growth" in w for w in disc.warnings(bad))
-    issues = STAGES[StageId.FORECAST].approval_issues(recalc(bad))
-    assert any("terminal growth" in i for i in issues)
-    ok = disc.write(payload, "base", "terminal_growth", 0.025)
-    assert not any("terminal growth" in i for i in STAGES[StageId.FORECAST].approval_issues(recalc(ok)))
+def test_discount_keys_are_not_written_at_stage4(payload):
+    out = disc.write(payload, "base", "terminal_growth", 0.12)
+    assert "discount_inputs" not in out or not out["discount_inputs"]
+    # a legacy forecast carrying a bad terminal growth no longer fails Stage 4 (Stage 5 checks it)
+    legacy = recalc({**payload, "discount_inputs": {"terminal_growth": {"value": 0.2}}})
+    assert not any("terminal growth" in i for i in STAGES[StageId.FORECAST].approval_issues(legacy))
 
 
 # ------------------------------------------------------------------ payload round trip + recompute
@@ -102,17 +107,6 @@ def test_growth_path_fades_linearly(payload):
     assert disc.read(out, "base")["growth_y1"] == 0.40
 
 
-def test_discount_inputs_use_stage5_shape(payload):
-    out = disc.write(payload, "base", "tax_shield", 0.25)
-    out = disc.write(out, "base", "beta", 1.4)
-    di = out["discount_inputs"]
-    assert di["tax_rate"]["value"] == 0.25 and di["beta"]["value"] == 1.4  # Stage 5 key names
-    assert di["beta"]["source"] == disc.ANALYST_SOURCE and di["beta"]["claim_type"] == "analyst_assumption"
-    assert disc.read(out, "base")["tax_shield"] == 0.25
-    cleared = disc.write(out, "base", "target_debt_weight", None)
-    assert cleared["discount_inputs"]["target_debt_weight"]["value"] is None
-
-
 def test_case_weights(payload):
     out = disc.write(payload, "base", "weight_base", 0.6)
     assert out["case_weights"] == {"base": 0.6, "upside": 0.25, "downside": 0.25}
@@ -121,40 +115,41 @@ def test_case_weights(payload):
 
 def test_available_inputs_follow_the_model(payload):
     keys = disc.available(payload)
-    assert {"gross_margin", "opex_pct", "growth_y1", "risk_free"} <= keys and "ebit_margin" not in keys
-    assert "growth_y1" not in disc.available({})  # no model yet: discount inputs only
+    assert {"gross_margin", "opex_pct", "growth_y1", "debt_rate"} <= keys and "ebit_margin" not in keys
+    assert "risk_free" not in keys
+    assert disc.available({}) == {"weight_base", "weight_upside", "weight_downside"}  # no model yet
 
 
 # ------------------------------------------------------------------ page helpers
 def test_page_values_and_apply(payload):
     sl, bx, hints = page.input_values(payload, "base")
     assert sl == bx and len(sl) == len(page.KEYS)
-    i = page.KEYS.index("risk_free")
-    assert sl[i] == 4.5 and "Treasury" in hints[i]
+    assert "risk_free" not in page.KEYS
     assert hints[page.KEYS.index("gross_margin")].startswith("History")
-    changed = page.apply_input(payload, "base", "erp", 5.5)
-    assert changed["discount_inputs"]["erp"]["value"] == 0.055
-    assert page.apply_input(payload, "base", "erp", None) is None
+    changed = page.apply_input(payload, "base", "debt_rate", 5.5)
+    debt = next(a for a in changed["assumptions"] if a["case"] == "base" and a["driver"] == "debt_rate")
+    assert set(debt["values"].values()) == {0.055}
+    assert page.apply_input(payload, "base", "debt_rate", None) is None
     styles = page.row_styles(payload)
     assert styles[page.KEYS.index("ebit_margin")] == {"display": "none"}
     text = json.dumps([c.to_plotly_json() for c in page.readout(payload)], default=str)
-    assert "Cost of equity" in text and "WACC" in text
+    assert "Stage 5" in text and "terminal growth" in text
 
 
 def test_stage4_readout_matches_stage5_wacc():
-    """Stage 5 layers Stage 4's discount_inputs under its own; both must give the same rates."""
+    """Older forecasts' discount_inputs: the shared reader and Stage 5's layering give the same rates."""
     from erw.engine import valuation as val
 
-    p = {}
-    for key, value in (
-        ("beta", 1.5),
-        ("size_premium", 0.01),
-        ("tax_shield", 0.25),
-        ("target_debt_weight", 0.2),
-        ("risk_free", 0.042),
-        ("terminal_beta", 1.1),
-    ):
-        p = disc.write(p, "base", key, value)
+    p = {
+        "discount_inputs": {  # a legacy forecast that still carries Stage 4 discount inputs
+            "beta": {"value": 1.5},
+            "size_premium": {"value": 0.01},
+            "tax_rate": {"value": 0.25},
+            "target_debt_weight": {"value": 0.2},
+            "risk_free": {"value": 0.042},
+            "terminal_beta": {"value": 1.1},
+        }
+    }
     mine = disc.rates(disc.discount_inputs(p))
     theirs = val.wacc_rates(val.merge_inputs({}, None, p["discount_inputs"]))
     for k in ("cost_of_equity", "after_tax_cost_of_debt", "debt_weight", "wacc", "terminal_wacc"):

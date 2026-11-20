@@ -49,7 +49,8 @@ MULTIPLES = {
 }
 WACC_KEYS = ("risk_free", "erp", "beta", "terminal_beta", "cost_of_debt", "tax_rate")
 OPTIONAL_RATE_KEYS = ("size_premium", "target_debt_weight")
-# discount-rate and terminal inputs a Stage 4 forecast may carry in ``discount_inputs``
+# discount-rate and terminal inputs. Stage 5 owns them; older Stage 4 forecasts may still carry them in
+# ``discount_inputs``, which ``merge_inputs`` layers under Stage 5's own inputs
 DISCOUNT_KEYS = (*WACC_KEYS, *OPTIONAL_RATE_KEYS, "terminal_growth", "exit_multiple", "exit_metric")
 TERMINAL_KEYS = ("terminal_growth", "exit_multiple", "exit_metric")
 TV_SHARE_LIMIT = 0.75
@@ -708,6 +709,52 @@ def _check(name: str, ok: bool, detail: str, overrides: dict[str, str]) -> dict[
     return {"name": name, "status": "fail", "detail": detail}
 
 
+# Stage 5 owns the discount-rate and terminal inputs; these tie them back to the Stage 4 forecast.
+COST_OF_DEBT_GAP = 0.03  # WACC pre-tax cost of debt vs the forecast's interest rate on debt
+TERMINAL_GROWTH_HEADROOM = 0.005  # terminal growth may exceed the final forecast year's growth by this
+
+
+def forecast_driver(forecast: dict[str, Any], driver: str, case: str = "base") -> list[float]:
+    """A Stage 4 driver's yearly values for one case, in forecast order (empty if not modelled)."""
+    for a in forecast.get("assumptions") or []:
+        if a.get("case") == case and a.get("driver") == driver:
+            return [float(v) for v in (a.get("values") or {}).values() if isinstance(v, int | float)]
+    return []
+
+
+def consistency_checks(
+    inp: dict[str, Any], forecast: dict[str, Any], ov: dict[str, str]
+) -> list[dict[str, Any]]:
+    """Valuation inputs against the forecast they value (skipped for hand-built forecasts)."""
+    out = []
+    debt_rate = forecast_driver(forecast, "debt_rate")
+    kd = _num(inp.get("cost_of_debt"))
+    if debt_rate and kd is not None:
+        gap = abs(kd - debt_rate[0])
+        out.append(
+            _check(
+                f"Cost of debt within {COST_OF_DEBT_GAP:.0%} of the forecast's interest rate on debt",
+                gap <= COST_OF_DEBT_GAP + 1e-9,
+                f"WACC pre-tax cost of debt {kd:.1%} vs Stage 4 interest rate {debt_rate[0]:.1%} "
+                "(marginal vs current borrowing cost).",
+                ov,
+            )
+        )
+    growth = forecast_driver(forecast, "revenue_growth")
+    g = _num(inp.get("terminal_growth"))
+    if growth and g is not None:
+        out.append(
+            _check(
+                "Terminal growth no higher than the forecast's final-year revenue growth",
+                g <= growth[-1] + TERMINAL_GROWTH_HEADROOM + 1e-9,
+                f"Terminal {g:.1%} vs final forecast year {growth[-1]:.1%}: growth should not speed up "
+                "after the explicit forecast.",
+                ov,
+            )
+        )
+    return out
+
+
 def checks(result: dict[str, Any], inp: dict[str, Any], forecast: dict[str, Any]) -> list[dict[str, Any]]:
     ov = {str(k): str(v) for k, v in (inp.get("check_overrides") or {}).items()}
     rates = result["rates"]
@@ -758,6 +805,7 @@ def checks(result: dict[str, Any], inp: dict[str, Any], forecast: dict[str, Any]
             ov,
         )
     )
+    out += consistency_checks(inp, forecast, ov)
     total = sum(_num(v) or 0.0 for v in (inp.get("method_weights") or {}).values())
     out.append(
         _check("Method weights sum to 100%", abs(total - 1) < 1e-6, f"Weights sum to {total:.0%}.", ov)

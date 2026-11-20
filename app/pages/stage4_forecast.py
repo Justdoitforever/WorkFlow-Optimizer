@@ -9,9 +9,11 @@ circular callback keeps everything in step:
   updated in the payload and the model recalculates
 
 * the analyst moves a slider or types in its box (revenue growth path, margins, capex, D&A, working
-  capital, tax, payout, interest, discount rate & capital structure, terminal value, case weights) ->
-  slider and box are synced, the input is written into the payload (erw.engine.discount) and the model
-  recalculates; computed cost of equity and WACC and the guard-rail warnings refresh
+  capital, operating tax rate, payout, interest, case weights) -> slider and box are synced, the input is
+  written into the payload (erw.engine.discount) and the model recalculates; guard-rail warnings refresh
+
+Discount rate, capital structure and terminal value are Stage 5 inputs (the forecast is the cash flows;
+Stage 5 prices them), so changing them never reopens the forecast.
 
 Press Save draft on the review-gate bar to keep the recalculated model.
 """
@@ -321,7 +323,7 @@ def inputs_panel() -> html.Div:
             html.Small(
                 "Drag a slider or type in its box. Driver sliders set every forecast year of the selected "
                 "case (revenue growth fades from the first-year to the final-year rate); fine-tune single "
-                "years in the grid below. Discount-rate inputs carry into Stage 5 as its starting WACC.",
+                "years in the grid below.",
                 className="erw-hint d-block mb-2",
             ),
             html.Div(id=f"{P}-wacc", className="erw-in-readout"),
@@ -333,31 +335,28 @@ def inputs_panel() -> html.Div:
 
 
 def readout(payload: dict[str, Any]) -> list[Any]:
-    """Computed cost of equity, after-tax cost of debt, WACC and terminal WACC."""
-    inp = disc.discount_inputs(payload)
-    r = disc.rates(inp)
-    target = (inp.get("target_debt_weight") or {}).get("value")
-    weight_note = (
-        f"debt weight {r['debt_weight']:.0%} (target)"
-        if target is not None
-        else "all-equity here; Stage 5 adds market weights from price and debt"
-    )
-    tiles = [
-        ("Cost of equity", f"{r['cost_of_equity']:.2%}", "risk-free + beta x ERP + premium"),
-        ("After-tax cost of debt", f"{r['after_tax_cost_of_debt']:.2%}", "pre-tax x (1 - tax shield)"),
-        ("WACC", f"{r['wacc']:.2%}", weight_note),
-        ("Terminal WACC", f"{r['terminal_wacc']:.2%}", "terminal beta"),
-    ]
+    """Pointer to where the discount rate and terminal value are set (Stage 5)."""
     return [
         html.Div(
             [
-                html.Div(t, className="erw-label"),
-                html.Div(v, className="erw-stat-value"),
-                html.Div(n, className="erw-stat-sub"),
+                html.Div(
+                    [
+                        html.I(className="bi bi-signpost-split me-1"),
+                        "Discount rate & terminal value: Stage 5",
+                    ],
+                    className="erw-label",
+                ),
+                html.Div(
+                    "This stage forecasts the cash flows. Risk-free rate, beta, equity risk premium, cost of "
+                    "debt, capital structure, terminal growth and exit multiple are set in Stage 5 "
+                    "(Valuation), next to the WACC x growth sensitivity. Stage 5 checks its cost of debt "
+                    "against the interest rate on debt here, and its terminal growth against your "
+                    "final-year growth.",
+                    className="erw-stat-sub",
+                ),
             ],
             className="erw-stat",
         )
-        for t, v, n in tiles
     ]
 
 
