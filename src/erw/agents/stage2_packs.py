@@ -154,6 +154,7 @@ PACKS: tuple[Pack, ...] = (
                 "Cloud providers' spending plans drive accelerator demand.",
                 "capital expenditure",
                 "cloud",
+                "hyperscaler",
                 direction="mixed",
                 category="demand",
             ),

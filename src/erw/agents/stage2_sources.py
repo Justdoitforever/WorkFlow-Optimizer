@@ -216,11 +216,19 @@ def text_fragment_url(url: str, quote: str) -> str:
 @dataclass(frozen=True)
 class UserDoc:
     input_id: str
-    kind: str  # chat | document | url | manual
+    kind: str  # chat | document | url | manual | sell_side_report | industry_report | earnings_call
     title: str
     text: str
     url: str
-    doc_type: str  # earnings_call | analyst_report | user_upload | url
+    doc_type: str  # earnings_call | analyst_report | industry_report | user_upload | url
+
+
+# Input kinds the analyst picks when adding a Stage 2 document -> document type (overrides ``classify``)
+KIND_DOC_TYPE = {
+    "sell_side_report": "analyst_report",
+    "industry_report": "industry_report",
+    "earnings_call": "earnings_call",
+}
 
 
 def classify(text: str) -> str:
@@ -232,6 +240,21 @@ def classify(text: str) -> str:
         for k in ("price target", "rating:", "overweight", "underweight", "initiat", "analyst certification")
     ):
         return "analyst_report"
+    if (
+        sum(
+            k in low
+            for k in (
+                "market size",
+                "cagr",
+                "addressable market",
+                "market share",
+                "forecast period",
+                "market research",
+            )
+        )
+        >= 2
+    ):
+        return "industry_report"
     return "user_upload"
 
 
@@ -245,16 +268,20 @@ def user_documents(user_inputs: list[dict[str, Any]], fetch: bool = True) -> lis
         if url:
             body = fetch_url_text(url) if fetch else ""
             title = urllib.parse.urlparse(url).netloc + urllib.parse.urlparse(url).path[:60]
-            docs.append(
-                UserDoc(u.get("input_id", ""), kind, title, body, url, classify(body) if body else "url")
-            )
+            doc_type = KIND_DOC_TYPE.get(kind) or (classify(body) if body else "url")
+            docs.append(UserDoc(u.get("input_id", ""), kind, title, body, url, doc_type))
         elif text.strip():
             first = text.strip().splitlines()[0][:80]
-            docs.append(UserDoc(u.get("input_id", ""), kind, first, text, "", classify(text)))
+            docs.append(
+                UserDoc(
+                    u.get("input_id", ""), kind, first, text, "", KIND_DOC_TYPE.get(kind) or classify(text)
+                )
+            )
     return docs
 
 
 __all__ = [
+    "KIND_DOC_TYPE",
     "LOCATORS",
     "SecError",
     "UserDoc",

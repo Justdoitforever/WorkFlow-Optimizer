@@ -43,6 +43,8 @@ WORK_AREAS = {
     StageId.VALUATION: stage5_valuation.work_area,
     StageId.VIEW: stage6_view.work_area,
 }
+# Stages whose work area places the "Add inputs" card itself (Stage 2: under the peer set).
+INPUTS_IN_WORK_AREA = {StageId.BUSINESS}
 # Stage-callback button actions: the panel's own, with the agent panel's bulk actions replacing the old
 # id-typing decision form and blanket accept-all (app/components/agent_panel.py).
 STAGE_ACTIONS = [a for a in ACTIONS if a not in agent_panel.REPLACED] + agent_panel.ACTIONS
@@ -156,7 +158,11 @@ def layout() -> html.Div:
                         className="erw-step",
                         selected_className="erw-step--selected",
                         children=[
-                            panel(s, WORK_AREAS[s]() if s in WORK_AREAS else None),
+                            panel(
+                                s,
+                                WORK_AREAS[s]() if s in WORK_AREAS else None,
+                                inputs_in_work_area=s in INPUTS_IN_WORK_AREA,
+                            ),
                             *([TOOLS[s]()] if s in TOOLS else []),
                         ],
                     )

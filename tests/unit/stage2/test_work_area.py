@@ -128,7 +128,10 @@ def test_work_area_callbacks_wire_to_existing_ids(db_url, monkeypatch):
     _factory.cache_clear()
     app = Dash(__name__, suppress_callback_exceptions=True)
     app.layout = html.Div(
-        [__import__("dash").dcc.Dropdown(id="research-run"), panel(StageId.BUSINESS, page.work_area())]
+        [
+            __import__("dash").dcc.Dropdown(id="research-run"),
+            panel(StageId.BUSINESS, page.work_area(), inputs_in_work_area=True),
+        ]
     )
     page.register_callbacks(app)
     ids = {json.dumps(i, sort_keys=True) if isinstance(i, dict) else i for i in _walk_ids(app.layout, [])}

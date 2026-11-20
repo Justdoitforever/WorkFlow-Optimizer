@@ -27,6 +27,7 @@ from typing import Any
 
 from erw.agents.base import AgentContext, register
 from erw.agents.stage2_packs import EXTERNAL_SCAN, INTERNAL_SCAN, Pack, PackItem, pack_by_id, pack_for_sic
+from erw.agents.stage2_reports import analyze, pack_names
 from erw.agents.stage2_sources import (
     LOCATORS,
     UserDoc,
@@ -300,6 +301,7 @@ def doc_claim(doc: UserDoc) -> ClaimType:
     return {
         "earnings_call": ClaimType.GUIDANCE,
         "analyst_report": ClaimType.ANALYST_JUDGMENT,
+        "industry_report": ClaimType.ANALYST_JUDGMENT,
     }.get(doc.doc_type, ClaimType.REPORTED_FACT if doc.url else ClaimType.ANALYST_ASSUMPTION)
 
 
@@ -641,6 +643,34 @@ def suggest_items(c: Corpus, pack: Pack, have: dict[str, set[str]]) -> list[Prop
     return out
 
 
+# ------------------------------------------------------------------ research reports
+def suggest_from_research(
+    c: Corpus, pack: Pack, have: dict[str, set[str]], notes: list[str]
+) -> list[Proposal]:
+    """Drivers, KPIs and talking points from the sell-side and industry reports the analyst added."""
+    skip = pack_names(pack) | have["driver_tree"] | have["kpis"]
+    skip |= have["external_factors"] | have["internal_factors"]
+    found = analyze(c.docs, pack, skip)
+    if not found.reports:
+        if c.docs:
+            notes.append(
+                "None of your inputs reads as a sell-side or industry report. Add reports with type "
+                "'Sell-side report' or 'Industry report' to get their drivers, KPIs and talking points."
+            )
+        return []
+    claim = ClaimType.ANALYST_JUDGMENT
+    out = [proposal("driver_tree[]", d, found.rationale[d.name], claim, 0.6) for d in found.drivers]
+    out += [proposal("kpis[]", k, found.rationale[k.name], claim, 0.6) for k in found.kpis]
+    out += [proposal("external_factors[]", f, found.rationale[f.factor], claim, 0.5) for f in found.external]
+    out += [proposal("internal_factors[]", g, found.rationale[g.factor], claim, 0.5) for g in found.internal]
+    notes.append(
+        f"Read {len(found.reports)} research report(s): {len(found.drivers)} driver(s), "
+        f"{len(found.kpis)} KPI(s) and {len(found.external) + len(found.internal)} talking point(s) "
+        "suggested from them."
+    )
+    return out
+
+
 # ------------------------------------------------------------------ agent
 def _names(payload: dict[str, Any], key: str, field_name: str) -> set[str]:
     return {str(x.get(field_name, "")).lower() for x in payload.get(key) or [] if isinstance(x, dict)}
@@ -748,6 +778,7 @@ class ResearchAgent:
         }
         props += suggest_peers(client, c, pack, {t.upper() for t in have["peers"]})
         props += suggest_items(c, pack, have)
+        props += suggest_from_research(c, pack, have, notes)
         if LLM_EXTRACTOR is not None:
             props += LLM_EXTRACTOR("\n\n".join(c.parts.values()), c.company)
         return AgentResult(props, notes, pack.pack_id)

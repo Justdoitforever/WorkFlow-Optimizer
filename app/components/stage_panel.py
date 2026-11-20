@@ -82,15 +82,6 @@ def _card(title: str, icon: str, children: list[Any], count: Any = None) -> html
     return html.Div([html.Div(head, className="erw-card-title"), *children], className="erw-card")
 
 
-def _select(kind: str, stage: StageId, values: tuple[str, ...], value: str) -> dbc.Select:
-    return dbc.Select(
-        id=pid(kind, stage),
-        value=value,
-        size="sm",
-        options=[{"label": v.replace("_", " ").capitalize(), "value": v} for v in values],
-    )
-
-
 def agent_panel_body(stage: StageId) -> list[Any]:
     """Contents of the agent panel (run agent, proposals with evidence, decisions). ``panel()`` places
     it in the collapsible under the stage header; the contents live in app/components/agent_panel.py."""
@@ -139,9 +130,74 @@ def agent_dropdown(stage: StageId) -> tuple[Any, Any]:
     return toggle, body
 
 
-def panel(stage: StageId, work_area: Any = None) -> html.Div:
+INPUTS_PLACEHOLDER = "Your own sources for this stage: a note, an article or report URL, pasted text or data"
+
+
+def inputs_card(
+    stage: StageId,
+    title: str = "Add inputs",
+    kinds: tuple[tuple[str, str], ...] = (
+        ("chat", "Chat"),
+        ("document", "Document"),
+        ("url", "Url"),
+        ("manual", "Manual"),
+    ),
+    placeholder: str = INPUTS_PLACEHOLDER,
+    extra: list[Any] | None = None,
+    hint: str = "",
+) -> html.Div:
+    """The "Add inputs" card: kind, text and the list of inputs added so far. ``panel()`` shows it under
+    the work area; a stage can place it inside its own work area instead (``inputs_in_work_area``).
+    ``extra`` goes above the text box (e.g. a file drop)."""
+    return _card(
+        title,
+        "bi-plus-circle",
+        [
+            *([html.Small(hint, className="erw-hint d-block mb-2")] if hint else []),
+            html.Div(
+                [
+                    html.Div(
+                        [
+                            html.Div(
+                                [
+                                    dbc.Select(
+                                        id=pid("uin-kind", stage),
+                                        value=kinds[0][0],
+                                        size="sm",
+                                        options=[{"label": label, "value": v} for v, label in kinds],
+                                    ),
+                                    _btn("add-input", stage, "Add", "bi-plus-lg", "primary"),
+                                ],
+                                className="d-flex gap-2 mb-2",
+                            ),
+                            *(extra or []),
+                            dcc.Textarea(
+                                id=pid("uin-text", stage),
+                                placeholder=placeholder,
+                                style={"height": "72px", "fontFamily": "var(--erw-font)"},
+                            ),
+                        ],
+                        className="erw-inputs-form",
+                    ),
+                    html.Div(
+                        [
+                            html.Span("Added so far", className="erw-label"),
+                            html.Ul(id=pid("uin-list", stage), className="erw-list"),
+                        ],
+                        className="erw-inputs-list",
+                    ),
+                ],
+                className="erw-inputs-grid",
+            ),
+        ],
+    )
+
+
+def panel(stage: StageId, work_area: Any = None, inputs_in_work_area: bool = False) -> html.Div:
     """``work_area``: optional stage-specific form shown in the center card. The raw payload JSON then
-    moves into a collapsed "Advanced" section; it stays the value the review gate saves."""
+    moves into a collapsed "Advanced" section; it stays the value the review gate saves.
+    ``inputs_in_work_area``: the work area places ``inputs_card(stage)`` itself (Stage 2: under the peer
+    set), so the panel leaves it out."""
     from app.components import inherited_view, table_editor, version_diff  # late: they import pid from here
 
     spec = STAGES[stage]
@@ -168,42 +224,7 @@ def panel(stage: StageId, work_area: Any = None) -> html.Div:
     ]
     head = html.Div(head_children, className="erw-card erw-stage-card")
 
-    inputs = _card(
-        "Add inputs",
-        "bi-plus-circle",
-        [
-            html.Div(
-                [
-                    html.Div(
-                        [
-                            html.Div(
-                                [
-                                    _select("uin-kind", stage, ("chat", "document", "url", "manual"), "chat"),
-                                    _btn("add-input", stage, "Add", "bi-plus-lg", "primary"),
-                                ],
-                                className="d-flex gap-2 mb-2",
-                            ),
-                            dcc.Textarea(
-                                id=pid("uin-text", stage),
-                                placeholder="Your own sources for this stage: a note, an article or report "
-                                "URL, pasted text or data",
-                                style={"height": "72px", "fontFamily": "var(--erw-font)"},
-                            ),
-                        ],
-                        className="erw-inputs-form",
-                    ),
-                    html.Div(
-                        [
-                            html.Span("Added so far", className="erw-label"),
-                            html.Ul(id=pid("uin-list", stage), className="erw-list"),
-                        ],
-                        className="erw-inputs-list",
-                    ),
-                ],
-                className="erw-inputs-grid",
-            ),
-        ],
-    )
+    inputs = None if inputs_in_work_area else inputs_card(stage)
 
     raw = dcc.Textarea(id=pid("payload", stage), style={"height": "460px" if work_area is None else "300px"})
     center = _card(
@@ -271,7 +292,7 @@ def panel(stage: StageId, work_area: Any = None) -> html.Div:
             head,
             html.Div(id=pid("plan", stage), className="erw-plan"),  # key questions (app/components/plan_view)
             html.Div(id=pid("msg", stage), className="erw-msg"),
-            html.Div([center, inputs], className="erw-workspace"),
+            html.Div([c for c in (center, inputs) if c is not None], className="erw-workspace"),
             inherited_view.section(stage),
             gate,
         ]

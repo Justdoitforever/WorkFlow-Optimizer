@@ -8,19 +8,23 @@ and a **Sources** tab listing every source behind those items. A source entry of
 * **Show in app**: switches to Items and highlights the exact peer, driver, KPI or factor it supports.
 
 Suggestions come from ``erw.agents.stage2_research`` (latest 10-K on SEC EDGAR, the analyst's own
-inputs, the industry pack) as proposals; nothing is approved automatically. Accept, reject, add and
+inputs, the industry pack) as proposals; nothing is approved automatically. The "Research reports & other
+inputs" card sits directly under the peer set: sell-side and industry reports added there are read by
+``erw.agents.stage2_reports`` for the drivers, KPIs and talking points behind their valuations, which are
+suggested into the sections below it. Accept, reject, add and
 remove save the Stage 2 draft straight away; Approve stays on the review-gate bar.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 from typing import Any
 
 import dash_bootstrap_components as dbc
 from dash import ALL, MATCH, ClientsideFunction, Input, Output, State, ctx, dcc, html, no_update
 
-from app.components.stage_panel import gate_view, pid, proposals_view
+from app.components.stage_panel import gate_view, inputs_card, pid, proposals_view
 from app.services import workflow
 from erw.agents import stage2_research  # noqa: F401  (registers the Stage 2 research agent)
 from erw.agents.base import AgentContext
@@ -46,28 +50,31 @@ SECTIONS: dict[str, tuple[str, str, tuple[str, ...], str]] = {
         "Revenue & cost drivers",
         "bi-diagram-3",
         ("driver_tree",),
-        "Industry-level drivers from the "
-        "industry pack; marked company-level where the company's own filings use them.",
+        "Industry-level drivers from the industry pack, marked company-level where the company's own "
+        "filings use them, plus the drivers your research reports build their estimates on.",
     ),
     "kpis": (
         "KPIs to track",
         "bi-speedometer2",
         ("kpis",),
-        "What to monitor each quarter, with the unit and why it matters.",
+        "What to monitor each quarter, with the unit and why it matters; research reports add the metrics "
+        "they value the stock on.",
     ),
     "factors": (
         "External & internal factors",
         "bi-globe2",
         ("external_factors", "internal_factors"),
         "External: from Item 1A Risk Factors and the pack, with how often the 10-K names them. Internal: "
-        "strategy, capacity, concentration, management, capital allocation.",
+        "strategy, capacity, concentration, management, capital allocation. Research talking points "
+        "(thesis, risks, catalysts) are filed under the factor they are about.",
     ),
 }
 LIST_SECTION = {lst: sec for sec, (_, _, lists, _) in SECTIONS.items() for lst in lists}
 SOURCE_LABEL = {
     "10-K": "10-K",
     "earnings_call": "Earnings call",
-    "analyst_report": "Analyst report",
+    "analyst_report": "Sell-side report",
+    "industry_report": "Industry report",
     "user_upload": "Your document",
     "url": "Web page",
     "industry_pack": "Industry pack",
@@ -483,6 +490,63 @@ def render_sections(payload: dict[str, Any], proposals: list[dict[str, Any]]) ->
     return cards
 
 
+# Stage 2 input kinds: research reports first (erw.agents.stage2_sources.KIND_DOC_TYPE)
+INPUT_KINDS = (
+    ("sell_side_report", "Sell-side report"),
+    ("industry_report", "Industry / market report"),
+    ("earnings_call", "Earnings call"),
+    ("document", "Other document"),
+    ("url", "URL"),
+    ("chat", "Note"),
+)
+
+
+def research_inputs() -> html.Div:
+    """Add-inputs card for Stage 2, placed directly under the peer set."""
+    drop = html.Div(
+        [
+            dcc.Upload(
+                id=sid("upload"),
+                children=html.Div(
+                    [
+                        html.I(className="bi bi-file-earmark-arrow-up"),
+                        html.Span(" Drop a .pdf or .txt report, or click to choose"),
+                    ]
+                ),
+                accept=".pdf,.txt,.md",
+                className="erw-drop",
+            ),
+            html.Div(id=sid("upload-msg"), className="erw-hint"),
+        ],
+        className="mb-2",
+    )
+    return inputs_card(
+        STAGE,
+        title="Research reports & other inputs",
+        kinds=INPUT_KINDS,
+        placeholder="Paste a sell-side or industry report (or its URL), then Add. Pick the type above.",
+        extra=[drop],
+        hint="Add professional sell-side research and industry or market research. Suggest from sources "
+        "reads them for the drivers, KPIs and talking points behind their valuations and adds them to "
+        "the sections below, each citing the passage it came from.",
+    )
+
+
+def decode_upload(contents: str, filename: str) -> str:
+    """Text of an uploaded report: PDF pages via pypdf, else UTF-8 text. The file name is the first line,
+    so the input is listed (and cited) by it."""
+    data = base64.b64decode(contents.split(",", 1)[1])
+    if filename.lower().endswith(".pdf"):
+        from io import BytesIO
+
+        from pypdf import PdfReader
+
+        text = "\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(data)).pages)
+    else:
+        text = data.decode("utf-8", errors="replace")
+    return f"{filename}\n\n{text.strip()}"
+
+
 def work_area() -> html.Div:
     return html.Div(
         [
@@ -497,7 +561,7 @@ def work_area() -> html.Div:
                     ),
                     html.Small(
                         "Reads the latest 10-K on SEC EDGAR (Business, Competition, Risk Factors, MD&A) "
-                        "and the transcripts, analyst reports and URLs you add under Add inputs. Licensed "
+                        "and the research reports, transcripts and URLs you add under the peer set. Licensed "
                         "transcripts and sell-side research are used only when you add them yourself.",
                         className="erw-hint",
                     ),
@@ -506,7 +570,9 @@ def work_area() -> html.Div:
             ),
             dcc.Loading(html.Div(id=sid("msg")), type="dot"),
             dcc.Store(id=sid("tick"), data=0),
-            html.Div(id=sid("sections"), children=render_sections({}, [])),
+            html.Div(id=sid("sections-peers"), children=render_sections({}, [])[:1]),
+            research_inputs(),
+            html.Div(id=sid("sections"), children=render_sections({}, [])[1:]),
         ],
         className="erw-s2",
     )
@@ -536,13 +602,35 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     payload_id = pid("payload", STAGE)
 
     @app.callback(
+        Output(sid("sections-peers"), "children"),
         Output(sid("sections"), "children"),
         Input(payload_id, "value"),
         Input(sid("tick"), "data"),
         State("research-run", "value"),
     )
     def _render(payload_text, _tick, run_id):  # type: ignore[no-untyped-def]
-        return render_sections(_payload(payload_text) or {}, _proposals(run_id))
+        cards = render_sections(_payload(payload_text) or {}, _proposals(run_id))
+        return cards[:1], cards[1:]
+
+    @app.callback(
+        Output(pid("uin-text", STAGE), "value"),
+        Output(pid("uin-kind", STAGE), "value"),
+        Output(sid("upload-msg"), "children"),
+        Input(sid("upload"), "contents"),
+        State(sid("upload"), "filename"),
+        State(pid("uin-kind", STAGE), "value"),
+        prevent_initial_call=True,
+    )
+    def _upload(contents, filename, kind):  # type: ignore[no-untyped-def]
+        if not contents:
+            return no_update, no_update, no_update
+        try:
+            text = decode_upload(contents, filename or "report.txt")
+        except Exception as exc:  # noqa: BLE001 - shown to the analyst
+            return no_update, no_update, f"Could not read {filename}: {exc}"
+        if kind in ("url", "chat"):
+            kind = "sell_side_report"
+        return text, kind, f"Loaded {filename} ({len(text):,} characters). Check the type, then press Add."
 
     @app.callback(
         Output(payload_id, "value", allow_duplicate=True),
