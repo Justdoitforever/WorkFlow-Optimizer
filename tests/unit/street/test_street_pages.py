@@ -107,3 +107,20 @@ def test_layout_order_mapping():
     out_ids = [{"id": {"key": "y"}}, {"id": {"key": "x"}}]
     assert street_chip.in_layout_order(["x", "y"], views, out_ids) == (["b", "a"], ["cb", "ca"], ["bb", "ba"])
     assert cons.STAGE4  # keys exist
+
+
+def test_target_panel_labels_mean_or_median_by_what_the_source_gives():
+    mean_only = {
+        "broker": "Bloomberg consensus",
+        "source_kind": "aggregator",
+        "price_target": 300.0,
+        "low": 200.0,
+        "high": 400.0,
+        "n_analysts": 30,
+        "report_date": "2026-11-18",
+    }
+    panel = _text(s5.street_targets({}, [mean_only], AS_OF))
+    assert "Street mean target" in panel and "mean of 30 analysts" in panel
+    with_median = {**mean_only, "broker": "S&P Capital IQ consensus", "median": 300.0}
+    panel = _text(s5.street_targets({}, [with_median], AS_OF))
+    assert "Street median target" in panel and "median of 30 analysts" in panel

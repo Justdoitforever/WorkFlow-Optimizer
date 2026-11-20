@@ -160,6 +160,12 @@ def _money(v: Any) -> str:
     return "-" if v is None else f"${v:,.0f}"
 
 
+def _pt_stat(v: dict[str, Any]) -> str:
+    """Whether an aggregate's price target is the analysts' median or their mean."""
+    m, pt = v.get("median"), v.get("price_target")
+    return "median" if m is not None and pt is not None and abs(float(m) - float(pt)) < 1e-9 else "mean"
+
+
 def targets_panel(tv: cons.TargetsView, user_value: float | None, price: float | None) -> html.Div:
     """Stage 5: brokers' price targets, ratings and valuation methods next to the analyst's own value."""
     latest = tv.latest
@@ -207,7 +213,7 @@ def targets_panel(tv: cons.TargetsView, user_value: float | None, price: float |
                     html.Td(
                         (v.get("valuation_method") or "-")
                         if v.get("source_kind") != "aggregator"
-                        else f"{'median' if cons.agg_rank(str(v.get('broker'))) < 2 else 'mean'} of "
+                        else f"{_pt_stat(v)} of "
                         f"{v.get('n_analysts') or '?'} analysts; "
                         f"range {_money(v.get('low'))} to {_money(v.get('high'))}"
                     ),
@@ -242,7 +248,11 @@ def targets_panel(tv: cons.TargetsView, user_value: float | None, price: float |
     if agg and not brokers:
         lo, hi = agg[0].get("low") or lo, agg[0].get("high") or hi
         s["median"] = agg[0].get("median") or s["median"]
-        lead = ("Street median target", f"{agg[0].get('n_analysts') or '?'} analysts, {agg[0].get('broker')}")
+        stat = "median" if agg[0].get("median") is not None else _pt_stat(agg[0])
+        lead = (
+            f"Street {stat} target",
+            f"{agg[0].get('n_analysts') or '?'} analysts, {agg[0].get('broker')}",
+        )
     tiles = [
         (lead[0], _money(s["median"]), lead[1]),
         ("Range", f"{_money(lo)} – {_money(hi)}", ""),
