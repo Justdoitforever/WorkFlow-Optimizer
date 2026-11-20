@@ -374,3 +374,21 @@ def test_detection_for_dissimilar_companies():
         * (1 + cases["revenue_growth"]["values"]["FY2026E"]),
         rel=1e-3,
     )
+
+
+def test_grid_leaves_tree_owned_rows_alone(facts_payload):
+    """Rows compiled from a driver tree are greyed and labelled in the grid, and grid edits to them are
+    ignored (they would be overwritten on recalc); the revenue build is where they change."""
+    from app.pages import stage4_forecast as page
+
+    payload = json.loads(json.dumps(facts_payload))
+    for a in payload["assumptions"]:
+        if a["case"] == "base" and a["driver"] == "revenue_growth":
+            a["method"] = "Driver tree: units x price"
+    rows, _ = page.grid_rows(payload, "base")
+    g = next(r for r in rows if r["driver"] == "revenue_growth")
+    assert g["tree"] == "yes" and "revenue build" in g["label"]
+    g["FY2027E"] = 99.0
+    out = page.apply_grid(payload, "base", rows)
+    a = next(x for x in out["assumptions"] if x["case"] == "base" and x["driver"] == "revenue_growth")
+    assert a["values"]["FY2027E"] != 0.99

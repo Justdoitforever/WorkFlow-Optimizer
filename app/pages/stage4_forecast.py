@@ -148,6 +148,13 @@ def driver_scale(driver: str, base: dict[str, Any] | None = None) -> float:
     return SCALE.get(model3.spec(driver, base).kind, 1.0)
 
 
+TREE_METHOD = "Driver tree"  # rows a driver tree compiles (erw.engine.driver_tree); edited there, not here
+
+
+def _tree_owned(a: dict[str, Any]) -> bool:
+    return str(a.get("method") or "").startswith(TREE_METHOD)
+
+
 def grid_rows(payload: dict[str, Any], case: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """DataTable rows (display units: % for rates, days, $M, $) and columns for one case, ordered as the
     model is built (revenue, costs, capital assets, working capital, financing)."""
@@ -173,9 +180,12 @@ def grid_rows(payload: dict[str, Any], case: str) -> tuple[list[dict[str, Any]],
         row: dict[str, Any] = {
             "driver": d,
             "group": model3.GROUP_LABELS.get(sp.group, ""),
-            "label": ("⚠ " if a.get("is_outlier") else "") + sp.label,
+            "label": ("⚠ " if a.get("is_outlier") else "")
+            + sp.label
+            + (" (set in the revenue build)" if _tree_owned(a) else ""),
             "unit": UNIT.get(sp.kind, "%"),
             "method": a.get("method") or "",
+            "tree": "yes" if _tree_owned(a) else "",
             "justification": a.get("outlier_justification", ""),
         }
         for p in periods:
@@ -201,7 +211,7 @@ def apply_grid(payload: dict[str, Any], case: str, rows: list[dict[str, Any]]) -
     edits = {r["driver"]: r for r in rows}
     assumptions = []
     for a in out.get("assumptions", []):
-        if a.get("case") == case and a.get("driver") in edits:
+        if a.get("case") == case and a.get("driver") in edits and not _tree_owned(a):
             r = edits[a["driver"]]
             a = dict(a)
             scale = driver_scale(a["driver"], base)
@@ -876,6 +886,14 @@ def work_area() -> html.Div:
                 style_data_conditional=[
                     {"if": {"column_id": c}, "color": "#5d6874", "backgroundColor": "#f5f6f8"}
                     for c in ("group", "unit", "method")
+                ]
+                + [
+                    {
+                        "if": {"filter_query": '{tree} = "yes"'},
+                        "color": "#5d6874",
+                        "backgroundColor": "#f5f6f8",
+                        "fontStyle": "italic",
+                    }
                 ],
                 style_header={"fontWeight": "600"},
                 css=[
