@@ -117,3 +117,90 @@ def test_segments_lines_values_and_checks():
     labels_shown = [(r.label, r.depth) for r in st.rows]
     assert ("Data Center", 1) in labels_shown and ("Compute", 2) in labels_shown
     assert st.row(dc.line_id).value(st.columns[-1]) == 115_000  # type: ignore[union-attr]
+
+
+# ------------------------------------------------------------------ stable, company-specific order
+DA = "us-gaap:DepreciationDepletionAndAmortization"
+OTHER = "us-gaap:SegmentReportingOtherItemAmount"
+OPINC = "us-gaap:OperatingIncomeLoss"
+
+
+def seg_report(*concepts):
+    """Two reportable segments, measures tagged in the given order (as in the company's segment note)."""
+    facts = []
+    for c in (REV, *concepts):
+        facts += [
+            fact(c, "x:AMember", 10e9, axis=SEGMENT, marker=True),
+            fact(c, "x:BMember", 4e9, axis=SEGMENT, marker=True),
+        ]
+    return report(*facts)
+
+
+def headings(seg):
+    return [ln.concept for ln in seg.lines if ln.style == "heading"]
+
+
+def test_extra_measures_follow_the_company_s_own_order():
+    # NVDA-like: D&A then "other segment items"; another company tags them the other way round
+    nvda = segments([seg_report(OPINC, DA, OTHER)], {}, ["2025-01-26"], [], 1)
+    other = segments([seg_report(OTHER, OPINC, DA)], {}, ["2025-01-26"], [], 1)
+    assert headings(nvda) == [REV, OPINC, DA, OTHER]
+    # revenue and the common P&L measures keep their analytical order; the company's own extras follow it
+    assert headings(other) == [REV, OPINC, OTHER, DA]
+
+
+def test_bank_segments_get_bank_measures_and_ratios():
+    bank = report(
+        *[
+            fact(c, m, v, axis=SEGMENT, marker=True, unit=u)
+            for c, u, vals in (
+                ("us-gaap:RevenuesNetOfInterestExpense", "USD", (70e9, 60e9)),
+                ("us-gaap:InterestIncomeExpenseNet", "USD", (55e9, 25e9)),
+                ("us-gaap:NoninterestExpense", "USD", (35e9, 30e9)),
+                ("us-gaap:NetIncomeLoss", "USD", (20e9, 21e9)),
+                ("jpm:ReturnOnEquity", "pure", (0.34, 0.20)),
+            )
+            for m, v in zip(("jpm:CCBMember", "jpm:CIBMember"), vals, strict=True)
+        ]
+    )
+    seg = segments([bank], {}, ["2025-01-26"], [], 19617)
+    assert headings(seg) == [
+        "us-gaap:RevenuesNetOfInterestExpense",
+        "us-gaap:InterestIncomeExpenseNet",
+        "us-gaap:NoninterestExpense",
+        "us-gaap:NetIncomeLoss",
+        "jpm:ReturnOnEquity",
+    ]
+    assert {ln.style for ln in seg.lines if ln.concept == "jpm:ReturnOnEquity" and ln.member} == {"ratio"}
+
+
+def test_equal_members_keep_the_filing_s_order():
+    rep = report(
+        fact(REV, "x:ZuluMember", 5e9),
+        fact(REV, "x:AlphaMember", 5e9),
+        fact(REV, "x:MikeMember", 9e9),
+    )
+    seg = segments([rep], {}, ["2025-01-26"], [], 1)
+    assert [ln.member for ln in seg.lines if ln.member] == ["x:MikeMember", "x:ZuluMember", "x:AlphaMember"]
+
+
+def test_segment_lines_are_the_same_under_any_hash_seed():
+    """The order used to depend on Python's per-process string hashing (a set of concept names)."""
+    import os
+    import subprocess
+    import sys
+
+    code = (
+        "from tests.unit.stage3.test_segments import seg_report, DA, OTHER, OPINC;"
+        "from erw.ingest.segments import segments;"
+        "seg = segments([seg_report(OTHER, DA, OPINC, 'x:Thing', 'x:Widget')], {}, ['2025-01-26'], [], 1);"
+        "print('|'.join(ln.line_id for ln in seg.lines))"
+    )
+    outs = set()
+    for seed in ("0", "1", "2", "123", "4242"):
+        env = {**os.environ, "PYTHONHASHSEED": seed}
+        res = subprocess.run(
+            [sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True
+        )
+        outs.add(res.stdout.strip())
+    assert len(outs) == 1 and outs.pop()

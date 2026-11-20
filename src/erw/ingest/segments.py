@@ -13,6 +13,13 @@ fact when, apart from the "operating segments" marker (``srt:ConsolidationItemsA
 
 Only members with a figure for the latest fiscal year are kept (no discontinued members), largest first;
 members labelled "total" are kept as subtotals. Revenue lines are checked against total revenue.
+
+Which axes, members and measures appear comes from each company's own filings, so a bank, a retailer and a
+chip maker each get their own lines. The order is stable from run to run and follows the company. Revenue
+and the common P&L measures come in ``SEGMENT_MEASURES`` order, and the company's other segment measures
+(NVDA depreciation and "other segment items", JPM return on equity) come in the order its latest annual
+report tags them (``presented_order``). Members are ordered by size, then the same filing order, then by
+name, so nothing depends on Python's per-process hash order.
 """
 
 from __future__ import annotations
@@ -48,6 +55,7 @@ SEGMENT_MEASURES = (
     "us-gaap:NetIncomeLoss",
 )
 MAX_EXTRA_MEASURES = 6  # company-specific segment measures (e.g. JPM return on equity) per axis
+ANNUAL_FORMS = ("10-K", "10-K/A", "20-F", "20-F/A", "40-F", "40-F/A")
 
 
 @dataclass(frozen=True)
@@ -84,6 +92,22 @@ def segment_dim(f: InstanceFact) -> tuple[str, str] | None:
     if len(dims) == 1 and dims[0][0] in AXES:
         return dims[0]
     return None
+
+
+def presented_order(reports: list[Report]) -> dict[str, int]:
+    """Rank of each segment concept and member by where the company's filings first tag it: the latest
+    annual report first (its segment note), then the other reports, newest first."""
+    annual = sorted((r for r in reports if r.form in ANNUAL_FORMS), key=lambda r: (r.filed, r.accession))
+    rest = sorted(reports, key=lambda r: (r.filed, r.accession), reverse=True)
+    rank: dict[str, int] = {}
+    for rep in annual[-1:] + rest:
+        for f in rep.facts:
+            dim = segment_dim(f)
+            if dim is None:
+                continue
+            rank.setdefault(f.concept, len(rank))
+            rank.setdefault(dim[1], len(rank))
+    return rank
 
 
 def clean_label(text: str) -> str:
@@ -128,6 +152,11 @@ def segments(
     if not fy_ends:
         return out
     latest = fy_ends[-1]
+    rank = presented_order(reports)
+
+    def order(name: str) -> tuple[int, str]:
+        return (rank.get(name, len(rank)), name)
+
     # (axis, concept, member) -> companyfacts-shaped rows
     rows: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     units: dict[str, str] = {}
@@ -156,16 +185,20 @@ def segments(
         measures = [revenue] if revenue else []
         if word == "segment":
             measures += [c for c in SEGMENT_MEASURES if c in concepts and c != revenue]
+            count = {c: sum(1 for cc, _ in latest_val if cc == c) for c in concepts}
             extra = sorted(
-                (c for c in concepts if c not in measures and units.get(c) in ("USD", "pure")),
-                key=lambda c: -sum(1 for cc, _ in latest_val if cc == c),
-            )
-            measures += [c for c in extra if sum(1 for cc, _ in latest_val if cc == c) >= 2][
-                :MAX_EXTRA_MEASURES
-            ]
+                (
+                    c
+                    for c in concepts
+                    if c not in measures and units.get(c) in ("USD", "pure") and count[c] >= 2
+                ),
+                key=lambda c: (-count[c], *order(c)),
+            )[:MAX_EXTRA_MEASURES]
+            measures += sorted(extra, key=order)  # as the company presents them
         for concept in measures:
             members = sorted(
-                (m for c, m in latest_val if c == concept), key=lambda m: -abs(latest_val[(concept, m)])
+                (m for c, m in latest_val if c == concept),
+                key=lambda m: (-abs(latest_val[(concept, m)]), *order(m)),
             )
             if len(members) < 2:
                 continue
