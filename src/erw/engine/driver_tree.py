@@ -1014,6 +1014,8 @@ def _rationale(tree: dict[str, Any]) -> str:
     return f"{tree.get('label')}: {p.label} (revenue = {formula}). Edit it on the Revenue build panel."
 
 
+TREE_METHOD = "Driver tree"  # method prefix of rows a tree drives (the grid and sliders lock them)
+RELEASED = "Set by the revenue build earlier (now off or incomplete): edit here"
 COMPILED = "_compiled"  # schedules.driver_trees._compiled: {case: {driver: values}} last written by compile
 
 
@@ -1063,11 +1065,15 @@ def compile_into(payload: dict[str, Any]) -> dict[str, Any]:
       case's segment rows are written only if, after compiling, every segment has a row.
     * A row changed by hand (grid, slider) since the trees last wrote it is left as the analyst set it;
       what was written is recorded in ``schedules.driver_trees._compiled`` (idempotent: compiling twice
-      gives the same payload). Editing the tree in the Revenue build panel releases the row again."""
+      gives the same payload). Editing the tree in the Revenue build panel releases the row again.
+    * A row labelled "Driver tree" that no tree wrote this time (tree switched off, incomplete, removed, or
+      the row overridden) is relabelled ``RELEASED``, values unchanged, so the grid and sliders, which
+      lock "Driver tree" rows, let the analyst edit it. Switching the tree back on takes it over again."""
     sched = payload.get("schedules") or {}
     base = sched.get("base") or {}
     trees = [t for t in trees_of(sched) if usable(t, base)] if base else []
-    if not trees:
+    stale = any(str(a.get("method") or "").startswith(TREE_METHOD) for a in payload.get("assumptions") or [])
+    if not trees and not stale:
         return payload
     periods: list[str] = list(base.get("periods") or [])
     assumptions = [dict(a) for a in payload.get("assumptions") or []]
@@ -1082,9 +1088,12 @@ def compile_into(payload: dict[str, Any]) -> dict[str, Any]:
     index = {(a.get("case", "base"), a["driver"]): i for i, a in enumerate(assumptions)}
     record: dict[str, dict[str, Any]] = copy.deepcopy((sched.get("driver_trees") or {}).get(COMPILED) or {})
 
+    written: set[tuple[str, str]] = set()
+
     def put(case: str, driver: str, values: dict[str, float], method: str, why: str) -> None:
         if hand_edited(payload, case, driver):
             return
+        written.add((case, driver))
         record.setdefault(case, {})[driver] = dict(values)  # a copy: the row is edited in place
         i = index.get((case, driver))
         if i is None:
@@ -1125,6 +1134,12 @@ def compile_into(payload: dict[str, Any]) -> dict[str, Any]:
         if mix:
             driver, vals, method = mix
             put(case, driver, vals, method, "Mix of segment margins from the driver trees (Revenue build).")
+    for i, a in enumerate(assumptions):
+        if (
+            str(a.get("method") or "").startswith(TREE_METHOD)
+            and (a.get("case", "base"), a["driver"]) not in written
+        ):
+            assumptions[i] = {**a, "method": RELEASED}
     out = dict(payload)
     out["assumptions"] = assumptions
     sched_out = dict(sched)

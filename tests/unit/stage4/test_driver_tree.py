@@ -463,3 +463,40 @@ def test_segment_rows_are_written_all_or_none():
     out = accept(payload, trees[:1])
     first = trees[0].proposed_value["target"]
     assert not any(a["driver"] == first and a["method"].startswith("Driver tree") for a in out["assumptions"])
+
+
+def test_switching_a_tree_off_unlocks_its_rows_and_on_takes_them_back():
+    from app.pages import stage4_forecast as page
+
+    payload, trees = propose(segmented_company())
+    out = accept(payload, trees)
+    sw = trees[0].proposed_value
+    target, key = sw["target"], sw["key"]
+    periods = out["schedules"]["base"]["periods"]
+    assert _row(out, "base", target)["method"].startswith(dt.TREE_METHOD)
+    driven = dict(_row(out, "base", target)["values"])
+    # off: values kept, label released, so the assumptions grid accepts edits again
+    new, _ = panel.edit(out, "base", "active", key, False)
+    off = recalc(new)
+    row = _row(off, "base", target)
+    assert row["method"] == dt.RELEASED and row["values"] == driven
+    assert _row(off, "base", "gross_margin")["method"] == dt.RELEASED  # the mix needs every segment
+    assert recalc(off)["assumptions"] == off["assumptions"]  # idempotent
+    rows, _cols = page.grid_rows(off, "base")
+    next(r for r in rows if r["driver"] == target)[periods[0]] = 12.0
+    edited = recalc(page.apply_grid(off, "base", rows))
+    assert _row(edited, "base", target)["values"][periods[0]] == pytest.approx(0.12)
+    # on again: the tree takes the row back
+    new, _ = panel.edit(edited, "base", "active", key, True)
+    on = recalc(new)
+    assert _row(on, "base", target)["method"].startswith(dt.TREE_METHOD)
+    assert _row(on, "base", target)["values"] == pytest.approx(driven)
+
+
+def test_an_incomplete_tree_releases_its_row():
+    payload, trees = propose(segmented_company())
+    out = accept(payload, trees)
+    key, target = trees[0].proposed_value["key"], trees[0].proposed_value["target"]
+    new, _ = panel.edit(out, "base", "add", key, 1, "Seats")
+    new, _ = panel.edit(new, "base", "formula", key, "seats * 2")
+    assert _row(recalc(new), "base", target)["method"] == dt.RELEASED
