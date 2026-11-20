@@ -602,3 +602,22 @@ mark.erw-hl-pos { background: rgba(42, 120, 214, 0.14); box-shadow: inset 0 -2px
 .erw-flag-title { color: var(--erw-ink); margin-bottom: 4px; }
 .erw-flag-src { font-size: 12px; word-break: break-word; }
 .erw-st3-extras { display: flex; flex-direction: column; gap: 4px; }
+
+/* ------------------------------------------------------------------ stage header: agent dropdown; inputs below the work area */
+.erw-stage-actions { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+.erw-agent-toggle { display: inline-flex; align-items: center; gap: 8px; }
+.erw-agent-toggle .bi { margin: 0; }
+.erw-agent-toggle.open { background: var(--erw-primary-soft); color: var(--erw-primary); border-color: var(--erw-primary); }
+.erw-agent-chevron { transition: transform .15s; font-size: 12px; }
+.erw-agent-toggle.open .erw-agent-chevron { transform: rotate(180deg); }
+.erw-agent-count { font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 999px; background: var(--erw-stale-soft); color: var(--erw-stale); }
+.erw-agent-count-wait { background: var(--erw-warning-soft); color: var(--erw-warning); }
+.erw-agent-panel { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--erw-border); }
+.erw-agent-panel .erw-decide { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+.erw-agent-panel .erw-decide .erw-span { grid-column: auto; }
+.erw-agent-panel .erw-decide > .erw-label { grid-column: 1 / -1; }
+.erw-workspace { display: flex; flex-direction: column; gap: 14px; }
+.erw-workspace > .erw-card + .erw-card { margin-top: 0; }
+.erw-inputs-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 20px; }
+@media (max-width: 860px) { .erw-inputs-grid { grid-template-columns: 1fr; } }
+.erw-inputs-list .erw-list { max-height: 180px; overflow: auto; margin-top: 4px; }

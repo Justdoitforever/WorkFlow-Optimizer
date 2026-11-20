@@ -1,16 +1,22 @@
 """Generic stage workspace (blueprint 2.2 B, "same frame for all six stages").
 
     +------------------------------------------------------------------------------+
-    | Stage title, summary, inputs + approval rule chips            STATUS  vN     |
-    +------------------+-----------------------------------+-----------------------+
-    | ADD INPUTS       | WORK AREA                         | AGENT PANEL           |
-    | chat, docs, URLs | stage output (form or JSON)       | proposals + evidence  |
-    |                  | version history                   | accept / edit / reject|
-    +------------------+-----------------------------------+-----------------------+
+    | Stage title, summary, chips          [Agent · N pending v]      STATUS  vN    |
+    |   (collapsible) AGENT PANEL: run agent, proposals + evidence, decisions      |
+    +------------------------------------------------------------------------------+
+    | WORK AREA (full width): stage form/page, or the stage output as JSON         |
+    | table editor · version history                                               |
+    +------------------------------------------------------------------------------+
+    | ADD INPUTS: chat, documents, URLs, manual data  |  inputs added so far       |
+    +------------------------------------------------------------------------------+
     | WHAT THIS STAGE BUILDS ON (collapsed): approved earlier stages + overrides     |
     +------------------------------------------------------------------------------+
     | REVIEW GATE: pending proposals | rule issues | actions | note, send back       |
     +------------------------------------------------------------------------------+
+
+The agent panel's contents come from ``agent_panel_body(stage)``; ``panel()`` only decides where it sits
+(a collapse attached to the stage header, opened by the Agent button; open/closed is kept per stage in
+``pid("agent-open")``, see app/components/agent_dropdown.py).
 
 Stage work can swap in a richer work area for its stage later; component ids and service calls stay
 the same.
@@ -85,13 +91,99 @@ def _select(kind: str, stage: StageId, values: tuple[str, ...], value: str) -> d
     )
 
 
+def agent_panel_body(stage: StageId) -> list[Any]:
+    """Contents of the agent panel (run agent, proposals with evidence, decisions). ``panel()`` places
+    it in the collapsible under the stage header; change what is *in* the panel here."""
+    return [
+        html.Div(
+            [
+                _btn("run-agent", stage, "Run agent", "bi-play-fill", "primary"),
+                _btn("accept-all", stage, "Accept all pending", "bi-check2-all", "outline-success"),
+            ],
+            className="d-flex flex-wrap gap-2",
+        ),
+        html.Div(id=pid("proposals", stage), className="mt-3"),
+        html.Div(
+            [
+                html.Span("Decide on a proposal", className="erw-label erw-span"),
+                dbc.Input(
+                    id=pid("prop-id", stage), placeholder="Proposal id", size="sm", className="erw-span"
+                ),
+                _select("prop-decision", stage, ("accepted", "edited", "rejected"), "accepted"),
+                _select(
+                    "prop-reason",
+                    stage,
+                    ("wrong_number", "missing_source", "bad_judgment", "off_scope", "other"),
+                    "other",
+                ),
+                dbc.Input(
+                    id=pid("prop-value", stage),
+                    placeholder="Edited value (JSON), only for Edited",
+                    size="sm",
+                    className="erw-span",
+                ),
+                dbc.Button(
+                    [html.I(className="bi bi-check2-square"), "Record decision"],
+                    id=pid("decide", stage),
+                    n_clicks=0,
+                    size="sm",
+                    color="outline-secondary",
+                    className="erw-span",
+                ),
+            ],
+            className="erw-decide",
+        ),
+    ]
+
+
+def agent_dropdown(stage: StageId) -> tuple[Any, Any]:
+    """(toggle button for the stage header, collapsible agent panel shown under the header)."""
+    toggle = dbc.Button(
+        [
+            html.I(className="bi bi-stars"),
+            "Agent",
+            html.Span("0 pending", id=pid("agent-count", stage), className="erw-agent-count"),
+            html.I(className="bi bi-chevron-down erw-agent-chevron"),
+        ],
+        id=pid("agent-toggle", stage),
+        n_clicks=0,
+        color="outline-secondary",
+        size="sm",
+        className="erw-agent-toggle",
+        title="Show or hide the agent panel: run the agent and decide on its proposals",
+    )
+    body = dbc.Collapse(
+        html.Div(
+            [
+                html.Div(
+                    [
+                        html.I(className="bi bi-stars"),
+                        "Agent panel",
+                        html.Span(
+                            "Proposals enter the stage output only when you accept or edit them.",
+                            className="erw-count",
+                        ),
+                    ],
+                    className="erw-card-title",
+                ),
+                *agent_panel_body(stage),
+            ],
+            className="erw-agent-panel",
+        ),
+        id=pid("agent-collapse", stage),
+        is_open=False,
+    )
+    return toggle, body
+
+
 def panel(stage: StageId, work_area: Any = None) -> html.Div:
     """``work_area``: optional stage-specific form shown in the center card. The raw payload JSON then
     moves into a collapsed "Advanced" section; it stays the value the review gate saves."""
     from app.components import inherited_view, table_editor, version_diff  # late: they import pid from here
 
     spec = STAGES[stage]
-    head = html.Div(
+    toggle, agent_body = agent_dropdown(stage)
+    head_children: list[Any] = [
         html.Div(
             [
                 html.Div(
@@ -109,35 +201,53 @@ def panel(stage: StageId, work_area: Any = None) -> html.Div:
                         ),
                     ]
                 ),
-                html.Div(id=pid("status", stage), className="erw-status"),
+                html.Div(
+                    [toggle, html.Div(id=pid("status", stage), className="erw-status")],
+                    className="erw-stage-actions",
+                ),
             ],
             className="erw-stage-head",
         ),
-        className="erw-card",
-    )
+        agent_body,
+        dcc.Store(id=pid("agent-open", stage), data=False, storage_type="session"),
+    ]
+    head = html.Div(head_children, className="erw-card erw-stage-card")
 
-    left = html.Div(
+    inputs = _card(
+        "Add inputs",
+        "bi-plus-circle",
         [
-            _card(
-                "Add inputs",
-                "bi-plus-circle",
+            html.Div(
                 [
                     html.Div(
                         [
-                            _select("uin-kind", stage, ("chat", "document", "url", "manual"), "chat"),
-                            _btn("add-input", stage, "Add", "bi-plus-lg", "primary"),
+                            html.Div(
+                                [
+                                    _select("uin-kind", stage, ("chat", "document", "url", "manual"), "chat"),
+                                    _btn("add-input", stage, "Add", "bi-plus-lg", "primary"),
+                                ],
+                                className="d-flex gap-2 mb-2",
+                            ),
+                            dcc.Textarea(
+                                id=pid("uin-text", stage),
+                                placeholder="Your own sources for this stage: a note, an article or report "
+                                "URL, pasted text or data",
+                                style={"height": "72px", "fontFamily": "var(--erw-font)"},
+                            ),
                         ],
-                        className="d-flex gap-2 mb-2",
+                        className="erw-inputs-form",
                     ),
-                    dcc.Textarea(
-                        id=pid("uin-text", stage),
-                        placeholder="Type a note, paste a URL or data…",
-                        style={"height": "72px", "fontFamily": "var(--erw-font)"},
+                    html.Div(
+                        [
+                            html.Span("Added so far", className="erw-label"),
+                            html.Ul(id=pid("uin-list", stage), className="erw-list"),
+                        ],
+                        className="erw-inputs-list",
                     ),
-                    html.Ul(id=pid("uin-list", stage), className="erw-list"),
                 ],
+                className="erw-inputs-grid",
             ),
-        ]
+        ],
     )
 
     raw = dcc.Textarea(id=pid("payload", stage), style={"height": "460px" if work_area is None else "300px"})
@@ -163,51 +273,6 @@ def panel(stage: StageId, work_area: Any = None) -> html.Div:
                     version_diff.section(stage),
                 ],
                 className="erw-history",
-            ),
-        ],
-    )
-
-    right = _card(
-        "Agent panel",
-        "bi-stars",
-        [
-            html.Div(
-                [
-                    _btn("run-agent", stage, "Run agent", "bi-play-fill", "primary"),
-                    _btn("accept-all", stage, "Accept all pending", "bi-check2-all", "outline-success"),
-                ],
-                className="d-flex flex-wrap gap-2",
-            ),
-            html.Div(id=pid("proposals", stage), className="mt-3"),
-            html.Div(
-                [
-                    html.Span("Decide on a proposal", className="erw-label erw-span"),
-                    dbc.Input(
-                        id=pid("prop-id", stage), placeholder="Proposal id", size="sm", className="erw-span"
-                    ),
-                    _select("prop-decision", stage, ("accepted", "edited", "rejected"), "accepted"),
-                    _select(
-                        "prop-reason",
-                        stage,
-                        ("wrong_number", "missing_source", "bad_judgment", "off_scope", "other"),
-                        "other",
-                    ),
-                    dbc.Input(
-                        id=pid("prop-value", stage),
-                        placeholder="Edited value (JSON), only for Edited",
-                        size="sm",
-                        className="erw-span",
-                    ),
-                    dbc.Button(
-                        [html.I(className="bi bi-check2-square"), "Record decision"],
-                        id=pid("decide", stage),
-                        n_clicks=0,
-                        size="sm",
-                        color="outline-secondary",
-                        className="erw-span",
-                    ),
-                ],
-                className="erw-decide",
             ),
         ],
     )
@@ -251,16 +316,7 @@ def panel(stage: StageId, work_area: Any = None) -> html.Div:
             head,
             html.Div(id=pid("plan", stage), className="erw-plan"),  # key questions (app/components/plan_view)
             html.Div(id=pid("msg", stage), className="erw-msg"),
-            html.Div(
-                dbc.Row(
-                    [
-                        dbc.Col(left, lg=3, md=12),
-                        dbc.Col(center, lg=5 if work_area is None else 6, md=12),
-                        dbc.Col(right, lg=4 if work_area is None else 3, md=12),
-                    ]
-                ),
-                className="erw-workspace",
-            ),
+            html.Div([center, inputs], className="erw-workspace"),
             inherited_view.section(stage),
             gate,
         ]

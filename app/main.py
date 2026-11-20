@@ -9,7 +9,7 @@ from __future__ import annotations
 import dash_bootstrap_components as dbc
 from dash import Dash, Input, Output, ctx, dcc, html
 
-from app.components import inherited_view, plan_view, table_editor, version_diff
+from app.components import agent_dropdown, inherited_view, plan_view, table_editor, version_diff
 from app.registry import TABS
 from erw.config import settings
 
@@ -107,6 +107,7 @@ def create_app() -> Dash:
     for tab in TABS:
         tab.register_callbacks(app)
     inherited_view.register_callbacks(app)  # "What this stage builds on" in every stage panel
+    agent_dropdown.register_callbacks(app)  # Agent button + collapsible agent panel in every stage header
     table_editor.register_callbacks(app)  # "Edit as tables" in every stage panel
     version_diff.register_callbacks(app)  # "Compare versions" in every stage panel
     plan_view.register_callbacks(app)  # the brief's key questions at the top of stages 2-6
