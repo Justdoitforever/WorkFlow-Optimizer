@@ -179,3 +179,39 @@ def test_fy_year_parsing():
     assert cons.fy_year("FY27") == 2027
     assert cons.fy_year("Q1FY27") is None
     assert cons.fy_year("") is None
+
+
+def test_margins_derived_from_dollar_lines():
+    rows = [
+        row("WF", "revenue", "FY2026", 25_000, unit="usd_m"),
+        row("WF", "gross_profit", "FY2026", 22_250, unit="usd_m"),
+        row("WF", "operating_income", "FY2026", 11_500, unit="usd_m"),
+        row("WF", "revenue", "Q4 FY2026", 6_800, unit="usd_m"),  # quarters never mix into fiscal years
+    ]
+    assert cons.consensus("gross_margin", rows, PERIODS, 4, AS_OF).median == pytest.approx(0.89)
+    assert cons.consensus("ebit_margin", rows, PERIODS, 4, AS_OF).median == pytest.approx(0.46)
+    assert cons.consensus("opex_pct", rows, PERIODS, 4, AS_OF).median == pytest.approx(0.43)
+
+
+def test_stage5_rates_from_broker_views():
+    views = [
+        {
+            "broker": "UBS",
+            "report_date": "2026-09-15",
+            "wacc": 0.095,
+            "terminal_growth": 0.03,
+            "page": 4,
+            "valuation_method": "DCF, 9.5% WACC, 3% TG",
+        },
+        {
+            "broker": "JPM",
+            "report_date": "2026-09-16",
+            "exit_multiple": 24.0,
+            "valuation_method": "24x EV/FCF",
+        },
+        {"broker": "Yahoo", "source_kind": "aggregator", "wacc": 0.2},
+    ]
+    rows = cons.rows_from_views(views)
+    assert cons.consensus("wacc", rows, None, 5, AS_OF).median == pytest.approx(0.095)
+    x = cons.consensus("exit_multiple", rows, None, 5, AS_OF)
+    assert x.median == 24.0 and x.estimates[0].quote == "24x EV/FCF"

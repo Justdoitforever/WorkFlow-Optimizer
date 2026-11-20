@@ -1241,6 +1241,7 @@ def street_views(
     rows: list[dict[str, Any]],
     street_rows: list[dict[str, Any]],
     as_of: Any = None,
+    views: list[dict[str, Any]] | None = None,
 ) -> tuple[list[Any], list[str], list[Any]]:
     """Chip children, classes and popover bodies for every rate input and the WACC (STREET_KEYS order)."""
     shown = dict(zip(RATE_KEYS, rate_values(rows), strict=True))
@@ -1250,7 +1251,7 @@ def street_views(
     for k in STREET_KEYS:
         spec = disc.RATE_SPEC.get(k)
         scale, unit = (spec.scale, spec.unit) if spec else (100.0, "%")
-        c = cons.consensus(k, street_rows, None, 5, as_of)
+        c = cons.consensus(k, [*street_rows, *cons.rows_from_views(views or [])], None, 5, as_of)
         children, cls, body = street_chip.render(c, shown.get(k), scale, unit)
         out[0].append(children)
         out[1].append(cls)
@@ -1485,6 +1486,6 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     def _street(rows, payload_text, run_id):  # type: ignore[no-untyped-def]
         data = street_chip.for_run(run_id)
         chips, classes, bodies = street_chip.in_layout_order(
-            STREET_KEYS, street_views(rows or [], data.rows), ctx.outputs_list[0]
+            STREET_KEYS, street_views(rows or [], data.rows, None, data.views), ctx.outputs_list[0]
         )
         return chips, classes, bodies, street_targets(load(payload_text), data.views)

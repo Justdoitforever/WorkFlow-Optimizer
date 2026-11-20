@@ -290,17 +290,62 @@ def _derive(
             cur_v = _f(rev.get("value"))
             if prev_v and cur_v:
                 out.append(_estimate(rev, cur_v / prev_v - 1, as_of, label))
-        elif metric in ("capex_pct", "da_pct", "nwc_pct") and rev:
-            part = parts.get(({"capex_pct": "capex", "da_pct": "da", "nwc_pct": "nwc"}[metric], year))
+        elif metric in LEVEL_OF and rev:
+            part = parts.get((LEVEL_OF[metric], year))
             pv, rv = (_f(part.get("value")) if part else None), _f(rev.get("value"))
             if part and pv is not None and rv:
-                out.append(_estimate(part, abs(pv) / rv, as_of, f"{part['metric']} / revenue, FY{year}"))
+                v = abs(pv) if metric in ("capex_pct", "da_pct") else pv
+                out.append(_estimate(part, v / rv, as_of, f"{part['metric']} / revenue, FY{year}"))
         elif metric == "opex_pct":
             gm, om = parts.get(("gross_margin", year)), parts.get(("operating_margin", year))
-            if gm and om:
-                g, o = _as_fraction(gm), _as_fraction(om)
-                if g is not None and o is not None:
-                    out.append(_estimate(om, g - o, as_of, f"gross margin - operating margin, FY{year}"))
+            gp, oi = parts.get(("gross_profit", year)), parts.get(("operating_income", year))
+            g, o = (_as_fraction(gm) if gm else None), (_as_fraction(om) if om else None)
+            if g is not None and o is not None and om:
+                out.append(_estimate(om, g - o, as_of, f"gross margin - operating margin, FY{year}"))
+            elif gp and oi and rev and (rv := _f(rev.get("value"))):
+                gv, ov = _f(gp.get("value")), _f(oi.get("value"))
+                if gv is not None and ov is not None:
+                    out.append(
+                        _estimate(
+                            oi,
+                            (gv - ov) / rv,
+                            as_of,
+                            f"(gross profit - operating income) / revenue, FY{year}",
+                        )
+                    )
+    return out
+
+
+# Ratio inputs a broker may give only as a dollar line: ratio metric -> level metric (divided by revenue)
+LEVEL_OF = {
+    "capex_pct": "capex",
+    "da_pct": "da",
+    "nwc_pct": "nwc",
+    "gross_margin": "gross_profit",
+    "operating_margin": "operating_income",
+}
+
+
+def rows_from_views(views: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Stage 5 rate rows (WACC, terminal growth, exit multiple) from the brokers' valuation views."""
+    out = []
+    for v in views or []:
+        if not isinstance(v, dict) or v.get("source_kind") == "aggregator":
+            continue
+        for metric, unit in (("wacc", "pct"), ("terminal_growth", "pct"), ("exit_multiple", "x")):
+            if _f(v.get(metric)) is None:
+                continue
+            out.append(
+                {
+                    **{k: v.get(k) for k in ("broker", "doc_id", "doc_title", "report_date", "page")},
+                    "source_kind": "broker",
+                    "metric": metric,
+                    "period": "",
+                    "value": v[metric],
+                    "unit": unit,
+                    "quote": str(v.get("valuation_method") or v.get("quote") or "")[:200],
+                }
+            )
     return out
 
 
