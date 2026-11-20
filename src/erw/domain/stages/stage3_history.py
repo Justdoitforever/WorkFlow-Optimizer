@@ -43,6 +43,11 @@ class Line(BaseModel):
     kind: Literal["flow", "stock"] | None = None
     status: Literal["proposed", "approved", "rejected"] = "approved"
     note: str = ""
+    # the company's own statement layout (from its filing): position, indent, XBRL concept, display sign
+    order: float | None = None
+    depth: int = 0
+    concept: str = ""
+    sign: int = 1
 
 
 class Flag(BaseModel):

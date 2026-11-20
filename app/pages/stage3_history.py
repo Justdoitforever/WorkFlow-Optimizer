@@ -133,6 +133,16 @@ def _cell(row: S.Row, col: S.Column) -> html.Td:
     return html.Td(body, className=" ".join(classes))
 
 
+def _label_style(r: S.Row) -> dict[str, str] | None:
+    """Indent under the parent line; headings (no numbers) in bold, as on the filed statement."""
+    style: dict[str, str] = {}
+    if r.depth:
+        style["paddingLeft"] = f"{0.5 + 1.1 * r.depth:.1f}rem"
+    if r.style == "heading":
+        style["fontWeight"] = "600"
+    return style or None
+
+
 def statement_table(st: S.Statement) -> Any:
     if not st.rows:
         return html.Div(
@@ -162,11 +172,15 @@ def statement_table(st: S.Statement) -> Any:
                     html.Td(
                         r.label,
                         className="erw-fin-label" + (" erw-fin-custom" if r.custom else ""),
-                        style={"paddingLeft": f"{0.5 + 1.1 * r.depth:.1f}rem"} if r.depth else None,
+                        style=_label_style(r),
                         title="Company line (imported or from the filing)" if r.custom else None,
                     )
                 ]
-                + [_cell(r, c) for c in st.columns],
+                + (
+                    [html.Td("", className="erw-num") for _ in st.columns]
+                    if r.style == "heading"
+                    else [_cell(r, c) for c in st.columns]
+                ),
                 className=f"erw-fin-{r.style}",
             )
             for r in st.rows

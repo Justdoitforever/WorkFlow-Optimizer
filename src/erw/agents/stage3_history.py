@@ -11,9 +11,11 @@ from __future__ import annotations
 from erw.agents.base import AgentContext, register
 from erw.domain.models import ClaimType, Evidence, Proposal, StageId
 from erw.engine.statements import already_present
+from erw.ingest.company_lines import CompanyLine, CompanyStatements, company_statements
 from erw.ingest.sec import COMPANYFACTS_URL, SecClient, SecError, default_client, pad_cik
 from erw.ingest.xbrl import ReportedFact, balance_check, extract
 
+TITLES = {"income": "income statement", "balance": "balance sheet", "cash_flow": "cash flow statement"}
 SCALE = {"USD": 1_000_000, "shares": 1_000_000, "USD/shares": 1}  # store $ and shares in millions
 
 
@@ -62,7 +64,8 @@ class HistoryAgent:
             if not cik:
                 return []
             # 5 years and 8 quarters: enough for quarterly YoY and LTM in the statement tabs
-            facts = extract(client.companyfacts(cik), years=5, quarters=8)
+            companyfacts = client.companyfacts(cik)
+            facts = extract(companyfacts, years=5, quarters=8)
         except SecError:
             return []
         current = list((ctx.current_payload or {}).get("facts", []))
@@ -115,6 +118,7 @@ class HistoryAgent:
                             confidence=0.8,
                         )
                     )
+        proposals += self._company_proposals(ctx, client, cik, companyfacts, current)
         checks = balance_check(facts)
         if checks:
             ties = all(ok for _, ok, _ in checks)
@@ -135,6 +139,108 @@ class HistoryAgent:
                 )
             )
         return proposals
+
+    def _company_proposals(
+        self, ctx: AgentContext, client: SecClient, cik: str, companyfacts: dict, current: list[dict]
+    ) -> list[Proposal]:
+        """The company's own statements from its latest 10-K: one layout proposal per statement (lines,
+        order, headings, company labels) and one proposal per statement for the company lines' values."""
+        try:
+            cs = company_statements(client, cik, companyfacts, years=5, quarters=8)
+        except SecError as exc:
+            ctx.notes.append(f"Company statement layout skipped: {exc}")
+            return []
+        ctx.notes.extend(cs.notes)
+        out: list[Proposal] = []
+        have_lines = {
+            (str(ln.get("line_id")), ln.get("order"))
+            for ln in (ctx.current_payload or {}).get("lines", [])
+            if ln.get("status", "approved") != "rejected"
+        }
+        for statement, lines in cs.lines.items():
+            layout = [ln.as_line() for ln in lines]
+            if all((ln["line_id"], ln["order"]) in have_lines for ln in layout):
+                continue
+            out.append(_layout_proposal(self.agent_id, cs, statement, lines, layout))
+        rows_by_statement: dict[str, list[dict[str, object]]] = {}
+        evidence_by_statement: dict[str, list[Evidence]] = {}
+        for line, f in cs.facts:
+            # a merged line (company tag = a standard line) fills the standard line's missing periods
+            row = {**_fact_row(f), "line_item": line.line_id, **({} if line.standard else _line_fields(line))}
+            rows_by_statement.setdefault(line.statement, []).append(row)
+            evidence_by_statement.setdefault(line.statement, []).append(_evidence(f))
+        for statement, rows in rows_by_statement.items():
+            present = already_present(current, rows)
+            seen = {(c.get("line_item"), c.get("period")) for c in current}
+            keep = [
+                r
+                for r, have in zip(rows, present, strict=True)
+                if not have and (r["line_item"], r["period"]) not in seen
+            ]
+            if not keep:
+                continue
+            names = sorted({str(r.get("line_label") or r["line_item"]) for r in keep})
+            shown = ", ".join(names[:6]) + (" ..." if len(names) > 6 else "")
+            title = TITLES.get(statement, statement)
+            out.append(
+                Proposal(
+                    agent_id=self.agent_id,
+                    target_path="facts[]",
+                    proposed_value=keep,
+                    rationale=(
+                        f"Values for {len(names)} company line(s) on the {title} that the standard "
+                        f"template has no row for ({shown}): {len(keep)} figures from XBRL, company-specific "
+                        "concepts read from the filings themselves."
+                    ),
+                    evidence=evidence_by_statement[statement][:20],
+                    claim_type=ClaimType.REPORTED_FACT,
+                    confidence=0.85,
+                )
+            )
+        return out
+
+
+def _line_fields(line: CompanyLine) -> dict[str, object]:
+    return {
+        "line_label": line.label,
+        "statement": line.statement,
+        "parent": line.parent,
+        "kind": line.kind,
+        "style": line.style,
+        "sign": line.sign,
+    }
+
+
+def _layout_proposal(
+    agent_id: str, cs: CompanyStatements, statement: str, lines: list[CompanyLine], layout: list[dict]
+) -> Proposal:
+    fs = cs.filing
+    company = [ln for ln in lines if not ln.standard and ln.style != "heading"]
+    ext = [ln for ln in company if ln.extension]
+    title = TITLES.get(statement, statement)
+    return Proposal(
+        agent_id=agent_id,
+        target_path="lines[]",
+        proposed_value=layout,
+        rationale=(
+            f"The company's own {title} as filed in {fs.form} {fs.accession}: {len(lines)} lines in its "
+            f"order, with its labels, headings and subtotals; {len(lines) - len(company)} map to standard "
+            f"lines the forecast uses, {len(company)} are company lines"
+            + (f" ({len(ext)} company-specific concepts)" if ext else "")
+            + ". Accepting lays the statement out like the filing; standard rows it doesn't list stay below."
+        ),
+        evidence=[
+            Evidence(
+                source_type=fs.form,
+                ref=fs.accession,
+                page=cs.reports.get(statement, fs.url),
+                locator=f"{statement} presentation linkbase",
+                quote="; ".join(ln.label for ln in lines[:8]),
+            )
+        ],
+        claim_type=ClaimType.REPORTED_FACT,
+        confidence=0.9,
+    )
 
 
 register(HistoryAgent())

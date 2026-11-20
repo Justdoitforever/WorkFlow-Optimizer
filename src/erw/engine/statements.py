@@ -290,7 +290,7 @@ class _Fact:
 
 
 # ------------------------------------------------------------------------------------------- layout
-STYLES = {"item", "subtotal", "ratio", "per_share", "shares", "memo"}
+STYLES = {"item", "subtotal", "ratio", "per_share", "shares", "memo", "heading"}
 
 
 @dataclass
@@ -302,6 +302,10 @@ class Layout:
     facts are accepted. The payload's ``lines`` list holds the analyst's changes on top: rename
     (``label``), move (``statement`` / ``parent``), hide (``hidden``) or add a line, by ``line_id``
     (a standard key such as ``revenue`` or a company line id such as ``user.data_center_revenue``).
+
+    Lines with an ``order`` (the company's own statement from its filing, ``co.*`` ids and standard keys)
+    set that statement's order and indents (``depth``); template rows the company layout doesn't list
+    follow at the end. ``heading`` lines carry no numbers and show only above lines that have some.
     """
 
     defs: dict[str, RowDef] = field(default_factory=lambda: dict(ROWS))
@@ -367,6 +371,7 @@ def layout(
     include_proposed: bool = False,
 ) -> Layout:
     lay = Layout()
+    ordered: dict[str, dict[str, tuple[float, int]]] = {}  # statement -> key -> (order, depth)
     for f in facts or []:
         if f.get("status") == "rejected" or not (f.get("line_label") or f.get("statement")):
             continue
@@ -386,6 +391,16 @@ def layout(
             lay.hidden.add(key)
         else:
             lay.hidden.discard(key)
+        if isinstance(ln.get("order"), (int, float)):
+            statement = lay.statement_of(key) or "segments"
+            for other in ordered.values():
+                other.pop(key, None)
+            ordered.setdefault(statement, {})[key] = (float(ln["order"]), int(ln.get("depth") or 0))
+    for statement, keys in ordered.items():
+        first = sorted(keys, key=lambda k: keys[k][0])
+        lay.order[statement] = first + [k for k in lay.order[statement] if k not in keys]
+        for k in first:
+            lay.depth[k] = keys[k][1]
     return lay
 
 
@@ -549,8 +564,26 @@ def build(
         _derive(rows, col)
     out = {}
     for skey, (title, _defs) in STATEMENTS.items():
-        ordered = [rows[k] for k in lay.order[skey] if k in rows and rows[k].cells and k not in lay.hidden]
-        out[skey] = Statement(skey, title, cols, ordered)
+        listed = [rows[k] for k in lay.order[skey] if k in rows and k not in lay.hidden]
+        out[skey] = Statement(skey, title, cols, _with_headings(listed))
+    return out
+
+
+def _with_headings(rows: list[Row]) -> list[Row]:
+    """Rows with numbers, plus each heading that has a row with numbers under it (deeper, before the next
+    row at the heading's depth or above)."""
+    out = []
+    for i, r in enumerate(rows):
+        if r.style != "heading":
+            if r.cells:
+                out.append(r)
+            continue
+        for nxt in rows[i + 1 :]:
+            if nxt.depth <= r.depth:
+                break
+            if nxt.cells and nxt.style != "heading":
+                out.append(r)
+                break
     return out
 
 

@@ -49,6 +49,7 @@ class StatementLine:
     total: bool = False  # shown with a total label (a subtotal line)
     calc_parent: str = ""  # concept this line adds into (calculation linkbase)
     weight: float = 0.0  # +1 / -1 inside calc_parent; 0 = not in a calculation
+    negated: bool = False  # shown with the sign flipped (a negated label: outflows, decreases)
 
     @property
     def extension(self) -> bool:
@@ -250,6 +251,7 @@ def statement_lines(
                     total=preferred == ROLE_TOTAL,
                     calc_parent=cparent,
                     weight=weight,
+                    negated=preferred.lower().startswith("negated"),
                 )
             )
         for a in children.get(concept, []):
@@ -277,6 +279,7 @@ def statement_lines(
                 total=ln.total,
                 calc_parent=ln.calc_parent,
                 weight=ln.weight,
+                negated=ln.negated,
             )
             for i, ln in enumerate(out[1:])
         ]
