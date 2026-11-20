@@ -19,6 +19,7 @@ import copy
 from dataclasses import dataclass
 from typing import Any
 
+from erw.engine import valuation as val
 from erw.engine.forecast import CASES, required_drivers
 
 ANALYST_SOURCE = "Analyst (Stage 4 inputs)"
@@ -239,54 +240,12 @@ DISCOUNT_KEYS = (
 # Stage 4 key -> Stage 5 (erw.engine.valuation.DEFAULT_INPUTS) key, where they differ
 STAGE5_KEY = {"tax_shield": "tax_rate"}
 
-# Mirrors Stage 5's defaults so both pages start from the same numbers.
+# Defaults and sources are Stage 5's (erw.engine.valuation.DEFAULT_INPUTS), so both pages start from the
+# same numbers and Stage 5's source checks recognise untouched defaults.
 DEFAULT_DISCOUNT: dict[str, dict[str, Any]] = {
-    "risk_free": {
-        "value": 0.045,
-        "source": "Default: enter the current 10-year Treasury yield",
-        "claim_type": "reported_fact",
-    },
-    "beta": {
-        "value": 1.2,
-        "source": "Default: enter a regression or bottom-up beta",
-        "claim_type": "analyst_assumption",
-    },
-    "erp": {
-        "value": 0.05,
-        "source": "Default: enter your equity risk premium and its source",
-        "claim_type": "analyst_assumption",
-    },
-    "size_premium": {"value": 0.0, "source": "Default: none (large cap)", "claim_type": "analyst_assumption"},
-    "cost_of_debt": {
-        "value": 0.05,
-        "source": "Default: enter the pre-tax cost of debt",
-        "claim_type": "analyst_assumption",
-    },
-    "tax_rate": {
-        "value": 0.21,
-        "source": "Default: US federal statutory rate",
-        "claim_type": "analyst_assumption",
-    },
-    "target_debt_weight": {
-        "value": None,
-        "source": "Default: market weights (computed in Stage 5)",
-        "claim_type": "analyst_assumption",
-    },
-    "terminal_beta": {
-        "value": 1.0,
-        "source": "Default: beta drifts toward 1 at maturity",
-        "claim_type": "analyst_assumption",
-    },
-    "terminal_growth": {
-        "value": 0.03,
-        "source": "Default: long-run nominal GDP growth",
-        "claim_type": "analyst_assumption",
-    },
-    "exit_multiple": {
-        "value": 12.0,
-        "source": "Default: enter a peer-based exit multiple",
-        "claim_type": "analyst_assumption",
-    },
+    k: copy.deepcopy(v)
+    for k, v in val.DEFAULT_INPUTS.items()
+    if k in val.DISCOUNT_KEYS and isinstance(v, dict)
 }
 DEFAULT_WEIGHTS = {"base": 0.5, "upside": 0.25, "downside": 0.25}
 
@@ -344,29 +303,22 @@ def discount_inputs(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return out
 
 
-def rates(inputs: dict[str, Any], market_debt_weight: float | None = None) -> dict[str, float | None]:
-    """Cost of equity (CAPM + size premium), after-tax cost of debt, WACC and terminal WACC.
+def rates(
+    inputs: dict[str, Any], market_debt_weight: float | None = None, base: dict[str, Any] | None = None
+) -> dict[str, float | None]:
+    """Cost of equity (CAPM + size premium), after-tax cost of debt, WACC and terminal WACC, computed by
+    Stage 5's ``wacc_rates`` on ``merge_inputs({}, base, inputs)`` so the two pages cannot drift.
 
-    Debt weight: the target when one is set, else ``market_debt_weight`` (Stage 5 computes it from
-    price, shares and debt), else 0.
+    Debt weight: the target when one is set; else ``market_debt_weight`` if given; else Stage 5's market
+    weights, which need a share price, so at Stage 4 (no price yet) the WACC is all-equity.
     """
-    rf, beta, erp = _val(inputs, "risk_free") or 0.0, _val(inputs, "beta") or 1.0, _val(inputs, "erp") or 0.0
-    size = _val(inputs, "size_premium") or 0.0
-    kd, tax = _val(inputs, "cost_of_debt") or 0.0, _val(inputs, "tax_rate") or 0.0
-    tbeta = _val(inputs, "terminal_beta") or 1.0
-    target = _val(inputs, "target_debt_weight")
-    w_d = target if target is not None else (market_debt_weight or 0.0)
-    ke, ke_t, kd_at = rf + beta * erp + size, rf + tbeta * erp + size, kd * (1 - tax)
-    return {
-        "cost_of_equity": ke,
-        "terminal_cost_of_equity": ke_t,
-        "after_tax_cost_of_debt": kd_at,
-        "debt_weight": w_d,
-        "equity_weight": 1 - w_d,
-        "wacc": (1 - w_d) * ke + w_d * kd_at,
-        "terminal_wacc": (1 - w_d) * ke_t + w_d * kd_at,
-        "terminal_growth": _val(inputs, "terminal_growth"),
-    }
+    stage4 = {k: v for k, v in (inputs or {}).items() if k in val.DISCOUNT_KEYS}
+    if market_debt_weight is not None and _val(stage4, "target_debt_weight") is None:
+        stage4["target_debt_weight"] = {"value": market_debt_weight}
+    merged = val.merge_inputs({}, base, stage4)
+    r: dict[str, float | None] = dict(val.wacc_rates(merged))
+    r["terminal_growth"] = _val(merged, "terminal_growth")
+    return r
 
 
 def warnings(payload: dict[str, Any]) -> list[str]:
