@@ -6,9 +6,12 @@ document.addEventListener("keydown", function (e) {
   e.preventDefault();
   box.scrollIntoView({ block: "nearest" });
   if (box.getAttribute("aria-expanded") !== "true") { box.click(); }
-  /* The menu (and its search field) renders after the click; put the cursor there so typing works. */
-  setTimeout(function () {
-    const search = document.querySelector(".dash-dropdown-search");
-    if (search) { search.focus(); }
-  }, 60);
+  /* The menu (and its search field) renders after the click, and the dropdown then focuses the selected
+     run; put the cursor in the search field once it has settled, so typing goes there. */
+  [60, 180, 350].forEach(function (ms) {
+    setTimeout(function () {
+      const search = document.querySelector(".dash-dropdown-search");
+      if (search && document.activeElement !== search) { search.focus(); }
+    }, ms);
+  });
 });
