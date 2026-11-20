@@ -1,0 +1,220 @@
+"""Bloomberg model exports ("Multiple Periods" sheet): sections, segments, checks and reconciliation with the
+run (erw.ingest.bloomberg_model, erw.ingest.user_import). The grid is made up, laid out like a real one."""
+
+from __future__ import annotations
+
+import io
+from datetime import datetime
+
+from openpyxl import Workbook
+
+from erw.engine import statements as S
+from erw.ingest import bloomberg_model as B
+from erw.ingest import user_import as U
+
+SALES, COGS = "SALES_REV_TURN", "IS_COGS_TO_FE_AND_PP_AND_G"
+
+
+def grid() -> list[list[object]]:
+    def seg(label, code, sid, *v):
+        return [label, code, "IS010", sid, *v]
+
+    def line(label, code, *v):
+        return [label, code, "X1", None, *v]
+
+    return [
+        ["Acme Inc (ACME US Equity)"],
+        ["In Millions of USD", None, None, None, "2023 A (Rep)", "2024 A (Rep)", "2025 A (Fwd)"],
+        [
+            "12 Months Ending",
+            "Field Expression",
+            "Calcrt Field",
+            "Segment Id",
+            datetime(2023, 11, 30),
+            datetime(2024, 11, 29),
+            datetime(2025, 11, 28),
+        ],
+        ["  Highlights"],
+        line("  Revenue", "IS_COMP_SALES", 100, 120, 140),
+        line("    Revenue Growth (%)", "REVENUE_GROWTH", 10, 20, 17),
+        ["  Business Breakdown"],
+        ["  Subscription"],
+        seg("    Revenue", SALES, "SEG1", 90, 108, 130),
+        seg("      Pro Subscription", SALES, "SEG11", 60, 70, 80),
+        seg("      Consumer Subscription", SALES, "SEG12", 30, 38, 50),
+        seg("    Cost of Revenue", COGS, "SEG1", 9, 10, 11),
+        seg("    Gross Margin (%)", "CB_IS_GROSS_MARGIN", "SEG1", 90, 91, 92),
+        ["  Services"],
+        seg("    Revenue", SALES, "SEG2", 10, 12, 10),
+        seg("    Cost of Revenue", COGS, "SEG2", 6, 7, 8),
+        ["  Prior Disclosure"],
+        ["  Cloud A"],
+        seg("    Revenue", SALES, "SEG5", 50, None, None),
+        ["  Cloud B"],
+        seg("    Revenue", SALES, "SEG6", 20, None, None),
+        ["  Media"],
+        seg("    Revenue", SALES, "SEG3", 70, 85, 99),
+        ["  Experience"],
+        seg("    Revenue", SALES, "SEG4", 30, 35, 41),
+        ["  Regional Breakdown"],
+        ["  Revenue"],
+        seg("    Americas", SALES, "SEG7", 60, 70, 80),
+        seg("    International", SALES, "SEG8", 40, 50, 60),
+        ["  Income Statement"],
+        line("  Total Revenue", "IS_COMP_SALES", 100, 120, 140),
+        line("  Cost of Revenue", COGS, 15, 17, 20),
+        line("  Gross Profit", "GROSS_PROFIT", 85, 103, 120),
+        line("  Net Income", "IS_COMP_NET_INCOME_GAAP", 20, 25, 30),
+        ["  Adjusted Results"],
+        line("    Operating Income", "IS_COMPARABLE_EBIT", 30, 36, 40),
+        ["  Condensed Balance Sheet"],
+        ["  Assets"],
+        line("    Cash & Cash Equivalents", "BS_CASH_NEAR_CASH_ITEM", 50, 60, 70),
+        line("    Operating Lease Assets", "BS_OPER_LEA_RT_OF_USE_ASSETS", 5, 4, 3),
+        line("    Common Stock", "BS_COMMON_STOCK", 0.06, 0.06, 0.06),
+        line("    Total Assets", "BS_TOT_ASSET", 200, 220, 240),
+        ["  Condensed Cash Flow Statement"],
+        line("    Net Income", "IS_COMP_NET_INCOME_GAAP", 20, 25, 30),
+        line("    Capital Expenditures", "HEADLINE_CAPEX", -5, -6, -7),
+        ["Source: Bloomberg"],
+    ]
+
+
+def workbook() -> bytes:
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Multiple Periods"
+    for row in grid():
+        ws.append(row)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def table() -> U.Table:
+    tables = U.read_file(workbook(), "MODL_ACME_US.xlsx")
+    assert len(tables) == 1 and tables[0].kind == "bloomberg_model"
+    return tables[0]
+
+
+def by_key(t: U.Table) -> dict[str, U.Line]:
+    return {ln.key: ln for ln in t.lines}
+
+
+def test_reads_sections_and_leaves_out_forecasts_and_ratios():
+    assert B.is_model(grid()) and not B.is_model([["FY 2024", "FY 2025"]])
+    t = table()
+    assert [p.end for p in t.periods] == ["2023-11-30", "2024-11-29"]  # the (Fwd) column is left out
+    assert any("forecast column" in n for n in t.notes) and any("ratio" in n for n in t.notes)
+    lines = by_key(t)
+    assert lines["revenue"].values == {0: 100, 1: 120}  # read once, though it is also in the highlights
+    assert lines["cf_net_income"].statement == "cash_flow" and lines["net_income"].statement == "income"
+    assert lines["capex"].standard and lines["cash"].parent == ""
+    lease = lines["user.balance.operating_lease_assets"]
+    assert lease.statement == "balance" and not lease.standard
+    adj = next(ln for ln in t.lines if ln.label == "Adjusted Operating Income")
+    assert adj.statement == "segments"  # non-GAAP figures sit with the KPIs, not on the GAAP statement
+    assert not any("growth" in ln.label.lower() or "margin" in ln.label.lower() for ln in t.lines)
+
+
+def test_segments_breakdowns_nesting_and_checks():
+    t = table()
+    headings = [s["label"] for s in t.layout if s["style"] == "heading"]
+    assert "Revenue by business breakdown" in headings
+    assert "Cost of revenue by business breakdown" in headings
+    assert "Revenue by prior disclosure" in headings and "Revenue by regional breakdown" in headings
+    lines = by_key(t)
+    sub = lines["user.segments.revenue.subscription"]
+    assert sub.style == "subtotal" and sub.values == {0: 90, 1: 108}
+    assert lines["user.segments.revenue.pro_subscription"].parent == sub.key
+    media = lines["user.segments.revenue.media"]
+    assert lines["user.segments.revenue.cloud_a"].parent == media.key  # 50 + 20 = 70
+    assert lines["user.segments.cogs.services"].values == {0: 6, 1: 7}
+    assert lines["user.segments.revenue.americas"].label == "Americas"
+    checks = " | ".join(t.checks)
+    assert (
+        "Revenue by business breakdown: the 2 lines add up to the reported total in FY2023-FY2024" in checks
+    )
+    assert "Cost of revenue by business breakdown: the 2 lines add up" in checks
+    assert "Media = Cloud A + Cloud B in FY2023" in checks
+    assert "Subscription = Pro Subscription + Consumer Subscription in FY2023-FY2024" in checks
+    # accepted as proposed, the Segments & KPIs tab shows the breakdowns
+    props, _ = U.import_proposals([t], [], "MODL_ACME_US.xlsx")
+    facts = [r for p in props if p.target_path == "facts[]" for r in p.proposed_value]
+    layout = [r for p in props if p.target_path == "lines[]" for r in p.proposed_value]
+    st = S.build(facts, lines=layout)["segments"]
+    shown = [(r.label, r.depth) for r in st.rows]
+    i = shown.index(("Revenue by business breakdown", 0))
+    assert shown[i + 1 : i + 4] == [
+        ("Subscription", 1),
+        ("Pro Subscription", 2),
+        ("Consumer Subscription", 2),
+    ]
+    assert st.row(sub.key).value(st.columns[-1]) == 108  # type: ignore[union-attr]
+
+
+def sec(item, period, value, **kw):
+    return {
+        "line_item": item,
+        "period": period,
+        "value": value,
+        "unit": "USD",
+        "scale": 1_000_000,
+        "source": "10-K 0000000001-24-000001 filed 2025-01-20; us-gaap:X; https://www.sec.gov/Archives/x/",
+        "status": "approved",
+        **kw,
+    }
+
+
+MEDIA = "co.segments.segment.revenues.acme.mediamember"
+PREF = "co.balance.us-gaap.preferredstockvalue"
+
+
+def run_facts():
+    seg = {"line_label": "Media", "statement": "segments", "kind": "flow"}
+    pref = {"line_label": "Preferred stock, none issued", "statement": "balance", "kind": "stock"}
+    return [
+        sec("revenue", "FY 2022-12-03..2023-12-01", 100),
+        sec("revenue", "FY 2023-12-02..2024-11-29", 120),
+        sec("cash", "at 2023-12-01", 50),
+        sec("cash", "at 2024-11-29", 61),
+        sec(MEDIA, "FY 2022-12-03..2023-12-01", 70, **seg),
+        sec(MEDIA, "FY 2023-12-02..2024-11-29", 85, **seg),
+        sec(PREF, "at 2023-12-01", 0, **pref),
+        sec(PREF, "at 2024-11-29", 0, **pref),
+    ]
+
+
+def test_reconciles_with_the_filed_figures():
+    lines = [{"line_id": MEDIA, "statement": "segments", "label": "Media", "order": 3, "depth": 1}]
+    props, notes = U.import_proposals([table()], run_facts(), "MODL_ACME_US.xlsx", current_lines=lines)
+    text = " | ".join(notes)
+    assert "1 fiscal year end(s) moved onto the filed dates" in text  # 2023-11-30 -> 2023-12-01
+    assert "Reconciled" in text and "Media" in text
+    facts = [r for p in props if p.target_path == "facts[]" for r in p.proposed_value]
+    # revenue and Media agree with the filing: not proposed again, and no copy of the Media line
+    assert not [f for f in facts if f["line_item"] in ("revenue", MEDIA)]
+    assert not [f for f in facts if f["line_item"] == "user.segments.revenue.media"]
+    # Cloud A / B are parts of the filing's Media line and sit right under it
+    cloud = next(f for f in facts if f["line_item"] == "user.segments.revenue.cloud_a")
+    assert cloud["parent"] == MEDIA and cloud["period"] == "FY 2022-12-03..2023-12-01"
+    layout = next(p.proposed_value for p in props if p.target_path == "lines[]")
+    spec = next(s for s in layout if s["line_id"] == "user.segments.revenue.cloud_a")
+    assert (spec["depth"], 3 < spec["order"] < 4) == (2, True)
+    assert not [s for s in layout if s["line_id"] == "user.segments.revenue.media"]
+    # a figure that differs from the filing gets its own proposal, keeping the filed value
+    cash = next(p for p in props if any(r["line_item"] == "cash" for r in p.proposed_value))
+    diff = next(r for r in cash.proposed_value if r.get("reported_value") is not None)
+    assert (diff["reported_value"], diff["value"]) == (61, 60) and "differ" in cash.rationale
+    # a fraction against a zero is not a match (Common Stock 0.06 vs preferred stock 0)
+    assert any(f["line_item"] == "user.balance.common_stock" for f in facts)
+
+
+def test_forecast_label_above_a_date_header_in_a_plain_table():
+    rows = [
+        ["In Millions of USD", "2024 A", "2025 A (Fwd)"],
+        ["12 Months Ending", datetime(2024, 12, 31), datetime(2025, 12, 31)],
+        ["Revenue", 10, 12],
+    ]
+    t = U.read_rows(rows, "plain.xlsx / Sheet1")
+    assert t is not None and [p.end for p in t.periods] == ["2024-12-31"]

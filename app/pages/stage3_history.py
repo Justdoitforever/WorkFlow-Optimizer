@@ -988,7 +988,9 @@ def apply_edit(
     raise E.EditError("Pick what to do.")
 
 
-def import_upload(contents: str, filename: str, facts: list[dict[str, Any]]) -> tuple[list[Any], list[str]]:
+def import_upload(
+    contents: str, filename: str, facts: list[dict[str, Any]], lines: list[dict[str, Any]] | None = None
+) -> tuple[list[Any], list[str]]:
     """Decode an upload and turn it into proposals (pure apart from parsing; tested)."""
     from erw.ingest.user_import import import_proposals, read_file
 
@@ -999,7 +1001,7 @@ def import_upload(contents: str, filename: str, facts: list[dict[str, Any]]) -> 
             f"No table found in {filename}: put periods (FY 2024, Q1 2025 or dates) across one header row "
             "and line items down the first column."
         ]
-    props, notes = import_proposals(tables, facts, filename)
+    props, notes = import_proposals(tables, facts, filename, current_lines=lines)
     lines = sum(len(t.lines) for t in tables)
     head = (
         f"{filename}: {len(tables)} table(s), {lines} line(s) read; "
@@ -1100,7 +1102,9 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             return "Start or select a run first.", no_update, no_update, no_update
         data = parse(payload_text)
         try:
-            props, notes = import_upload(contents, filename or "import.xlsx", data.get("facts") or [])
+            props, notes = import_upload(
+                contents, filename or "import.xlsx", data.get("facts") or [], data.get("lines") or []
+            )
         except Exception as exc:  # noqa: BLE001 - a bad file is shown to the analyst
             return f"Could not read {filename}: {exc}", no_update, no_update, no_update
         msg = html.Div([html.Div(n) for n in notes])

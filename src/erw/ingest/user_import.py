@@ -199,6 +199,7 @@ class Line:
     values: dict[int, float] = field(default_factory=dict)  # period index -> value as in the file
     cells: dict[int, str] = field(default_factory=dict)  # period index -> "Sheet!C12"
     mnemonic: str = ""
+    style: str = ""  # layout style when the reader knows it (a segment with parts is a subtotal)
 
 
 @dataclass
@@ -209,6 +210,11 @@ class Table:
     periods: list[Period]
     lines: list[Line]
     notes: list[str] = field(default_factory=list)
+    # set by richer readers (erw.ingest.bloomberg_model): Segments & KPIs layout (``lines[]`` specs with an
+    # order) and the per-year checks of breakdowns against the reported totals
+    layout: list[dict[str, Any]] = field(default_factory=list)
+    checks: list[str] = field(default_factory=list)
+    kind: str = "table"
 
 
 # ------------------------------------------------------------------------------------------ parsing
@@ -272,6 +278,7 @@ Q_RES = (
     re.compile(r"^([1-4])Q\s*(?:FY)?\s*'?(\d{2}|\d{4})$", re.I),  # 1Q 2025, 1Q25
 )
 Q_YEAR_FIRST = re.compile(r"^(\d{4})\s*Q([1-4])$", re.I)  # 2025 Q1
+FORECAST_LABEL_RE = re.compile(r"\((?:fwd|est|e|best)\)|\bfwd\b|\bestimate|\b(?:BEst|Est)\b", re.I)
 SKIP_HEADER = re.compile(r"^(LTM|TTM|CURRENT|LAST|NTM|CY\s*\d)", re.I)
 
 
@@ -355,6 +362,14 @@ def read_rows(rows: list[list[Any]], source: str, sheet_statement: str | None = 
             break
     if header_i < 0:
         return None
+    if header_i > 0:
+        above = rows[header_i - 1]
+        periods_at = {
+            j: Period(p.label, p.kind, p.fy, p.q, p.end, True)
+            if j < len(above) and isinstance(above[j], str) and FORECAST_LABEL_RE.search(above[j])
+            else p
+            for j, p in periods_at.items()
+        }
     top = [str(v) for r in rows[: header_i + 1] for v in r if isinstance(v, str)]
     scale, currency = _scale(top)
     notes: list[str] = []
@@ -483,10 +498,17 @@ def read_file(data: bytes, filename: str) -> list[Table]:
         return [t] if t else []
     from openpyxl import load_workbook
 
+    from erw.ingest import bloomberg_model
+
     wb = load_workbook(io.BytesIO(data), data_only=True, read_only=True)
     out = []
     for ws in wb.worksheets:
         rows = [list(r) for r in ws.iter_rows(values_only=True)]
+        if bloomberg_model.is_model(rows):
+            model = bloomberg_model.read(rows, f"{filename} / {ws.title}")
+            if model:
+                out.append(model)
+                continue
         title_text = " ".join(str(v) for r in rows[:6] for v in r if isinstance(v, str))
         t = read_rows(rows, f"{filename} / {ws.title}", _section(ws.title) or _section(title_text))
         if t:
@@ -561,11 +583,14 @@ def fact_rows(table: Table, filename: str) -> list[tuple[Line, list[dict[str, An
                         "statement": line.statement,
                         "parent": line.parent,
                         "kind": "stock" if stock else "flow",
-                        "style": "ratio"
-                        if line.unit == "pure"
-                        else "per_share"
-                        if line.unit == "USD/shares"
-                        else "item",
+                        "style": line.style
+                        or (
+                            "ratio"
+                            if line.unit == "pure"
+                            else "per_share"
+                            if line.unit == "USD/shares"
+                            else "item"
+                        ),
                     }
                 )
             rows.append(row)
@@ -574,19 +599,154 @@ def fact_rows(table: Table, filename: str) -> list[tuple[Line, list[dict[str, An
     return out
 
 
+def _cells(facts: list[dict[str, Any]], fy_ends: list[str]) -> dict[str, dict[tuple[str, int, int], float]]:
+    """line key -> statement column -> value, as the statements would show them (last fact wins)."""
+    from erw.engine import statements as S
+
+    out: dict[str, dict[tuple[str, int, int], float]] = {}
+    for f in S._facts(facts, include_proposed=True, lay=S.layout(facts, include_proposed=True)):
+        if f.cell.status == "rejected":
+            continue
+        col = S._column(f.parsed, fy_ends)
+        if col is not None:
+            out.setdefault(f.key, {})[col.key] = f.cell.value
+    return out
+
+
+def reconcile_lines(
+    tables: list[Table], current_facts: list[dict[str, Any]]
+) -> tuple[dict[str, str], list[str]]:
+    """Company lines in the file that the run already has under another id (the filing's own segment or
+    statement line with the same figures): file key -> existing key, and a note per match. A line matches
+    when it shares at least one period with an existing company line on the same statement and every
+    shared period agrees (0.5%)."""
+    from erw.engine import statements as S
+
+    if not current_facts:
+        return {}, []
+    lay = S.layout(current_facts, include_proposed=True)
+    fy_ends = S._fy_ends(S._facts(current_facts, include_proposed=True))
+    custom = {k: v for k, v in _cells(current_facts, fy_ends).items() if k in lay.custom}
+    out: dict[str, str] = {}
+    notes: list[str] = []
+    taken: set[str] = set()
+    for table in tables:
+        for line, rows in fact_rows(table, ""):
+            if line.standard:
+                continue
+            mine = _cells(rows, fy_ends).get(line.key, {})
+            best, best_score = "", (0, 0.0)
+            words = set(_norm(line.label).split())
+            for key, cells in custom.items():
+                if key in taken or (lay.statement_of(key) or "segments") != line.statement:
+                    continue
+                shared = [c for c in mine if c in cells]
+                if not any(abs(cells[c]) >= 1 for c in shared) or any(
+                    abs(mine[c] - cells[c]) > max(0.005 * abs(cells[c]), 0.5) for c in shared
+                ):
+                    continue  # nothing in common, a figure that disagrees, or only zeros and fractions
+                theirs = set(_norm(lay.defs[key].label if key in lay.defs else key).split())
+                score = (len(shared), len(words & theirs) / max(len(words | theirs), 1))
+                if score > best_score:
+                    best, best_score = key, score
+            if best:
+                out[line.key] = best
+                taken.add(best)
+                label = lay.defs[best].label if best in lay.defs else best
+                notes.append(label if _norm(label) == _norm(line.label) else f"{line.label} = {label}")
+    return out, notes
+
+
+def _apply_matches(
+    table: Table, matched: dict[str, str], current_lines: list[dict[str, Any]] | None = None
+) -> None:
+    """Point the file's lines at the run's lines they matched: a matched line keeps the run's place, and its
+    parts (lines under it in the file) go right under it; without the run's layout they are left to the
+    statements to place under their parent."""
+    placed = {
+        str(ln.get("line_id")): (float(ln["order"]), int(ln.get("depth") or 0))
+        for ln in current_lines or []
+        if isinstance(ln.get("order"), (int, float)) and ln.get("status", "approved") != "rejected"
+    }
+    parent_of = {}
+    for line in table.lines:
+        line.parent = matched.get(line.parent, line.parent)
+        parent_of[line.key] = line.parent
+    under: dict[str, int] = {}
+    layout = []
+    for spec in table.layout:
+        if spec["line_id"] in matched:
+            continue  # the run's line keeps its place
+        parent = parent_of.get(spec["line_id"], "")
+        if parent in matched.values():
+            if parent not in placed:
+                continue
+            order, depth = placed[parent]
+            under[parent] = under.get(parent, 0) + 1
+            spec = {**spec, "order": order + under[parent] / 1000, "depth": depth + 1}
+        layout.append(spec)
+    # a heading left with nothing under it goes too
+    table.layout = [
+        spec
+        for i, spec in enumerate(layout)
+        if spec.get("style") != "heading" or (i + 1 < len(layout) and layout[i + 1].get("style") != "heading")
+    ]
+
+
+DESCRIPTIVE = ("line_label", "statement", "parent", "kind", "style")
+
+
 def import_proposals(
-    tables: list[Table], current_facts: list[dict[str, Any]], filename: str, tolerance: float = 0.0001
+    tables: list[Table],
+    current_facts: list[dict[str, Any]],
+    filename: str,
+    tolerance: float = 0.0001,
+    current_lines: list[dict[str, Any]] | None = None,
 ) -> tuple[list[Proposal], list[str]]:
-    """Proposals (one per line) for what is new or different, and notes for the analyst."""
-    from erw.engine.statements import existing_values
+    """Proposals for what is new or different, and notes for the analyst (``current_lines``: the run's
+    statement layout, so parts of a matched line can go right under it).
+
+    Before comparing, the file is reconciled with the run: fiscal year ends a few days off the filed ones
+    are moved onto them, and company lines whose figures match a line the run already has (the filing's
+    segment or statement lines) fill that line instead of adding a copy. Simple tables give one proposal
+    per line; a Bloomberg model gives one proposal per statement for new figures, one per line whose
+    figures differ from the run, and one for the Segments & KPIs layout with its checks."""
+    from erw.engine import statements as S
+    from erw.ingest.bloomberg_model import snap_ends
 
     notes: list[str] = []
     proposals: list[Proposal] = []
     same = 0
+    fy_ends = S._fy_ends(S._facts(current_facts, include_proposed=True)) if current_facts else []
     for table in tables:
+        moved = snap_ends(table, fy_ends) if fy_ends else 0
+        if moved:
+            notes.append(f"{table.source}: {moved} fiscal year end(s) moved onto the filed dates.")
+    matched, match_notes = reconcile_lines(tables, current_facts)
+    filed_years = {
+        str(f["period"]).rsplit("..", 1)[-1]: str(f["period"])
+        for f in current_facts
+        if re.match(r"^FY \d{4}-\d{2}-\d{2}\.\.\d{4}-\d{2}-\d{2}$", str(f.get("period", "")))
+    }
+    for table in tables:
+        _apply_matches(table, matched, current_lines)
         notes += [f"{table.source}: {n}" for n in table.notes]
+        grouped: dict[str, list[tuple[Line, list[dict[str, Any]]]]] = {}
         for line, rows in fact_rows(table, filename):
-            old = existing_values(current_facts, rows)
+            if line.key in matched:
+                line.key = matched[line.key]
+                rows = [
+                    {**{k: v for k, v in r.items() if k not in DESCRIPTIVE}, "line_item": line.key}
+                    for r in rows
+                ]
+            # the run's own wording of a fiscal year with the same end ("FY 2022-12-03..2023-12-01")
+            rows = [
+                {**r, "period": filed_years.get(r["period"].rsplit("..", 1)[-1], r["period"])}
+                if r["period"].startswith("FY ")
+                else r
+                for r in rows
+            ]
+            old = S.existing_values(current_facts, rows)
             keep, new_n, diffs = [], 0, []
             for row, prev in zip(rows, old, strict=True):
                 if prev is None:
@@ -612,6 +772,9 @@ def import_proposals(
                 diffs.append(f"{row['period']}: {cur_v:,.2f} -> {row['value']:,.2f}")
             if not keep:
                 continue
+            if table.kind != "table" and not diffs:
+                grouped.setdefault(line.statement, []).append((line, keep))
+                continue
             what = []
             if new_n:
                 what.append(f"{new_n} new period(s)")
@@ -631,19 +794,75 @@ def import_proposals(
                         f"{table.source}: {', '.join(what)}. Accepting updates the statements; "
                         "a replaced value is kept on the fact as reported_value."
                     ),
-                    evidence=[
-                        Evidence(
-                            source_type="user_upload",
-                            ref=filename,
-                            locator=r["source"].rsplit("cell ", 1)[-1],
-                            quote=f"{line.label} {r['period']}: {r['value']:,.2f}",
-                        )
-                        for r in keep[:12]
-                    ],
+                    evidence=_evidence(filename, line, keep),
                     claim_type=ClaimType.REPORTED_FACT,
                     confidence=0.8,
                 )
             )
+        for statement, items in grouped.items():
+            rows = [r for _, keep in items for r in keep]
+            names = [ln.label for ln, _ in items]
+            shown = ", ".join(names[:8]) + (f" and {len(names) - 8} more" if len(names) > 8 else "")
+            proposals.append(
+                Proposal(
+                    agent_id=AGENT_ID,
+                    target_path="facts[]",
+                    proposed_value=rows,
+                    rationale=(
+                        f"{len(rows)} figure(s) the run doesn't have yet for {len(items)} line(s) on the "
+                        f"{STATEMENT_TITLES.get(statement, statement)} from {table.source}: {shown}."
+                    ),
+                    evidence=[e for ln, keep in items[:6] for e in _evidence(filename, ln, keep)[:2]],
+                    claim_type=ClaimType.REPORTED_FACT,
+                    confidence=0.8,
+                )
+            )
+        if table.layout:
+            proposals.append(
+                Proposal(
+                    agent_id=AGENT_ID,
+                    target_path="lines[]",
+                    proposed_value=[{**spec, "status": "approved"} for spec in table.layout],
+                    rationale=(
+                        f"Segments & KPIs layout from {table.source}: "
+                        f"{sum(s.get('style') == 'heading' for s in table.layout)} headings, each segment "
+                        "under the breakdown it belongs to and its parts indented under it."
+                        + "".join(f" {c}." for c in table.checks)
+                    ),
+                    evidence=[Evidence(source_type="user_upload", ref=filename, locator=table.source)],
+                    claim_type=ClaimType.REPORTED_FACT,
+                    confidence=0.8,
+                )
+            )
+        notes += [f"Check: {c}." for c in table.checks]
+    if match_notes:
+        names = list(dict.fromkeys(match_notes))
+        notes.append(
+            f"Reconciled {len(match_notes)} line(s) with the run's own lines (same figures, so the file "
+            f"fills them instead of adding copies): {'; '.join(names[:15])}"
+            + (" ..." if len(names) > 15 else "")
+            + "."
+        )
     if same:
         notes.append(f"{same} value(s) already in the run with the same figure; not proposed again.")
     return proposals, notes
+
+
+STATEMENT_TITLES = {
+    "income": "income statement",
+    "balance": "balance sheet",
+    "cash_flow": "cash flow statement",
+    "segments": "Segments & KPIs tab",
+}
+
+
+def _evidence(filename: str, line: Line, rows: list[dict[str, Any]]) -> list[Evidence]:
+    return [
+        Evidence(
+            source_type="user_upload",
+            ref=filename,
+            locator=r["source"].rsplit("cell ", 1)[-1],
+            quote=f"{line.label} {r['period']}: {r['value']:,.2f}",
+        )
+        for r in rows[:12]
+    ]
