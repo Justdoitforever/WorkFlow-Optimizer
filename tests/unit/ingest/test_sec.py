@@ -115,7 +115,10 @@ def test_extract_nvda_history(client):
     assert cfo[-1].period.startswith("6M") and cfo[-1].end == "2026-07-26"
     # the 10-for-1 split shows as a restated EPS
     assert any(f.key == "eps_diluted" and f.restated_from for f in facts)
-    assert {f.end for f in facts if f.key == "total_assets"} == {"2026-01-25", "2026-07-26"}
+    # balance sheet at each fiscal year end shown (for the Stage 3 statement tabs) and the latest quarter end
+    ends = {f.end for f in facts if f.key == "total_assets"}
+    assert {"2026-01-25", "2026-07-26"} <= ends
+    assert ends <= {f.end for f in rev_fy} | {"2026-07-26"}
     assert all(ok for _, ok, _ in balance_check(facts))
 
 

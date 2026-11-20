@@ -90,6 +90,65 @@ LINE_ITEMS: list[tuple[str, str, list[str], str, str]] = [
         "flow",
         "shares",
     ),
+    # Fuller three statements for the Stage 3 statement tabs (erw.engine.statements)
+    (
+        "cogs",
+        "Cost of revenue",
+        ["CostOfRevenue", "CostOfGoodsAndServicesSold", "CostOfGoodsSold"],
+        "flow",
+        "USD",
+    ),
+    ("rd", "Research and development", ["ResearchAndDevelopmentExpense"], "flow", "USD"),
+    ("sga", "Selling, general and administrative", ["SellingGeneralAndAdministrativeExpense"], "flow", "USD"),
+    ("total_opex", "Total operating expenses", ["OperatingExpenses"], "flow", "USD"),
+    (
+        "interest_expense",
+        "Interest expense",
+        ["InterestExpense", "InterestExpenseNonoperating"],
+        "flow",
+        "USD",
+    ),
+    (
+        "other_income",
+        "Other income / (expense), net",
+        ["NonoperatingIncomeExpense", "OtherNonoperatingIncomeExpense"],
+        "flow",
+        "USD",
+    ),
+    (
+        "sbc",
+        "Stock-based compensation",
+        ["ShareBasedCompensation", "AllocatedShareBasedCompensationExpense"],
+        "flow",
+        "USD",
+    ),
+    ("cfi", "Cash from investing", ["NetCashProvidedByUsedInInvestingActivities"], "flow", "USD"),
+    ("cff", "Cash from financing", ["NetCashProvidedByUsedInFinancingActivities"], "flow", "USD"),
+    (
+        "securities",
+        "Marketable securities",
+        [
+            "MarketableSecuritiesCurrent",
+            "AvailableForSaleSecuritiesDebtSecuritiesCurrent",
+            "DebtSecuritiesCurrent",
+            "ShortTermInvestments",
+        ],
+        "stock",
+        "USD",
+    ),
+    ("current_assets", "Total current assets", ["AssetsCurrent"], "stock", "USD"),
+    ("ppe", "Property, plant and equipment, net", ["PropertyPlantAndEquipmentNet"], "stock", "USD"),
+    ("goodwill", "Goodwill", ["Goodwill"], "stock", "USD"),
+    (
+        "intangibles",
+        "Intangible assets, net",
+        ["IntangibleAssetsNetExcludingGoodwill", "FiniteLivedIntangibleAssetsNet"],
+        "stock",
+        "USD",
+    ),
+    ("current_liabilities", "Total current liabilities", ["LiabilitiesCurrent"], "stock", "USD"),
+    ("current_debt", "Current portion of debt", ["LongTermDebtCurrent", "DebtCurrent"], "stock", "USD"),
+    ("long_term_debt", "Long-term debt", ["LongTermDebtNoncurrent"], "stock", "USD"),
 ]
 
 
@@ -132,8 +191,8 @@ def _period(row: dict[str, Any], kind: str) -> tuple[str, str] | None:
 
 
 def extract(companyfacts: dict[str, Any], years: int = 4, quarters: int = 4) -> list[ReportedFact]:
-    """Latest ``years`` fiscal years and ``quarters`` quarters (flows), and the balance sheet at the
-    latest fiscal year end and latest quarter end (stocks)."""
+    """Latest ``years`` fiscal years and ``quarters`` quarters (flows), and the balance sheet at each of
+    those fiscal year ends and at the latest quarter end (stocks)."""
     cik = companyfacts.get("cik", 0)
     gaap = companyfacts.get("facts", {}).get("us-gaap", {})
     out: list[ReportedFact] = []
@@ -185,8 +244,8 @@ def extract(companyfacts: dict[str, Any], years: int = 4, quarters: int = 4) -> 
             q += ytd[-1:]
         if kind == "stock":
             ends = set(fy_ends) or {f.end for f in facts}
-            inst = [f for f in facts if f.end in ends][-1:] + [f for f in facts if f.end == latest_q]
-            out.extend(dict.fromkeys(inst))  # latest FY end + latest quarter end, deduplicated
+            inst = [f for f in facts if f.end in ends] + [f for f in facts if f.end == latest_q]
+            out.extend(dict.fromkeys(inst))  # each FY end + latest quarter end, deduplicated
         else:
             out.extend(fy + q)
     return out

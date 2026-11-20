@@ -60,7 +60,8 @@ class HistoryAgent:
             cik = self._cik(ctx, client)
             if not cik:
                 return []
-            facts = extract(client.companyfacts(cik))
+            # 5 years and 8 quarters: enough for quarterly YoY and LTM in the statement tabs
+            facts = extract(client.companyfacts(cik), years=5, quarters=8)
         except SecError:
             return []
         already = {

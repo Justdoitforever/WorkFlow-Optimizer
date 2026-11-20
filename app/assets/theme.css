@@ -537,3 +537,41 @@ mark.erw-hl-pos { background: rgba(42, 120, 214, 0.14); box-shadow: inset 0 -2px
 .erw-check-row { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--erw-border); font-size: 13px; }
 .erw-check-row:first-child { border-top: 0; }
 .erw-check-row > i { margin-top: 2px; }
+
+/* ------------------------------------------------------------------ Stage 3: financial statements + trend */
+.erw-fin-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.erw-switch { font-size: 13px; color: var(--erw-muted); }
+.erw-fin-tabs { margin-bottom: 0; }
+.erw-fin-tabs .nav-link { font-size: 13.5px; font-weight: 500; color: var(--erw-muted); }
+.erw-fin-tabs .nav-link.active { color: var(--erw-ink); font-weight: 600; }
+.erw-fin-wrap { overflow-x: auto; border: 1px solid var(--erw-border); border-top: 0; border-radius: 0 0 var(--erw-radius-sm) var(--erw-radius-sm); }
+.erw-fin-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.erw-fin-table th, .erw-fin-table td { padding: 6px 12px; border-bottom: 1px solid var(--erw-border); white-space: nowrap; }
+.erw-fin-table thead th { background: var(--erw-surface-2); color: var(--erw-muted); font-size: 11.5px; font-weight: 600; position: sticky; top: 0; }
+.erw-fin-table .erw-fin-label { text-align: left; position: sticky; left: 0; background: var(--erw-surface); min-width: 220px; }
+.erw-fin-table thead .erw-fin-label { background: var(--erw-surface-2); text-transform: uppercase; letter-spacing: 0.05em; }
+.erw-fin-sub { font-weight: 400; font-size: 11px; text-transform: none; letter-spacing: 0; }
+.erw-num { text-align: right; }
+.erw-num a { color: var(--erw-ink); text-decoration: none; border-bottom: 1px dotted var(--erw-border-strong); }
+.erw-num a:hover { color: var(--erw-primary); border-bottom-color: var(--erw-primary); }
+.erw-fin-subtotal td { font-weight: 650; color: var(--erw-ink); border-top: 1px solid var(--erw-border-strong); }
+.erw-fin-ratio td { font-size: 12px; color: var(--erw-muted); font-style: italic; }
+.erw-fin-ratio .erw-fin-label { padding-left: 24px; }
+.erw-fin-memo td { color: var(--erw-muted); }
+.erw-derived, .erw-derived span, .erw-derived a { font-style: italic; color: var(--erw-muted); }
+.erw-proposed { opacity: 0.65; }
+.erw-proposed span, .erw-proposed a { border-bottom: 1px dashed var(--erw-warning); }
+.erw-na { color: var(--erw-border-strong); }
+.erw-ytd { font-size: 9.5px; color: var(--erw-warning); font-style: normal; }
+.erw-flag-list { list-style: none; padding: 0; margin: 8px 0 0; font-size: 13px; }
+.erw-flag-list li { padding: 4px 0; }
+.erw-sev { display: inline-block; min-width: 54px; text-align: center; font-size: 10.5px; font-weight: 600; text-transform: uppercase; border-radius: 4px; padding: 1px 6px; background: var(--erw-stale-soft); color: var(--erw-stale); }
+.erw-sev-high { background: var(--erw-danger-soft); color: var(--erw-danger); }
+.erw-sev-medium { background: var(--erw-warning-soft); color: var(--erw-warning); }
+.erw-sev-low { background: var(--erw-primary-soft); color: var(--erw-primary); }
+.erw-trend { margin-top: 18px; }
+.erw-trend-controls { display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: flex-end; margin-bottom: 8px; }
+.erw-trend-controls > div { flex: 0 1 auto; min-width: 140px; }
+.erw-trend-controls > .erw-trend-items { flex: 1 1 100%; }
+.erw-trend-controls .form-check-inline { margin-right: 10px; font-size: 13px; }
+.erw-trend-summary { font-size: 12.5px; margin-top: 6px; }
