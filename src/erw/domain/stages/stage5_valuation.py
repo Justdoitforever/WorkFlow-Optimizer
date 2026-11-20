@@ -36,6 +36,13 @@ class ValuationView(BaseModel):
     inputs: dict[str, Any] = Field(default_factory=dict)
     results: dict[str, Any] = Field(default_factory=dict)
     tv_share: float | None = None
+    # broker-style valuation (erw.engine.methods / erw.engine.target); empty on older payloads
+    method_choice: dict[str, Any] = Field(default_factory=dict)  # primary, cross-checks, exclusions
+    price_target: dict[str, Any] = Field(default_factory=dict)
+    comps: dict[str, Any] = Field(default_factory=dict)  # peer table + multiple-vs-growth fit
+    multiple_bands: dict[str, Any] = Field(default_factory=dict)  # history mean +-1 sd per multiple
+    scenarios: dict[str, Any] = Field(default_factory=dict)  # bull / base / bear with named drivers
+    market_data: dict[str, Any] = Field(default_factory=dict)  # imported terminal data, labelled
 
 
 class ValuationStage(StageSpec):

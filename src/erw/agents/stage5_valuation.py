@@ -25,6 +25,8 @@ from typing import Any
 
 from erw.agents.base import AgentContext, register
 from erw.domain.models import ClaimType, Evidence, Proposal, StageId
+from erw.engine import methods as mt
+from erw.engine import valuation as val
 from erw.engine.valuation import DEFAULT_INPUTS, DEFAULT_SOURCE_PREFIX
 
 UA = {"User-Agent": "WorkFlow-Optimizer personal research tool"}
@@ -44,6 +46,7 @@ DATE_RE = re.compile(r"(20\d\d-\d\d-\d\d)")
 # fetcher(as_of) -> (yield as a decimal, observation date, source name, source link) or None; injectable
 RateQuote = tuple[float, str, str, str]
 RateFetcher = Callable[[date], "RateQuote | None"]
+SicFetcher = Callable[[dict[str, Any]], "tuple[str, str] | None"]
 
 
 def _get(url: str, timeout: float) -> str | None:
@@ -143,8 +146,12 @@ class ValuationAgent:
     agent_id = "valuation-inputs"
     stage = StageId.VALUATION
 
-    def __init__(self, fetch_rate: RateFetcher | None = None) -> None:
+    def __init__(self, fetch_rate: RateFetcher | None = None, fetch_sic: SicFetcher | None = None) -> None:
         self.fetch_rate = fetch_rate or ten_year
+        self.fetch_sic = fetch_sic or sec_sic
+
+    def method_proposals(self, ctx: AgentContext, inputs: dict[str, Any]) -> list[Proposal]:
+        return method_proposals(ctx, inputs, self.fetch_sic)
 
     def propose(self, ctx: AgentContext) -> list[Proposal]:
         inputs = (ctx.current_payload or {}).get("inputs") or {}
@@ -222,10 +229,92 @@ class ValuationAgent:
                 "Share price: add it under Add inputs (e.g. “share price 159.20 on 2026-11-17”)."
             )
 
+        out += self.method_proposals(ctx, inputs)
+
         for c in (ctx.current_payload or {}).get("checks") or []:
             if isinstance(c, dict) and c.get("status") == "fail":
                 ctx.notes.append(f"Check failed: {c.get('name', '')}. {c.get('detail', '')}".strip())
         return out
+
+
+def sec_sic(brief: dict[str, Any]) -> tuple[str, str] | None:
+    """(SIC code, description) from SEC EDGAR submissions for the brief's company (cached by the client)."""
+    from erw.ingest.sec import default_client
+
+    co = brief.get("company") or {}
+    try:
+        client = default_client()
+        cik = co.get("cik") or (client.resolve(str(co.get("ticker") or "")) or None)
+        cik = getattr(cik, "cik", cik)
+        if not cik:
+            return None
+        sub = client.submissions(str(cik))
+    except Exception:  # offline or not found: the method choice falls back to the industry pack
+        return None
+    sic = str(sub.get("sic") or "")
+    return (sic, str(sub.get("sicDescription") or "")) if sic else None
+
+
+def method_proposals(
+    ctx: AgentContext, inputs: dict[str, Any], fetch_sic: SicFetcher | None = None
+) -> list[Proposal]:
+    """The valuation method that fits the business (primary, cross-checks, exclusions, industry inputs),
+    and a starting target multiple when none is set yet."""
+    business = ctx.input.inherited.get(StageId.BUSINESS.key) or {}
+    forecast = ctx.input.inherited.get(StageId.FORECAST.key) or {}
+    facts = mt.facts_from(business, forecast)
+    if not facts.sic and fetch_sic is not None:
+        got = fetch_sic(ctx.input.inherited.get(StageId.BRIEF.key) or {})
+        if got:
+            facts.sic, facts.sic_description = got
+            facts_note = f"SIC from SEC EDGAR: {got[0]} {got[1]}"
+            ctx.notes.append(facts_note)
+    choice = mt.choose(facts)
+    out: list[Proposal] = []
+    current = inputs.get("method") or {}
+    cur_primary = (current.get("primary") or {}).get("method")
+    if not current or (current.get("profile") != choice.profile and not current.get("analyst_override")):
+        why = "; ".join(choice.signals) or "no industry signal: generic fallback"
+        excl = "; ".join(f"{e['label']}: {e['reason']}" for e in choice.excluded)
+        out.append(
+            Proposal(
+                agent_id=ValuationAgent.agent_id,
+                target_path="inputs.method",
+                proposed_value=choice.as_dict(),
+                rationale=f"{choice.label}: {choice.primary['label']} as the primary method. "
+                f"{choice.primary['reason']} Cross-checks: "
+                + ", ".join(c["label"] for c in choice.cross_checks)
+                + (f". Excluded: {excl}" if excl else "")
+                + f". Based on: {why}.",
+                confidence=0.7,
+                claim_type=ClaimType.ANALYST_JUDGMENT,
+                evidence=[Evidence(source_type="industry_pack", ref=s) for s in choice.signals[:3]],
+            )
+        )
+    target = inputs.get("target") or {}
+    method = target.get("method") or cur_primary or choice.primary["method"]
+    if target.get("multiple") is None and method in mt.MULTIPLE_METHODS and forecast.get("statements"):
+        try:
+            tmp = val.compute(forecast, {**inputs, "method": current or choice.as_dict()})
+        except Exception:  # a forecast the engine cannot read: nothing to suggest
+            tmp = {}
+        pt = tmp.get("price_target") or {}
+        x = pt.get("dcf_implied_multiple")
+        if isinstance(x, int | float) and x > 0:
+            x = round(float(x), 1)
+            out.append(
+                Proposal(
+                    agent_id=ValuationAgent.agent_id,
+                    target_path="inputs.target",
+                    proposed_value={**target, "method": method, "multiple": x, "horizon_months": 12},
+                    rationale=f"Starting target multiple {x:.1f}x {mt.METHODS[method][0]}: the multiple the "
+                    "base-case DCF implies at the target date. Replace it with one justified by the stock's "
+                    "own history and peers (import them on this page), and write why.",
+                    confidence=0.4,
+                    claim_type=ClaimType.ANALYST_ASSUMPTION,
+                )
+            )
+    return out
 
 
 register(ValuationAgent())

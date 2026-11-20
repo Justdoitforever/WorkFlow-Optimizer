@@ -38,6 +38,7 @@ from app.services import session_factory, workflow
 from erw.domain.models import StageId
 from erw.engine import consensus as cons
 from erw.engine import discount as disc
+from erw.engine import methods as mt
 from erw.engine import valuation as val
 
 STAGE = StageId.VALUATION
@@ -164,6 +165,7 @@ def form_values(payload: dict[str, Any], forecast: dict[str, Any]) -> dict[str, 
         "bridge_source": (inp.get("bridge") or {}).get("source", ""),
         "peers": [dict(p) for p in inp.get("peers") or []],
         "overrides": override_rows(payload),
+        **target_form(inp),
     }
 
 
@@ -237,7 +239,102 @@ def inputs_from_form(f: dict[str, Any], forecast: dict[str, Any] | None = None) 
     inp["check_overrides"] = {
         r["check"]: r["reason"].strip() for r in f.get("overrides") or [] if (r.get("reason") or "").strip()
     }
+    inp.update(target_inputs(f))
     return inp
+
+
+# ------------------------------------------------------------------ price target form (pure, tested)
+TARGET_METHODS = [*mt.MULTIPLE_METHODS, "residual_income", "nav"]
+
+
+def target_form(inp: dict[str, Any]) -> dict[str, Any]:
+    """The price-target controls from the merged inputs."""
+    choice = inp.get("method") or {}
+    t = inp.get("target") or {}
+    primary = t.get("method") or (choice.get("primary") or {}).get("method")
+    cm = t.get("case_multiples") or {}
+    xm = t.get("cross_multiples") or {}
+    ind = inp.get("industry") or {}
+    return {
+        "method_store": choice,
+        "pt_method": primary,
+        "pt_multiple": _num(t.get("multiple")),
+        "pt_up": _num(cm.get("upside")),
+        "pt_down": _num(cm.get("downside")),
+        "pt_horizon": _num(t.get("horizon_months")) or 12,
+        "pt_dividends": ["div"] if t.get("add_dividends") in (None, True) else [],
+        "pt_justification": t.get("justification") or "",
+        "pt_cross": [
+            {
+                "method": c.get("method"),
+                "label": c.get("label") or mt.METHODS.get(str(c.get("method")), ("",))[0],
+                "multiple": _num(xm.get(c.get("method"))),
+            }
+            for c in choice.get("cross_checks") or []
+            if c.get("method") in mt.MULTIPLE_METHODS
+        ],
+        "industry": [
+            {
+                "key": i.get("key"),
+                "label": i.get("label"),
+                "unit": i.get("unit", ""),
+                "value": (
+                    None
+                    if _num(ind.get(i.get("key"))) is None
+                    else round((_num(ind.get(i.get("key"))) or 0) * (100 if i.get("unit") == "%" else 1), 6)
+                ),
+            }
+            for i in choice.get("industry_inputs") or []
+        ],
+        "sotp": [dict(r) for r in inp.get("sotp") or []]
+        or [
+            {"segment": c, "metric": "revenue", "metric_value": None, "multiple": None}
+            for c in (choice.get("segments") or [])
+        ],
+    }
+
+
+def target_inputs(f: dict[str, Any]) -> dict[str, Any]:
+    """Engine inputs for the price target from the form. Choosing a primary method other than the
+    proposed one marks it as the analyst's override (a re-run of the agent then leaves it alone)."""
+    choice = dict(f.get("method_store") or {})
+    proposed = (choice.get("primary") or {}).get("method")
+    chosen = f.get("pt_method") or proposed
+    if choice and chosen and chosen != proposed:
+        choice["analyst_override"] = True
+    cm = {k: v for k, v in (("upside", _num(f.get("pt_up"))), ("downside", _num(f.get("pt_down")))) if v}
+    out: dict[str, Any] = {
+        "method": choice,
+        "target": {
+            "method": chosen,
+            "multiple": _num(f.get("pt_multiple")),
+            "justification": (f.get("pt_justification") or "").strip(),
+            "add_dividends": "div" in (f.get("pt_dividends") or []),
+            "horizon_months": int(_num(f.get("pt_horizon")) or 12),
+            "case_multiples": cm,
+            "cross_multiples": {
+                r["method"]: _num(r.get("multiple"))
+                for r in f.get("pt_cross") or []
+                if r.get("method") and _num(r.get("multiple")) is not None
+            },
+        },
+        "industry": {
+            r["key"]: (_num(r.get("value")) or 0) / (100 if r.get("unit") == "%" else 1)
+            for r in f.get("industry") or []
+            if r.get("key") and _num(r.get("value")) is not None
+        },
+        "sotp": [
+            {
+                "segment": r.get("segment", ""),
+                "metric": r.get("metric", "revenue"),
+                "metric_value": _num(r.get("metric_value")),
+                "multiple": _num(r.get("multiple")),
+            }
+            for r in f.get("sotp") or []
+            if r.get("segment")
+        ],
+    }
+    return out
 
 
 def previous_valuation(ticker: str, run_id: str | None) -> dict[str, Any] | None:
@@ -632,10 +729,24 @@ def results(payload: dict[str, Any], case: str = "base") -> Any:
     price, weighted = res.get("share_price"), res.get("weighted_value")
     cases = res.get("cases") or {}
     wb = payload.get("wacc_build") or {}
-    tiles = html.Div(
+    pt = payload.get("price_target") or {}
+    pt_tile = (
         [
             _tile(
-                "Probability-weighted value",
+                "Price target (" + str(pt.get("label", "")) + ")",
+                _money(pt.get("target")),
+                f"{_pct(pt.get('upside'))} vs price" if pt.get("upside") is not None else "",
+                pt.get("upside"),
+            )
+        ]
+        if pt.get("target") is not None
+        else []
+    )
+    tiles = html.Div(
+        [
+            *pt_tile,
+            _tile(
+                "DCF probability-weighted" if pt_tile else "Probability-weighted value",
                 _money(weighted),
                 f"{_pct(res.get('upside'))} vs price {_money(price)}" if price else "no share price",
                 res.get("upside"),
@@ -720,6 +831,7 @@ def results(payload: dict[str, Any], case: str = "base") -> Any:
                         "wacc_x_terminal_growth": "WACC × terminal growth",
                         "exit_multiple_x_wacc": "Exit multiple × WACC",
                         "growth_x_margin": "Growth × margin",
+                        "target_multiple_x_metric": "Target multiple × forward metric",
                     }.get(k, k),
                     tab_id=k,
                 )
@@ -744,6 +856,15 @@ def results(payload: dict[str, Any], case: str = "base") -> Any:
     return html.Div(
         [
             tiles,
+            _section(
+                "Price target build",
+                "bi-bullseye",
+                [target_results(payload)],
+                "Target multiple × forward metric at the target date, plus dividends; bull and bear use "
+                "their own forecast cases (and multiples if set); cross-checks below.",
+            )
+            if pt
+            else None,
             _section(
                 "Football field",
                 "bi-bar-chart-steps",
@@ -801,6 +922,7 @@ def _axis_titles(key: str) -> tuple[str, str]:
         "wacc_x_terminal_growth": ("WACC", "Terminal growth"),
         "exit_multiple_x_wacc": ("Exit multiple", "WACC"),
         "growth_x_margin": ("Revenue growth vs base case", "Operating margin change"),
+        "target_multiple_x_metric": ("Target multiple", "Forward metric vs model"),
     }.get(key, ("", ""))
 
 
@@ -1073,6 +1195,7 @@ def work_area() -> html.Div:
                 "The JSON is under “Advanced” below.",
                 className="erw-hint d-block mb-3",
             ),
+            target_panel(),
             rates_panel(),
             html.Div(id=f"{P}-street-targets"),
             inputs,
@@ -1080,6 +1203,320 @@ def work_area() -> html.Div:
         ],
         className="erw-form",
     )
+
+
+# ------------------------------------------------------------------ price-target panel
+def _small_table(id_: str, columns: list[dict[str, Any]], **kw: Any) -> dash_table.DataTable:
+    return dash_table.DataTable(id=f"{P}-{id_}", columns=columns, data=[], editable=True, **TABLE_STYLE, **kw)
+
+
+def target_panel() -> html.Div:
+    """Method (proposed by industry, overridable), target multiple x forward metric, its justification,
+    cross-check multiples and the industry-only inputs."""
+    opts = [{"label": mt.METHODS[k][0], "value": k} for k in TARGET_METHODS]
+    return _section(
+        "Price target",
+        "bi-bullseye",
+        [
+            dcc.Store(id=f"{P}-method-store"),
+            html.Div(id=f"{P}-method-view", className="mb-2"),
+            dbc.Row(
+                [
+                    dbc.Col(
+                        [
+                            html.Label("Primary method", className="erw-label"),
+                            dbc.Select(id=f"{P}-pt-method", options=opts, size="sm"),
+                        ],
+                        md=4,
+                    ),
+                    dbc.Col(
+                        [html.Label("Target multiple (x)", className="erw-label"), _num_input("pt-multiple")],
+                        md=2,
+                    ),
+                    dbc.Col(
+                        [
+                            html.Label("Bull case multiple", className="erw-label"),
+                            _num_input("pt-up", "same"),
+                        ],
+                        md=2,
+                    ),
+                    dbc.Col(
+                        [
+                            html.Label("Bear case multiple", className="erw-label"),
+                            _num_input("pt-down", "same"),
+                        ],
+                        md=2,
+                    ),
+                    dbc.Col(
+                        [
+                            html.Label("Horizon (months)", className="erw-label"),
+                            _num_input("pt-horizon", "12"),
+                        ],
+                        md=2,
+                    ),
+                ],
+                className="g-2 mb-2",
+            ),
+            dbc.Checklist(
+                id=f"{P}-pt-dividends",
+                options=[
+                    {"label": "Add dividends paid over the horizon (total-return target)", "value": "div"}
+                ],
+                value=["div"],
+                switch=True,
+                className="mb-2",
+            ),
+            html.Label("Why this multiple (history, peers, growth)", className="erw-label"),
+            dbc.Textarea(
+                id=f"{P}-pt-justification",
+                placeholder="e.g. 28x CY27 EPS: in line with the 5-year average (27x) and a 10% premium to "
+                "peers for faster EPS growth (PEG 1.4x).",
+                rows=2,
+                className="mb-2",
+            ),
+            html.Div(id=f"{P}-pt-evidence", className="mb-2"),
+            html.Label("Cross-check multiples", className="erw-label"),
+            _small_table(
+                "pt-cross",
+                [
+                    {"name": "Method", "id": "label", "editable": False},
+                    {"name": "Multiple (x)", "id": "multiple", "type": "numeric", "editable": True},
+                ],
+            ),
+            html.Div(
+                [
+                    html.Label("Industry inputs", className="erw-label mt-2"),
+                    _small_table(
+                        "industry",
+                        [
+                            {"name": "Input", "id": "label", "editable": False},
+                            {"name": "Value", "id": "value", "type": "numeric", "editable": True},
+                            {"name": "Unit", "id": "unit", "editable": False},
+                        ],
+                    ),
+                ],
+                id=f"{P}-industry-wrap",
+            ),
+            html.Div(
+                [
+                    html.Label("Sum of the parts (segment metric $M x multiple)", className="erw-label mt-2"),
+                    _small_table(
+                        "sotp",
+                        [
+                            {"name": "Segment", "id": "segment", "editable": True},
+                            {"name": "Metric", "id": "metric", "editable": True},
+                            {"name": "Metric value ($M)", "id": "metric_value", "type": "numeric"},
+                            {"name": "Multiple (x)", "id": "multiple", "type": "numeric"},
+                        ],
+                        row_deletable=True,
+                    ),
+                ],
+                id=f"{P}-sotp-wrap",
+            ),
+        ],
+        "Brokers set the target from a multiple that fits the business and use the DCF as a cross-check. "
+        "The agent proposes the method from the industry and reported data (run it from the review bar); "
+        "you can change it. The multiple applies to the forward metric 12 months out (from the Stage 4 "
+        "model).",
+    )
+
+
+def method_view(choice: dict[str, Any]) -> Any:
+    if not choice:
+        return html.Small(
+            "No method proposed yet: run the Stage 5 agent to get one for this industry, or pick one below.",
+            className="erw-hint",
+        )
+    items = [
+        html.Div(
+            [html.Strong(f"{choice.get('label', '')}: "), (choice.get("primary") or {}).get("reason", "")],
+        ),
+        html.Ul(
+            [
+                html.Li(f"Cross-check, {c.get('label')}: {c.get('reason')}")
+                for c in choice.get("cross_checks") or []
+            ]
+            + [
+                html.Li(f"Not used, {c.get('label')}: {c.get('reason')}", className="erw-muted")
+                for c in choice.get("excluded") or []
+            ],
+            className="mb-1",
+        ),
+        html.Small("Based on: " + "; ".join(choice.get("signals") or ["no signal"]), className="erw-hint"),
+    ]
+    r40 = choice.get("rule_of_40")
+    if r40:
+        items.append(
+            html.Div(
+                f"Rule of 40: growth {r40['growth']:.0%} + FCF margin {r40['fcf_margin']:.0%} = "
+                f"{r40['score']:.0%} ({'passes' if r40['passes'] else 'below 40%'}).",
+                className="erw-muted",
+            )
+        )
+    return html.Div(items)
+
+
+def target_evidence(payload: dict[str, Any]) -> Any:
+    """What the target multiple stands against: current and DCF-implied multiple, peers, history."""
+    pt = payload.get("price_target") or {}
+    if not pt.get("method") or pt.get("method") not in mt.MULTIPLE_METHODS:
+        return None
+    rows = [
+        ("Current (NTM at today's price)", pt.get("current_multiple")),
+        ("Implied by the DCF at the target date", pt.get("dcf_implied_multiple")),
+    ]
+    comps = payload.get("comps") or {}
+    stat = (comps.get("stats") or {}).get(pt["method"]) or {}
+    if stat.get("median") is not None:
+        rows.append((f"Peer median ({stat.get('n', 0)} peers)", stat["median"]))
+    fit = (comps.get("fits") or {}).get(pt["method"]) or {}
+    if fit.get("implied") is not None:
+        rows.append((f"Peer regression on growth (R² {fit.get('r2') or 0:.2f})", fit["implied"]))
+    bands = (payload.get("multiple_bands") or {}).get(pt["method"]) or {}
+    if bands.get("mean") is not None:
+        rows.append(("History mean", bands["mean"]))
+        rows.append(("History +1σ / −1σ", f"{bands['plus1']:.1f}x / {bands['minus1']:.1f}x"))
+    if pt.get("justified_pb") is not None:
+        rows.append((f"Justified P/B (ROE {pt.get('roe_fwd') or 0:.1%})", pt["justified_pb"]))
+    return dbc.Table(
+        html.Tbody(
+            [
+                html.Tr(
+                    [
+                        html.Td(label),
+                        html.Td(
+                            f"{v:.1f}x" if isinstance(v, int | float) else (v or "–"), className="erw-num"
+                        ),
+                    ]
+                )
+                for label, v in rows
+            ]
+        ),
+        size="sm",
+        className="erw-fin mb-0",
+    )
+
+
+def target_results(payload: dict[str, Any]) -> Any:
+    pt = payload.get("price_target") or {}
+    if not pt:
+        return None
+    price = pt.get("price")
+    lines = []
+    if pt.get("multiple") is not None and pt.get("metric_ntm_at_target") is not None:
+        metric = str(pt.get("metric", "")).upper()
+        per_share = pt.get("method") in ("pe", "p_b", "p_ffo")
+        lines.append(
+            f"{pt['multiple']:.1f}x × {metric} {'$' if per_share else ''}"
+            f"{pt['metric_ntm_at_target']:,.2f}{'' if per_share else 'M'} ({pt.get('basis', '')})"
+        )
+        if not per_share and pt.get("ev") is not None:
+            lines.append(
+                f"EV {_m(pt['ev'])}M − net debt at target {_m(pt.get('net_debt_at_target'))}M "
+                f"+ other bridge {_m(pt.get('other_bridge'))}M = equity {_m(pt.get('equity_value'))}M "
+                f"÷ {pt.get('shares') or 0:,.0f}M shares"
+            )
+        if pt.get("dividends"):
+            lines.append(f"+ dividends over the horizon {_money(pt['dividends'])} per share")
+    if pt.get("note"):
+        lines.append(pt["note"])
+    head = [
+        html.Div(
+            [
+                html.Span(f"{_money(pt.get('target'))}", className="erw-stat-value me-2"),
+                html.Span(
+                    f"{_pct(pt.get('upside'))} vs {_money(price)}" if price else "",
+                    className="erw-good" if (pt.get("upside") or 0) >= 0 else "erw-bad",
+                ),
+            ]
+        ),
+        *[html.Div(x, className="erw-muted") for x in lines],
+    ]
+    cases = pt.get("cases") or {}
+    case_tbl = (
+        dbc.Table(
+            [
+                html.Thead(
+                    html.Tr(
+                        [
+                            html.Th("Case"),
+                            html.Th("Multiple", className="erw-num"),
+                            html.Th("Forward metric", className="erw-num"),
+                            html.Th("Target", className="erw-num"),
+                        ]
+                    )
+                ),
+                html.Tbody(
+                    [
+                        html.Tr(
+                            [
+                                html.Td({"upside": "Bull", "downside": "Bear"}.get(c, c.capitalize())),
+                                html.Td(f"{v.get('multiple') or 0:.1f}x", className="erw-num"),
+                                html.Td(f"{v.get('metric') or 0:,.2f}", className="erw-num"),
+                                html.Td(_money(v.get("target")), className="erw-num"),
+                            ]
+                        )
+                        for c, v in cases.items()
+                    ]
+                    + (
+                        [
+                            html.Tr(
+                                [
+                                    html.Td("Probability-weighted"),
+                                    html.Td(),
+                                    html.Td(),
+                                    html.Td(_money(pt.get("probability_weighted")), className="erw-num"),
+                                ],
+                                className="erw-strong",
+                            )
+                        ]
+                        if pt.get("probability_weighted") is not None
+                        else []
+                    )
+                ),
+            ],
+            size="sm",
+            className="erw-fin",
+        )
+        if cases
+        else None
+    )
+    xs = pt.get("cross_checks") or []
+    x_tbl = dbc.Table(
+        [
+            html.Thead(
+                html.Tr(
+                    [
+                        html.Th("Cross-check"),
+                        html.Th("Value", className="erw-num"),
+                        html.Th("vs target", className="erw-num"),
+                        html.Th("Why"),
+                    ]
+                )
+            ),
+            html.Tbody(
+                [
+                    html.Tr(
+                        [
+                            html.Td(x.get("label")),
+                            html.Td(_money(x.get("value")), className="erw-num"),
+                            html.Td(
+                                _pct(x["value"] / pt["target"] - 1)
+                                if x.get("value") and pt.get("target")
+                                else "–",
+                                className="erw-num",
+                            ),
+                            html.Td(x.get("note") or x.get("reason") or ""),
+                        ]
+                    )
+                    for x in xs
+                ]
+            ),
+        ],
+        size="sm",
+        className="erw-fin",
+    )
+    return html.Div([*head, case_tbl, x_tbl if xs else None])
 
 
 # ------------------------------------------------------------------ discount-rate sliders
@@ -1310,6 +1747,17 @@ FORM_IDS = [
     ("bridge-source", "value"),
     ("peers", "data"),
     ("overrides", "data"),
+    ("method-store", "data"),
+    ("pt-method", "value"),
+    ("pt-multiple", "value"),
+    ("pt-up", "value"),
+    ("pt-down", "value"),
+    ("pt-horizon", "value"),
+    ("pt-dividends", "value"),
+    ("pt-justification", "value"),
+    ("pt-cross", "data"),
+    ("industry", "data"),
+    ("sotp", "data"),
 ]
 FORM_KEYS = [
     "price",
@@ -1327,6 +1775,17 @@ FORM_KEYS = [
     "bridge_source",
     "peers",
     "overrides",
+    "method_store",
+    "pt_method",
+    "pt_multiple",
+    "pt_up",
+    "pt_down",
+    "pt_horizon",
+    "pt_dividends",
+    "pt_justification",
+    "pt_cross",
+    "industry",
+    "sotp",
 ]
 
 
@@ -1344,6 +1803,25 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         forecast = load(inherited_text).get(StageId.FORECAST.key) or {}
         f = form_values(payload, forecast)
         return (results(payload), *[f[k] for k in FORM_KEYS])
+
+    @app.callback(
+        Output(f"{P}-method-view", "children"),
+        Output(f"{P}-pt-evidence", "children"),
+        Output(f"{P}-industry-wrap", "style"),
+        Output(f"{P}-sotp-wrap", "style"),
+        Input(payload_id, "value"),
+    )
+    def _method(payload_text):  # type: ignore[no-untyped-def]
+        payload = load(payload_text)
+        choice = (payload.get("inputs") or {}).get("method") or {}
+        hide = {"display": "none"}
+        sotp = any(c.get("method") == "sotp" for c in choice.get("cross_checks") or [])
+        return (
+            method_view(choice),
+            target_evidence(payload),
+            None if choice.get("industry_inputs") else hide,
+            None if sotp else hide,
+        )
 
     @app.callback(
         Output(f"{P}-dcf", "children"),

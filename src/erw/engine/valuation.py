@@ -33,6 +33,8 @@ from statistics import median
 from typing import Any
 
 from erw.engine import forecast as fc
+from erw.engine import methods as mt
+from erw.engine import target as tg
 
 CASES = ("base", "upside", "downside")
 METHODS = ("dcf_perpetuity", "dcf_exit_multiple", "comps")
@@ -126,6 +128,19 @@ DEFAULT_INPUTS: dict[str, Any] = {
     "peers": [],  # [{ticker, multiple: ev_ebit|ev_ebitda|ev_sales|pe, value, source, date}]
     "comps_multiple": "ev_ebit",
     "check_overrides": {},  # check name -> reason
+    # broker-style price target (erw.engine.target / erw.engine.methods); empty = DCF-only, as before
+    "method": {},  # erw.engine.methods.Choice.as_dict(), proposed by the agent; primary can be overridden
+    "target": {
+        "method": None,  # pe | ev_ebitda | ev_sales | ev_fcf | ev_ebit | p_b | p_ffo
+        "multiple": None,
+        "justification": "",
+        "add_dividends": None,  # None = add when the model pays dividends
+        "horizon_months": 12,
+        "case_multiples": {},  # upside / downside multiple when it differs from base
+        "cross_multiples": {},  # method -> multiple for the cross-checks
+    },
+    "industry": {},  # industry-only inputs: cap_rate, gains_on_sale, cet1_ratio, ...
+    "sotp": [],  # [{segment, metric, metric_value, multiple, basis}]
 }
 
 
@@ -709,6 +724,7 @@ def _check(name: str, ok: bool, detail: str, overrides: dict[str, str]) -> dict[
 # Stage 5 owns the discount-rate and terminal inputs; these tie them back to the Stage 4 forecast.
 COST_OF_DEBT_GAP = 0.03  # WACC pre-tax cost of debt vs the forecast's interest rate on debt
 TERMINAL_GROWTH_HEADROOM = 0.005  # terminal growth may exceed the final forecast year's growth by this
+TARGET_DCF_GAP = 0.25  # price target vs DCF cross-check
 
 
 def forecast_driver(forecast: dict[str, Any], driver: str, case: str = "base") -> list[float]:
@@ -759,7 +775,18 @@ def checks(result: dict[str, Any], inp: dict[str, Any], forecast: dict[str, Any]
     xm = _num(inp["exit_multiple"]) or 0.0
     base = result["cases"].get("base")
     out = []
-    if base:
+    dcf_applies = mt.applies(inp.get("method"), "dcf")
+    if base and not dcf_applies:
+        out.append(
+            _check(
+                "DCF checks",
+                True,
+                "Not applicable: the method choice excludes an unlevered DCF for this business "
+                "(shown for reference only).",
+                ov,
+            )
+        )
+    elif base:
         tv = base["dcf"]["perpetuity"]["tv_share"]
         out.append(
             _check(
@@ -794,6 +821,28 @@ def checks(result: dict[str, Any], inp: dict[str, Any], forecast: dict[str, Any]
         )
     else:
         out.append(_check("Base case present in the forecast", False, "No base case in Stage 4.", ov))
+    pt = result.get("price_target") or {}
+    dcf_x = next((c for c in pt.get("cross_checks") or [] if c.get("method") == "dcf"), None)
+    if pt.get("target") and dcf_x and dcf_x.get("value") and dcf_applies:
+        gap = pt["target"] / dcf_x["value"] - 1
+        out.append(
+            _check(
+                f"Price target within {TARGET_DCF_GAP:.0%} of the DCF cross-check",
+                abs(gap) <= TARGET_DCF_GAP,
+                f"Target {pt['target']:,.2f} vs DCF {dcf_x['value']:,.2f} ({gap:+.0%}). A wider gap needs a "
+                "reason (e.g. the multiple prices growth beyond the forecast).",
+                ov,
+            )
+        )
+    if pt.get("method") and pt.get("multiple") is not None:
+        out.append(
+            _check(
+                "Target multiple has a written justification",
+                bool(str((inp.get("target") or {}).get("justification") or "").strip()),
+                "Say why this multiple: history, peers, growth (see the justification panel).",
+                ov,
+            )
+        )
     out.append(
         _check(
             "Terminal growth below terminal WACC",
@@ -923,6 +972,137 @@ def bridge_steps(
     return steps
 
 
+# ------------------------------------------------------------------ broker-style price target
+def _dcf_value(result: dict[str, Any]) -> float | None:
+    base = result["cases"].get("base") or {}
+    vals = base.get("values") or {}
+    v = base.get("blended") if base.get("blended") is not None else vals.get("dcf_perpetuity")
+    return float(v) if isinstance(v, int | float) else None
+
+
+def price_target_block(
+    forecast: dict[str, Any], inp: dict[str, Any], result: dict[str, Any]
+) -> dict[str, Any]:
+    """Primary-method price target per case, probability-weighted, with cross-checks and the multiples
+    that justify it (DCF-implied, current). Empty when no target method is set."""
+    t = inp.get("target") or {}
+    choice = inp.get("method") or {}
+    method = t.get("method") or (choice.get("primary") or {}).get("method")
+    if not method:
+        return {}
+    vd = _date(inp.get("valuation_date")) or date.today()
+    horizon = int(_num(t.get("horizon_months")) or 12)
+    add_div = t.get("add_dividends")
+    rates = result["rates"]
+    ke, g = rates["cost_of_equity"], _num(inp["terminal_growth"]) or 0.0
+    price = _num(inp["share_price"])
+    ind = inp.get("industry") or {}
+    out: dict[str, Any] = {"method": method, "label": mt.METHODS.get(method, (method,))[0]}
+    dcf_v = _dcf_value(result)
+    multiple = _num(t.get("multiple"))
+    if method in mt.MULTIPLE_METHODS:
+        out.update(tg.price_target(forecast, inp, method, multiple, "base", vd, horizon, add_div))
+        out["dcf_implied_multiple"] = tg.implied_multiple(dcf_v, forecast, inp, method, vd, horizon)
+        out["current_multiple"] = tg.current_multiple(price, forecast, inp, method, vd)
+        if method == "p_b":
+            s = tg.series(forecast)
+            roe = None
+            if s and len(s["net_income"]) > 1 and s["net_income"][1] is not None and s["equity"][0]:
+                roe = s["net_income"][1] / s["equity"][0]
+            out["roe_fwd"] = roe
+            out["justified_pb"] = tg.justified_pb(roe, ke, g)
+        cases: dict[str, Any] = {}
+        for case in result["cases"]:
+            x = _num((t.get("case_multiples") or {}).get(case)) or multiple
+            c = tg.price_target(forecast, inp, method, x, case, vd, horizon, add_div)
+            cases[case] = {"multiple": x, "metric": c.get("metric_ntm_at_target"), "target": c.get("target")}
+        out["cases"] = cases
+    elif method == "residual_income":
+        ri = tg.residual_income(forecast, ke, g)
+        out.update(target=ri.get("per_share"), detail=ri)
+    elif method == "nav":
+        nv = tg.nav(forecast, inp, _num(ind.get("cap_rate")), "base", vd)
+        out.update(target=nv.get("per_share"), detail=nv)
+    cw = result.get("case_weights") or {}
+    present = {c: v["target"] for c, v in (out.get("cases") or {}).items() if v.get("target") is not None}
+    tot = sum(cw.get(c, 0.0) for c in present)
+    if present and tot:
+        out["probability_weighted"] = sum(v * cw.get(c, 0.0) for c, v in present.items()) / tot
+    if out.get("target") is not None and price:
+        out["upside"] = out["target"] / price - 1
+        out["price"] = price
+    xs: list[dict[str, Any]] = []
+    listed = list(choice.get("cross_checks") or [])
+    if not any(c.get("method") == "dcf" for c in listed) and mt.applies(choice, "dcf"):
+        listed.append({"method": "dcf", "label": "DCF (cross-check)", "reason": "Intrinsic value check."})
+    for c in listed:
+        m = c.get("method")
+        if m == method:
+            continue
+        row: dict[str, Any] = {
+            "method": m,
+            "label": c.get("label") or mt.METHODS.get(m, (m,))[0],
+            "reason": c.get("reason", ""),
+        }
+        if m == "dcf":
+            row["value"] = dcf_v
+        elif m == "residual_income":
+            row["value"] = tg.residual_income(forecast, ke, g).get("per_share")
+        elif m == "nav":
+            nv = tg.nav(forecast, inp, _num(ind.get("cap_rate")), "base", vd)
+            row["value"], row["note"] = nv.get("per_share"), nv.get("note", nv.get("noi_basis", ""))
+        elif m == "sotp":
+            sp = tg.sotp(inp.get("sotp") or [], forecast, inp, vd)
+            row["value"], row["note"] = sp.get("per_share"), sp.get("note", "")
+        elif m in mt.MULTIPLE_METHODS:
+            x = _num((t.get("cross_multiples") or {}).get(m))
+            if x is not None:
+                row["multiple"] = x
+                row["value"] = tg.price_target(forecast, inp, m, x, "base", vd, horizon, add_div).get(
+                    "target"
+                )
+            else:
+                row["note"] = "Enter a multiple for this cross-check."
+            row["current_multiple"] = tg.current_multiple(price, forecast, inp, m, vd)
+            row["dcf_implied_multiple"] = tg.implied_multiple(dcf_v, forecast, inp, m, vd, horizon)
+        xs.append(row)
+    out["cross_checks"] = xs
+    return out
+
+
+def method_rows(pt: dict[str, Any]) -> list[dict[str, Any]]:
+    """Football-field rows per method (kind "method"): the primary target (range across cases) and each
+    cross-check with a value."""
+    rows = []
+    cases = [v.get("target") for v in (pt.get("cases") or {}).values() if v.get("target") is not None]
+    if pt.get("target") is not None:
+        rows.append(
+            {
+                "kind": "method",
+                "case": "price target",
+                "method": pt.get("method"),
+                "label": "Price target: " + str(pt.get("label", "")),
+                "mid": _round(pt["target"]),
+                "low": _round(min(cases)) if cases else None,
+                "high": _round(max(cases)) if cases else None,
+                "blended": _round(pt["target"]),
+            }
+        )
+    for c in pt.get("cross_checks") or []:
+        if c.get("value") is not None:
+            rows.append(
+                {
+                    "kind": "method",
+                    "case": "cross-check",
+                    "method": c.get("method"),
+                    "label": c.get("label"),
+                    "mid": _round(c["value"]),
+                    "blended": _round(c["value"]),
+                }
+            )
+    return rows
+
+
 def compute(
     forecast: dict[str, Any], inputs: dict[str, Any] | None = None, previous: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -936,6 +1116,7 @@ def compute(
     if not inp.get("valuation_date"):
         inp["valuation_date"] = date.today().isoformat()
     result = value_cases(forecast, inp)
+    result["price_target"] = price_target_block(forecast, inp, result)
     rates = result["rates"]
     price = _num(inp["share_price"])
     sp = inp["share_price"] if isinstance(inp["share_price"], dict) else {"value": price}
@@ -1038,6 +1219,28 @@ def compute(
             "cases": {c: _case_summary(v) for c, v in result["cases"].items()},
         },
     }
+    pt = result["price_target"]
+    if pt:
+        payload["price_target"] = pt
+        payload["results"]["price_target"] = _round(pt.get("target"))
+        payload["results"]["price_target_upside"] = _round(pt.get("upside"), 4)
+        mkind = pt.get("method")
+        if mkind in mt.MULTIPLE_METHODS and pt.get("multiple") is not None:
+            t = inp.get("target") or {}
+            grid = tg.multiple_x_metric_grid(
+                forecast,
+                inp,
+                mkind,
+                float(pt["multiple"]),
+                _date(inp.get("valuation_date")),
+                int(_num(t.get("horizon_months")) or 12),
+                t.get("add_dividends"),
+            )
+            if grid:
+                payload["sensitivities"]["target_multiple_x_metric"] = grid
+        payload["football_field"] += method_rows(pt)
+    if inp.get("method"):
+        payload["method_choice"] = inp["method"]
     if result["cases"].get("base"):
         payload["tv_share"] = round(result["cases"]["base"]["dcf"]["perpetuity"]["tv_share"], 4)
     return _clean(payload)
