@@ -952,6 +952,15 @@ def results(payload: dict[str, Any], case: str = "base") -> Any:
             if pt
             else None,
             _section(
+                "Scenarios: bull, base, bear",
+                "bi-signpost-2",
+                [scenarios_view(payload)],
+                "Cases and probabilities from the approved Stage 4 forecast; each case's named drivers are "
+                "the ones that differ most from base (forecast rows and driver-tree inputs).",
+            )
+            if payload.get("scenarios")
+            else None,
+            _section(
                 "Peer comps",
                 "bi-people",
                 [comps_view(payload)],
@@ -1025,6 +1034,56 @@ def _x(v: Any, unit: str = "x") -> str:
     if not isinstance(v, int | float):
         return "–"
     return f"{v:.1%}" if unit == "%" else f"{v:,.1f}x"
+
+
+def scenarios_view(payload: dict[str, Any]) -> Any:
+    sc = payload.get("scenarios") or {}
+    cases = sc.get("cases") or {}
+    head = html.Thead(
+        html.Tr(
+            [
+                html.Th("Case"),
+                html.Th("Probability", className="erw-num"),
+                html.Th("Price target", className="erw-num"),
+                html.Th("DCF", className="erw-num"),
+                html.Th("vs price", className="erw-num"),
+                html.Th("What drives it"),
+            ]
+        )
+    )
+    body = [
+        html.Tr(
+            [
+                html.Td(c["name"]),
+                html.Td(f"{c['probability']:.0%}", className="erw-num"),
+                html.Td(_money(c.get("target")), className="erw-num"),
+                html.Td(_money(c.get("dcf")), className="erw-num"),
+                html.Td(_pct(c.get("vs_price")), className="erw-num"),
+                html.Td(c.get("summary", "")),
+            ]
+        )
+        for c in cases.values()
+    ]
+    body.append(
+        html.Tr(
+            [
+                html.Td("Probability-weighted"),
+                html.Td(f"{sc.get('probabilities_sum') or 0:.0%}", className="erw-num"),
+                html.Td(_money(sc.get("expected_target")), className="erw-num"),
+                html.Td(_money(sc.get("expected_dcf")), className="erw-num"),
+                html.Td(),
+                html.Td(
+                    f"Skew: bull upside is {sc['skew']:.1f}x the bear downside."
+                    if isinstance(sc.get("skew"), int | float)
+                    else ""
+                ),
+            ],
+            className="erw-strong",
+        )
+    )
+    return html.Div(
+        dbc.Table([head, html.Tbody(body)], size="sm", className="erw-fin"), className="table-responsive"
+    )
 
 
 def comps_view(payload: dict[str, Any]) -> Any:

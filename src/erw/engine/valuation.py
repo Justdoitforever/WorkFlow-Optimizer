@@ -34,6 +34,7 @@ from typing import Any
 
 from erw.engine import forecast as fc
 from erw.engine import methods as mt
+from erw.engine import scenarios as sc
 from erw.engine import target as tg
 
 CASES = ("base", "upside", "downside")
@@ -1280,6 +1281,9 @@ def compute(
         payload["football_field"] += method_rows(pt)
     if inp.get("method"):
         payload["method_choice"] = inp["method"]
+    scen = sc.build(forecast, result["cases"], result["case_weights"], pt or None, price)
+    if scen:
+        payload["scenarios"] = scen
     if result["cases"].get("base"):
         payload["tv_share"] = round(result["cases"]["base"]["dcf"]["perpetuity"]["tv_share"], 4)
     return _clean(payload)

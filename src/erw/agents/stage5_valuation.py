@@ -688,7 +688,17 @@ def method_proposals(
         except Exception:  # a forecast the engine cannot read: nothing to suggest
             tmp = {}
         pt = tmp.get("price_target") or {}
-        x = pt.get("dcf_implied_multiple")
+        use = current or choice.as_dict()
+        x, why = None, ""
+        if method == "p_b" and isinstance(pt.get("justified_pb"), int | float) and pt["justified_pb"] > 0:
+            x = pt["justified_pb"]
+            why = (
+                "the justified P/B (ROE - g) / (cost of equity - g) at forward ROE "
+                f"{pt.get('roe_fwd') or 0:.1%}, with the cost of equity and terminal growth on this page"
+            )
+        elif mt.applies(use, "dcf") and isinstance(pt.get("dcf_implied_multiple"), int | float):
+            x = pt["dcf_implied_multiple"]
+            why = "the multiple the base-case DCF implies at the target date"
         if isinstance(x, int | float) and x > 0:
             x = round(float(x), 1)
             out.append(
@@ -696,9 +706,9 @@ def method_proposals(
                     agent_id=ValuationAgent.agent_id,
                     target_path="inputs.target",
                     proposed_value={**target, "method": method, "multiple": x, "horizon_months": 12},
-                    rationale=f"Starting target multiple {x:.1f}x {mt.METHODS[method][0]}: the multiple the "
-                    "base-case DCF implies at the target date. Replace it with one justified by the stock's "
-                    "own history and peers (import them on this page), and write why.",
+                    rationale=f"Starting target multiple {x:.1f}x {mt.METHODS[method][0]}: {why}. Replace it "
+                    "with one justified by the stock's own history and peers (import them on this page), and "
+                    "write why.",
                     confidence=0.4,
                     claim_type=ClaimType.ANALYST_ASSUMPTION,
                 )

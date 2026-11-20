@@ -204,3 +204,25 @@ def test_target_form_round_trip_and_override_flag():
     view = page.results(payload)
     assert "Price target" in str(view)
     assert page.target_evidence(payload) is not None
+
+
+# ------------------------------------------------------------------ scenarios
+def test_scenarios_name_the_drivers_and_weight_the_targets():
+    from erw.engine import scenarios as sc
+
+    fcst = forecast()
+    choice = mt.choose(mt.Facts(sic="5331", net_income=110.0, revenue=1000.0)).as_dict()
+    out = v.compute(fcst, {**INPUTS, "method": choice, "target": {"multiple": 20.0}})
+    s = out["scenarios"]
+    assert [c["name"] for c in s["cases"].values()] == ["Bull", "Base", "Bear"]
+    bull = s["cases"]["upside"]
+    assert bull["drivers"] and bull["drivers"][0]["label"] and "vs base" in bull["summary"]
+    assert any(d["key"] == "revenue_growth" for d in bull["drivers"])
+    assert s["expected_target"] == pytest.approx(out["price_target"]["probability_weighted"])
+    assert s["skew"] is not None and s["probabilities_sum"] == pytest.approx(1.0)
+    assert sc.fmt_driver(
+        {"label": "Units", "value": 110.0, "base": 100.0, "diff": 10.0, "unit": "count"}
+    ).endswith("(+10% vs base)")
+    from app.pages import stage5_valuation as page
+
+    assert "Bull" in str(page.scenarios_view(out))
