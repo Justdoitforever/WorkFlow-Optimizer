@@ -151,35 +151,62 @@ def short(value: Any, n: int = 220) -> str:
 
 
 def _label(key: str) -> str:
-    """``item_id`` -> ``Item id``: field names as words."""
+    """``source_type`` -> ``Source type``: field names as words."""
     text = key.replace("_", " ").strip()
     return text[:1].upper() + text[1:]
 
 
-def _inline(value: Any, n: int = 160) -> str:
-    """One value as plain text: lists joined with commas, records as ``key: value · ...``."""
+SHORT_TEXT = 160  # longer text opens with "more" instead of being cut off
+
+
+def _hidden(key: str) -> bool:
+    """Bookkeeping keys (item_id, source_id, ref, ...) the app needs but a reviewer doesn't read.
+    They stay in the stored value, the hover tooltip and the Edit box."""
+    return key in ("id", "ref") or key.endswith("_id")
+
+
+def _shown(value: dict[str, Any]) -> list[tuple[str, Any]]:
+    return [(k, v) for k, v in value.items() if not _hidden(k) and v not in (None, "", [], {})]
+
+
+def _inline(value: Any) -> str:
+    """One value as plain text: lists joined with commas, records as ``Key: value · ...``."""
     if isinstance(value, dict):
-        parts = [f"{_label(k)}: {_inline(v, n)}" for k, v in value.items() if v not in (None, "", [], {})]
-        return " · ".join(parts)
+        return " · ".join(f"{_label(k)}: {_inline(v)}" for k, v in _shown(value))
     if isinstance(value, list):
-        return ", ".join(_inline(v, n) for v in value)
-    text = str(value)
-    return text if len(text) <= n else text[: n - 1] + "…"
+        return ", ".join(_inline(v) for v in value)
+    return str(value)
+
+
+def _text(text: str) -> Any:
+    """Short text as is; long text shows its start and expands to the whole thing on click."""
+    if len(text) <= SHORT_TEXT:
+        return text
+    cut = text[:SHORT_TEXT].rsplit(" ", 1)[0]
+    return html.Details(
+        [html.Summary([cut, "… ", html.Span("more", className="erw-ap-more")]), html.Div(text)],
+        className="erw-ap-long",
+    )
 
 
 def value_view(value: Any) -> html.Div:
-    """A proposed value as readable fields instead of raw JSON: a record becomes label/value rows (a
-    list of records, such as ``sources``, gets one line per record); anything else stays one line."""
+    """A proposed value as readable fields instead of raw JSON: a record becomes label/value rows,
+    a list of records (such as ``sources``) folds into a dropdown, long text expands on click."""
     if not isinstance(value, dict):
         return html.Div(short(value), className="erw-ap-value", title=short(value, 3000))
     rows: list[Any] = []
-    for key, v in value.items():
-        if v in (None, "", [], {}):
-            continue
+    for key, v in _shown(value):
         if isinstance(v, list) and any(isinstance(x, dict) for x in v):
-            shown: Any = html.Ol([html.Li(_inline(x)) for x in v], className="erw-ap-fields-list")
+            noun = key.replace("_", " ") if len(v) != 1 else key.replace("_", " ").rstrip("s")
+            shown: Any = html.Details(
+                [
+                    html.Summary(f"Show {len(v)} {noun}"),
+                    html.Ol([html.Li(_inline(x)) for x in v], className="erw-ap-fields-list"),
+                ],
+                className="erw-ap-sources",
+            )
         else:
-            shown = _inline(v)
+            shown = _text(_inline(v))
         rows += [html.Dt(_label(key)), html.Dd(shown)]
     return html.Dl(rows, className="erw-ap-fields", title=short(value, 3000))
 

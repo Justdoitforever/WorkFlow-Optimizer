@@ -70,3 +70,11 @@
 .erw-ap-fields dd { margin: 0; color: var(--erw-ink); word-break: break-word; }
 .erw-ap-fields-list { margin: 0; padding-left: 18px; }
 .erw-ap-fields-list li { margin-bottom: 2px; }
+.erw-ap-sources > summary, .erw-ap-long > summary { cursor: pointer; color: var(--erw-primary); width: fit-content; }
+.erw-ap-sources > summary:hover, .erw-ap-long > summary:hover { text-decoration: underline; }
+.erw-ap-sources[open] > summary { margin-bottom: 4px; }
+.erw-ap-sources .erw-ap-fields-list { font-size: 13px; color: var(--erw-text); }
+.erw-ap-long > summary { list-style: none; color: var(--erw-ink); }
+.erw-ap-long > summary::-webkit-details-marker { display: none; }
+.erw-ap-more { color: var(--erw-primary); font-weight: 600; }
+.erw-ap-long[open] > summary { display: none; }
