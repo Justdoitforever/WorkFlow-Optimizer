@@ -153,10 +153,12 @@ class ValuationAgent:
         fetch_rate: RateFetcher | None = None,
         fetch_sic: SicFetcher | None = None,
         fetch_facts: FactsFetcher | None = None,
+        market: Any = None,
     ) -> None:
         self.fetch_rate = fetch_rate or ten_year
         self.fetch_sic = fetch_sic or sec_sic
         self.fetch_facts = fetch_facts or sec_facts
+        self.market = market  # None: erw.ingest.market_data (Damodaran, unofficial price history)
 
     def method_proposals(self, ctx: AgentContext, inputs: dict[str, Any]) -> list[Proposal]:
         return method_proposals(ctx, inputs, self.fetch_sic)
@@ -188,6 +190,9 @@ class ValuationAgent:
                     )
                 )
 
+        wacc = wacc_proposals(ctx, inputs, self.market, self.fetch_sic)
+        covered = {p.target_path for p in wacc}
+        out += wacc
         assumptions = {
             "erp": (
                 _default("erp", 0.05),
@@ -201,7 +206,7 @@ class ValuationAgent:
             ),
         }
         for key, (value, basis) in assumptions.items():
-            if _is_default(inputs, key):
+            if _is_default(inputs, key) and f"inputs.{key}" not in covered:
                 out.append(
                     Proposal(
                         agent_id=self.agent_id,
@@ -232,7 +237,7 @@ class ValuationAgent:
                     evidence=[Evidence(source_type="user_note", ref="Add inputs", quote=text)],
                 )
             )
-        elif not current_price:
+        elif not current_price and "inputs.share_price" not in covered:
             ctx.notes.append(
                 "Share price: add it under Add inputs (e.g. “share price 159.20 on 2026-11-17”)."
             )
@@ -244,6 +249,245 @@ class ValuationAgent:
             if isinstance(c, dict) and c.get("status") == "fail":
                 ctx.notes.append(f"Check failed: {c.get('name', '')}. {c.get('detail', '')}".strip())
         return out
+
+
+def _ticker(ctx: AgentContext) -> str:
+    brief = ctx.input.inherited.get(StageId.BRIEF.key) or {}
+    return str((brief.get("company") or {}).get("ticker") or "").strip().upper()
+
+
+def _p(
+    path: str, value: dict[str, Any], why: str, claim: ClaimType, conf: float, ev: list[Evidence]
+) -> Proposal:
+    return Proposal(
+        agent_id=ValuationAgent.agent_id,
+        target_path=path,
+        proposed_value=value,
+        rationale=why,
+        confidence=conf,
+        claim_type=claim,
+        evidence=ev,
+    )
+
+
+MIN_R2 = 0.25  # below this the regression beta is noise: use the bottom-up industry beta
+
+
+def wacc_proposals(
+    ctx: AgentContext, inputs: dict[str, Any], market: Any = None, fetch_sic: SicFetcher | None = None
+) -> list[Proposal]:
+    """Discount-rate inputs from free sources, each labelled: Damodaran implied ERP and industry betas,
+    a weekly regression beta (unofficial price history), cost of debt from the filings and a synthetic
+    rating spread, a target capital structure, the statutory tax rate and the last close. Only for
+    inputs still on defaults, and only when the brief names a ticker."""
+    from erw.ingest import market_data as md
+
+    m = market or md
+    ticker = _ticker(ctx)
+    if not ticker:
+        return []
+    out: list[Proposal] = []
+    business = ctx.input.inherited.get(StageId.BUSINESS.key) or {}
+    forecast = ctx.input.inherited.get(StageId.FORECAST.key) or {}
+    facts = mt.facts_from(business, forecast)
+    if not facts.sic and fetch_sic is not None:
+        got = fetch_sic(ctx.input.inherited.get(StageId.BRIEF.key) or {})
+        if got:
+            facts.sic, facts.sic_description = got
+    profile = mt.profile_of(facts)
+    base = (forecast.get("schedules") or {}).get("base") or {}
+
+    if _is_default(inputs, "erp"):
+        erp = m.damodaran_erp()
+        if erp:
+            src = f"{erp['source']}, {erp['measure']}, {erp['month'][:7]}: {erp['url']}"
+            out.append(
+                _p(
+                    "inputs.erp",
+                    {"value": round(erp["erp"], 4), "source": src, "claim_type": "consensus"},
+                    f"Damodaran's implied US equity risk premium for {erp['month'][:7]}: {erp['erp']:.2%} "
+                    "(trailing cash yield with a sustainable payout).",
+                    ClaimType.CONSENSUS,
+                    0.8,
+                    [Evidence(source_type="url", ref=erp["source"], page=erp["url"], locator=erp["month"])],
+                )
+            )
+
+    betas = m.damodaran_betas()
+    ind_name = md.industry_for(facts.sic) if facts.sic else None
+    bd: dict[str, Any] = betas or {}
+    ind: dict[str, Any] = (bd.get("industries") or {}).get(ind_name or "") or {}
+    price_val = val._num(inputs.get("share_price"))
+    shares = val._num((inputs.get("bridge") or {}).get("diluted_shares")) or val._num(
+        base.get("diluted_shares")
+    )
+    debt = val._num(base.get("debt")) or 0.0
+    tax = 0.21
+    mcap = price_val * shares if price_val and shares else None
+    de_company = debt / mcap if mcap else None
+    if _is_default(inputs, "beta"):
+        reg = m.beta_from_prices(ticker)
+        bottom_up = None
+        if ind and ind.get("unlevered_cash_adj") is not None:
+            de = de_company if de_company is not None else (ind.get("de") or 0.0)
+            bottom_up = md.relever(ind["unlevered_cash_adj"], de, tax)
+        if reg and reg["r2"] >= MIN_R2:
+            v = round(reg["adjusted"], 2)
+            src = (
+                f"Regression vs S&P 500, weekly {reg['start']} to {reg['end']} ({reg['n']} weeks), raw "
+                f"{reg['beta']:.2f}, Blume-adjusted, R² {reg['r2']:.2f}; prices from {reg['source']}"
+            )
+            why = src + (
+                f". Bottom-up check: {ind_name} unlevered {ind['unlevered_cash_adj']:.2f} relevered "
+                f"= {bottom_up:.2f} ({bd['source']}, {bd['as_of']})."
+                if bottom_up
+                else "."
+            )
+            out.append(
+                _p(
+                    "inputs.beta",
+                    {"value": v, "source": src, "claim_type": "analyst_assumption"},
+                    why,
+                    ClaimType.ANALYST_ASSUMPTION,
+                    0.6,
+                    [Evidence(source_type="url", ref=reg["source"])],
+                )
+            )
+        elif bottom_up is not None and betas:
+            v = round(bottom_up, 2)
+            de_txt = (
+                f"company D/E {de_company:.1%} at market"
+                if de_company is not None
+                else f"industry D/E {ind['de']:.1%}"
+            )
+            src = (
+                f"Bottom-up: {ind_name} unlevered beta {ind['unlevered_cash_adj']:.2f} (cash-adjusted, "
+                f"{int(ind['n'] or 0)} firms, {bd['source']}, {bd['as_of']}) relevered at {de_txt}, "
+                f"21% tax: {bd['url']}"
+            )
+            why = src + (
+                f". The regression beta ({reg['adjusted']:.2f}, R² {reg['r2']:.2f}) is too noisy to use."
+                if reg
+                else "."
+            )
+            out.append(
+                _p(
+                    "inputs.beta",
+                    {"value": v, "source": src, "claim_type": "analyst_assumption"},
+                    why,
+                    ClaimType.ANALYST_ASSUMPTION,
+                    0.6,
+                    [Evidence(source_type="url", ref=bd["source"], page=bd["url"])],
+                )
+            )
+
+    if _is_default(inputs, "terminal_beta"):
+        out.append(
+            _p(
+                "inputs.terminal_beta",
+                {
+                    "value": 1.0,
+                    "source": "Assumption: beta converges to the market's 1.0 as growth matures (Blume 1975)",
+                    "claim_type": "analyst_assumption",
+                },
+                "Mature companies trend toward the market beta of 1.0.",
+                ClaimType.ANALYST_ASSUMPTION,
+                0.5,
+                [],
+            )
+        )
+    if _is_default(inputs, "tax_rate"):
+        out.append(
+            _p(
+                "inputs.tax_rate",
+                {
+                    "value": 0.21,
+                    "source": "US federal statutory corporate rate, 21% "
+                    "(26 U.S.C. §11(b)); marginal rate for the debt shield",
+                    "claim_type": "reported_fact",
+                },
+                "The interest tax shield is worth the marginal (statutory) rate.",
+                ClaimType.REPORTED_FACT,
+                0.8,
+                [],
+            )
+        )
+
+    if _is_default(inputs, "cost_of_debt") and profile not in ("bank", "insurer", "broker"):
+        rf = val._num(inputs.get("risk_free")) or 0.045
+        interest, ebit = val._num(base.get("interest_expense")), val._num(base.get("operating_income"))
+        spreads = m.damodaran_spreads()
+        filed = (abs(interest) / debt) if interest and debt else None
+        rating = md.synthetic_rating(ebit / abs(interest), spreads) if spreads and interest and ebit else None
+        if rating:
+            kd = rf + (rating["spread"] or 0.0)
+            src = (
+                f"Risk-free {rf:.2%} + {rating['rating']} default spread {rating['spread']:.2%} (synthetic "
+                f"rating from interest coverage {rating['coverage']:.1f}x, {spreads['source']}, "
+                f"{spreads['as_of']}): {spreads['url']}"
+            )
+            why = src + (
+                f". Filings: interest expense / debt = {filed:.2%} (average cost of existing debt)."
+                if filed
+                else "."
+            )
+            out.append(
+                _p(
+                    "inputs.cost_of_debt",
+                    {"value": round(kd, 4), "source": src, "claim_type": "analyst_assumption"},
+                    why,
+                    ClaimType.ANALYST_ASSUMPTION,
+                    0.6,
+                    [Evidence(source_type="url", ref=spreads["source"], page=spreads["url"])],
+                )
+            )
+        elif filed:
+            src = f"Interest expense / debt in the base year {base.get('label', '')} (SEC filings)"
+            out.append(
+                _p(
+                    "inputs.cost_of_debt",
+                    {"value": round(filed, 4), "source": src, "claim_type": "reported_fact"},
+                    src + ".",
+                    ClaimType.REPORTED_FACT,
+                    0.6,
+                    [],
+                )
+            )
+
+    if _is_default(inputs, "target_debt_weight") and ind and ind.get("de") is not None and betas:
+        if profile not in ("bank", "insurer", "broker"):
+            w = ind["de"] / (1 + ind["de"])
+            src = (
+                f"{ind_name} average D/E {ind['de']:.1%} -> D/(D+E) {w:.1%} ({bd['source']}, "
+                f"{bd['as_of']}): target capital structure"
+            )
+            out.append(
+                _p(
+                    "inputs.target_debt_weight",
+                    {"value": round(w, 4), "source": src, "claim_type": "analyst_assumption"},
+                    src + ". Clear it to use market weights.",
+                    ClaimType.ANALYST_ASSUMPTION,
+                    0.4,
+                    [],
+                )
+            )
+
+    if not price_val and not user_price(ctx):
+        h = m.price_history(ticker, "5d", "1d")
+        if h and h.get("last"):
+            src = f"{h['source']}, close {h['last_date']}"
+            out.append(
+                _p(
+                    "inputs.share_price",
+                    {"value": round(h["last"], 2), "date": h["last_date"], "source": src},
+                    f"Last close ${h['last']:,.2f} on {h['last_date']} from an unofficial "
+                    "source; check it against your terminal or exchange.",
+                    ClaimType.REPORTED_FACT,
+                    0.7,
+                    [Evidence(source_type="url", ref=h["source"], locator=h["last_date"])],
+                )
+            )
+    return out
 
 
 def sec_sic(brief: dict[str, Any]) -> tuple[str, str] | None:
