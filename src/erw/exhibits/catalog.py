@@ -1,0 +1,1756 @@
+"""The exhibit library: every chart or table a report can carry, each declaring the data it needs.
+
+A :class:`ChartDef` has
+
+* ``applies(d)``: the reason it fits this company, or ``None`` when its data is missing or does not apply
+  (no segment chart for a one-segment company, no free-cash-flow chart for a bank, no P/E band without a
+  price history). Charts that do not apply are left out, never shown empty.
+* ``build(d, options)``: a :class:`Built` exhibit: a Plotly figure or a table, plus a default takeaway
+  title stated as a finding from the numbers, the units line and the source line.
+
+Every number comes from the run's approved stages or from labelled optional context (Street data, uploaded
+broker reports, price history); nothing is invented. Takeaways are drafts the analyst can rewrite.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import statistics
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Any
+
+import plotly.graph_objects as go
+
+from erw.exhibits import style as S
+from erw.exhibits.data import Axis, ReportData, short_year
+
+OURS = "our estimates"
+
+
+@dataclass
+class Built:
+    fig: go.Figure | None = None
+    table: list[list[str]] | None = None  # first row is the header
+    takeaway: str = ""
+    units: str = ""
+    source: str = ""
+    note: str = ""  # shown under the exhibit (e.g. "unrated risks are not plotted")
+    missing: str = ""  # set when the exhibit cannot be drawn with its current settings
+
+    @property
+    def empty(self) -> bool:
+        return self.fig is None and not self.table
+
+
+@dataclass(frozen=True)
+class ChartDef:
+    key: str
+    name: str
+    family: str  # summary | financials | valuation | street | risk | other
+    sections: tuple[str, ...]  # section-title keywords, in order of preference
+    needs: str
+    applies: Callable[[ReportData], str | None]
+    build: Callable[[ReportData, dict[str, Any]], Built]
+    kind: str = "chart"  # chart | table
+    size: str = "column"  # column | wide
+    default: bool = True  # part of the default exhibit set the Stage 6 agent proposes
+    settings_help: str = ""  # what the "settings" box takes, when the chart needs analyst input
+    front: int = 0  # >0: candidate for the PDF front page (lower first)
+    order: int = 50  # default order inside its section
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+# ------------------------------------------------------------------ formatting helpers
+def _ok(vals: list[float | None]) -> list[float]:
+    return [v for v in vals if isinstance(v, (int, float)) and not math.isnan(v)]
+
+
+def money(v: float | None, unit: str = "") -> str:
+    """$ millions -> "$23.8bn" / "$540m"."""
+    if v is None:
+        return "n/a"
+    if unit == "$bn" or (not unit and abs(v) >= 1000):
+        return f"${v / 1000:,.1f}bn"
+    return f"${v:,.0f}m"
+
+
+def ps(v: float | None) -> str:
+    return f"${v:,.2f}" if isinstance(v, (int, float)) else "n/a"
+
+
+def pct(v: float | None, digits: int = 0, sign: bool = False) -> str:
+    if v is None:
+        return "n/a"
+    return f"{v:+.{digits}%}" if sign else f"{v:.{digits}%}"
+
+
+def cagr(a: float | None, b: float | None, years: int) -> float | None:
+    if not a or not b or a <= 0 or b <= 0 or years <= 0:
+        return None
+    return float((b / a) ** (1 / years) - 1)
+
+
+def ratio(a: list[float | None], b: list[float | None]) -> list[float | None]:
+    return [x / y if x is not None and y not in (None, 0) else None for x, y in zip(a, b, strict=False)]
+
+
+def _title_case(label: str) -> str:
+    return label.title() if label.isupper() and len(label) > 3 else label
+
+
+def _src(d: ReportData, *parts: str) -> str:
+    return "Source: " + "; ".join(p for p in parts if p) + "."
+
+
+def _est(d: ReportData, case: str = "base") -> str:
+    return f"{OURS} ({case} case)" if d.forecast else ""
+
+
+def _bar_colors(n_hist: int, n: int, color: str) -> list[str]:
+    return [color if i < n_hist else S.fade(color) for i in range(n)]
+
+
+def _fc_shade(fig: go.Figure, labels: list[str], n_hist: int) -> None:
+    """Light band behind the estimate years, labelled "Estimates"."""
+    if 0 < n_hist < len(labels):
+        fig.add_vrect(
+            x0=n_hist - 0.5,
+            x1=len(labels) - 0.5,
+            fillcolor=S.MID,
+            opacity=0.55,
+            line_width=0,
+            layer="below",
+            annotation_text="Estimates",
+            annotation_position="top left",
+            annotation_font={"size": 10, "color": S.FAINT},
+        )
+
+
+# ------------------------------------------------------------------ financials
+def _rev_applies(d: ReportData) -> str | None:
+    if not d.has("revenue", 3):
+        return None
+    n = len(_ok(d.annual("revenue")))
+    fc = len(d.fc_line("revenue"))
+    return f"{n} years of reported revenue" + (f" and {fc} forecast years" if fc else "")
+
+
+def _rev_build(d: ReportData, o: dict[str, Any]) -> Built:
+    labels, vals, n_hist = d.combined("revenue")
+    div, unit = S.money_axis(_ok(vals))
+    growth = [None] + [
+        (b / a - 1) if a and b is not None else None for a, b in zip(vals[:-1], vals[1:], strict=False)
+    ]
+    fig = go.Figure()
+    fig.add_bar(
+        x=labels,
+        y=[v / div if v is not None else None for v in vals],
+        name=f"Revenue ({unit})",
+        marker_color=_bar_colors(n_hist, len(vals), S.BLUE),
+        hovertemplate="%{x}: %{y:,.1f}<extra></extra>",
+    )
+    fig.add_scatter(
+        x=labels,
+        y=growth,
+        name="YoY growth (rhs)",
+        yaxis="y2",
+        mode="lines+markers",
+        line={"color": S.ORANGE, "width": 2},
+        marker={"size": 6},
+        hovertemplate="%{x}: %{y:.1%}<extra></extra>",
+    )
+    _fc_shade(fig, labels, n_hist)
+    S.apply(fig, y_title=unit, y2_title="YoY growth")
+    h = _ok(vals[:n_hist])
+    first, last = h[0], h[-1]
+    g = cagr(first, last, len(h) - 1)
+    text = f"Revenue grew from {money(first)} in {labels[0]} to {money(last)} in {labels[n_hist - 1]}"
+    text += f" ({pct(g)} CAGR)" if g is not None else ""
+    if len(vals) > n_hist and vals[-1] is not None:
+        g2 = cagr(last, vals[-1], len(vals) - n_hist)
+        text += f"; we forecast {money(vals[-1])} by {labels[-1]}" + (f" ({pct(g2)} a year)" if g2 else "")
+    return Built(fig=fig, takeaway=text, units=f"{unit}; growth in %", source=_src(d, d.filings, _est(d)))
+
+
+def _margin_series(d: ReportData) -> dict[str, tuple[list[str], list[float | None], int]]:
+    out = {}
+    labels, rev, n_hist = d.combined("revenue")
+    for item, name in (
+        ("gross_profit", "Gross margin"),
+        ("operating_income", "Operating margin"),
+        ("net_income", "Net margin"),
+    ):
+        _, vals, _ = d.combined(item)
+        m = ratio(vals, rev)
+        if len(_ok(m[:n_hist])) >= 3:
+            out[name] = (labels, m, n_hist)
+    return out
+
+
+def _margins_applies(d: ReportData) -> str | None:
+    if d.financial:
+        return None  # margins on revenue mean little for a bank or insurer; ROE carries the story
+    s = _margin_series(d)
+    if len(s) < 2:
+        return None
+    return f"{' / '.join(n.split()[0].lower() for n in s)} margins reported for 3+ years"
+
+
+def _margins_build(d: ReportData, o: dict[str, Any]) -> Built:
+    fig = go.Figure()
+    s = _margin_series(d)
+    labels: list[str] = []
+    n_hist = 0
+    for i, (name, (labels, m, _n)) in enumerate(s.items()):
+        fig.add_scatter(
+            x=labels,
+            y=m,
+            name=name,
+            mode="lines+markers",
+            line={"color": S.series_color(i), "width": 2},
+            marker={"size": 5},
+            hovertemplate="%{x}: %{y:.1%}<extra>" + name + "</extra>",
+        )
+    _fc_shade(fig, labels, n_hist)
+    S.apply(fig)
+    fig.update_yaxes(tickformat=".0%")
+    key = "Operating margin" if "Operating margin" in s else next(iter(s))
+    _, m, n_hist = s[key]
+    hist = _ok(m[:n_hist])
+    text = f"{key} {pct(hist[-1], 1)} in {labels[n_hist - 1]} vs {pct(hist[0], 1)} in {labels[0]}"
+    if len(m) > n_hist and m[-1] is not None:
+        text += f"; base case {pct(m[-1], 1)} by {labels[-1]}"
+    return Built(fig=fig, takeaway=text, units="% of revenue", source=_src(d, d.filings, _est(d)))
+
+
+def _seg_def(axis: str) -> ChartDef:
+    def find(d: ReportData) -> Axis | None:
+        return next((a for a in d.axes() if a.axis == axis), None)
+
+    def applies(d: ReportData) -> str | None:
+        a = find(d)
+        if not a:
+            return None
+        plural = {"geography": "geographies"}.get(a.title, a.title + "s")
+        return f"{len(a.members)} {plural} add up to reported revenue" + (
+            " (forecast by the model)" if len(a.periods) > a.n_hist else ""
+        )
+
+    def build(d: ReportData, o: dict[str, Any]) -> Built:
+        a = find(d)
+        assert a is not None
+        allv = [sum(v or 0 for v in col) for col in zip(*a.members.values(), strict=False)]
+        div, unit = S.money_axis(allv)
+        fig = go.Figure()
+        for i, (name, vals) in enumerate(a.members.items()):
+            color = S.series_color(i)
+            fig.add_bar(
+                x=a.periods,
+                y=[v / div if v is not None else None for v in vals],
+                name=_title_case(name),
+                marker_color=_bar_colors(a.n_hist, len(vals), color),
+                hovertemplate="%{x}: %{y:,.1f}<extra>" + _title_case(name) + "</extra>",
+            )
+        _fc_shade(fig, a.periods, a.n_hist)
+        S.apply(fig, y_title=unit)
+        fig.update_layout(barmode="stack", legend={"traceorder": "normal"})
+        last = a.n_hist - 1
+        tot_last = sum(v[last] or 0 for v in a.members.values())
+        tot_first = sum(v[0] or 0 for v in a.members.values())
+        top = max(a.members, key=lambda n: a.members[n][last] or 0)
+        share_l = (a.members[top][last] or 0) / tot_last if tot_last else None
+        share_f = (a.members[top][0] or 0) / tot_first if tot_first else None
+        text = f"{_title_case(top)} is {pct(share_l)} of revenue in {a.periods[last]}"
+        if share_f is not None and share_l is not None and abs(share_l - share_f) >= 0.01:
+            text += f", {'up' if share_l > share_f else 'down'} from {pct(share_f)} in {a.periods[0]}"
+        return Built(
+            fig=fig,
+            takeaway=text,
+            units=unit,
+            source=_src(
+                d, d.filings + f", revenue by {a.title}", _est(d) if len(a.periods) > a.n_hist else ""
+            ),
+        )
+
+    title = {
+        "segment": "Revenue by segment",
+        "product": "Revenue by product line",
+        "geography": "Revenue by geography",
+    }
+    return ChartDef(
+        key=f"segments_{axis}",
+        name=title[axis],
+        family="financials",
+        sections=("business", "thesis", "investment summary", "estimates", "summary"),
+        needs=f"Stage 3 revenue split by {axis} (2+ lines adding up to revenue, 2+ years)",
+        applies=applies,
+        build=build,
+        default=True,
+        order={"segment": 10, "product": 11, "geography": 12}[axis],
+        front=3 if axis != "geography" else 0,
+    )
+
+
+def _fcf_applies(d: ReportData) -> str | None:
+    if d.financial or not (d.has("cfo") and d.has("capex")):
+        return None
+    return "operating cash flow and capex reported for 3+ years"
+
+
+def _fcf_build(d: ReportData, o: dict[str, Any]) -> Built:
+    cfo, capex, ni = d.annual("cfo"), d.annual("capex"), d.annual("net_income")
+    fcf = [c - abs(x) if c is not None and x is not None else None for c, x in zip(cfo, capex, strict=False)]
+    conv = ratio(fcf, ni)
+    labels = d.hist_labels
+    div, unit = S.money_axis(_ok(fcf))
+    fig = go.Figure()
+    fig.add_bar(
+        x=labels,
+        y=[v / div if v is not None else None for v in fcf],
+        name=f"Free cash flow ({unit})",
+        marker_color=S.BLUE,
+        hovertemplate="%{x}: %{y:,.1f}<extra></extra>",
+    )
+    fig.add_scatter(
+        x=labels,
+        y=conv,
+        name="FCF / net income (rhs)",
+        yaxis="y2",
+        mode="lines+markers",
+        line={"color": S.ORANGE, "width": 2},
+        hovertemplate="%{x}: %{y:.0%}<extra></extra>",
+    )
+    S.apply(fig, y_title=unit, y2_title="FCF / net income")
+    last = next((i for i in range(len(fcf) - 1, -1, -1) if fcf[i] is not None), 0)
+    text = f"Free cash flow of {money(fcf[last])} in {labels[last]}"
+    if conv[last] is not None:
+        text += f", {pct(conv[last])} of net income"
+    return Built(
+        fig=fig,
+        takeaway=text,
+        units=f"{unit}; FCF = operating cash flow - capex",
+        source=_src(d, d.filings),
+    )
+
+
+def _returns_applies(d: ReportData) -> str | None:
+    div, buy = d.annual("dividends"), d.annual("buybacks")
+    yrs = sum(1 for a, b in zip(div, buy, strict=False) if (a or 0) or (b or 0))
+    if yrs < 3:
+        return None
+    parts = [n for n, s in (("dividends", div), ("buybacks", buy)) if _ok(s)]
+    return f"{' and '.join(parts)} paid in {yrs} years"
+
+
+def _returns_build(d: ReportData, o: dict[str, Any]) -> Built:
+    labels = d.hist_labels
+    div = [abs(v) if v is not None else None for v in d.annual("dividends")]
+    buy = [abs(v) if v is not None else None for v in d.annual("buybacks")]
+    tot = [(a or 0) + (b or 0) for a, b in zip(div, buy, strict=False)]
+    dv, unit = S.money_axis(tot)
+    fig = go.Figure()
+    for i, (name, s) in enumerate((("Dividends", div), ("Buybacks", buy))):
+        if _ok(s):
+            fig.add_bar(
+                x=labels,
+                y=[v / dv if v is not None else None for v in s],
+                name=name,
+                marker_color=S.series_color(i),
+                hovertemplate="%{x}: %{y:,.1f}<extra>" + name + "</extra>",
+            )
+    ni = d.annual("net_income")
+    payout = ratio(tot, ni)  # type: ignore[arg-type]
+    if len(_ok(payout)) >= 3:
+        fig.add_scatter(
+            x=labels,
+            y=payout,
+            name="Total payout / net income (rhs)",
+            yaxis="y2",
+            mode="lines+markers",
+            line={"color": S.INK_2, "width": 1.5, "dash": "dot"},
+        )
+        S.apply(fig, y_title=unit, y2_title="payout")
+    else:
+        S.apply(fig, y_title=unit)
+    fig.update_layout(barmode="stack")
+    text = f"{money(tot[-1])} returned to shareholders in {labels[-1]}"
+    parts = [f"{n} {money(s[-1])}" for n, s in (("dividends", div), ("buybacks", buy)) if s[-1]]
+    if parts:
+        text += f" ({', '.join(parts)})"
+    return Built(fig=fig, takeaway=text, units=unit, source=_src(d, d.filings + ", cash flow statement"))
+
+
+def _roe_series(d: ReportData) -> tuple[list[str], list[float | None]]:
+    ni, eq = d.annual("net_income"), d.year_end("equity")
+    roe: list[float | None] = []
+    for i, n in enumerate(ni):
+        base = [e for e in eq[max(0, i - 1) : i + 1] if e]
+        roe.append(n / (sum(base) / len(base)) if n is not None and base else None)
+    return d.hist_labels, roe
+
+
+def _roe_applies(d: ReportData) -> str | None:
+    labels, roe = _roe_series(d)
+    if len(_ok(roe)) < 3:
+        return None
+    return "net income and shareholders' equity for 3+ years" + (
+        " (the key return measure for a financial)" if d.financial else ""
+    )
+
+
+def _roe_build(d: ReportData, o: dict[str, Any]) -> Built:
+    labels, roe = _roe_series(d)
+    fig = go.Figure()
+    fig.add_bar(
+        x=labels,
+        y=roe,
+        name="Return on equity",
+        marker_color=S.BLUE,
+        hovertemplate="%{x}: %{y:.1%}<extra></extra>",
+    )
+    vals = _ok(roe)
+    avg = sum(vals) / len(vals)
+    S.ref_line(fig, avg, f"{len(vals)}-yr average {pct(avg, 1)}", color=S.INK_2)
+    S.apply(fig, legend=False)
+    fig.update_yaxes(tickformat=".0%")
+    last = next(v for v in reversed(roe) if v is not None)
+    return Built(
+        fig=fig,
+        takeaway=f"Return on equity {pct(last, 1)} in {labels[-1]} "
+        f"vs a {len(vals)}-year average of {pct(avg, 1)}",
+        units="net income / average shareholders' equity",
+        source=_src(d, d.filings),
+    )
+
+
+def _eps_applies(d: ReportData) -> str | None:
+    if not d.has("eps_diluted", 3):
+        return None
+    return "diluted EPS reported for 3+ years" + (" and forecast" if d.fc_line("eps_diluted") else "")
+
+
+def _eps_build(d: ReportData, o: dict[str, Any]) -> Built:
+    labels, vals, n_hist = d.combined("eps_diluted")
+    fig = go.Figure()
+    fig.add_bar(
+        x=labels,
+        y=vals,
+        name="Diluted EPS ($)",
+        marker_color=_bar_colors(n_hist, len(vals), S.BLUE),
+        hovertemplate="%{x}: $%{y:,.2f}<extra></extra>",
+        text=[f"{v:,.2f}" if v is not None else "" for v in vals],
+        textposition="outside",
+        textfont={"size": 10, "color": S.INK_2},
+        cliponaxis=False,
+    )
+    _fc_shade(fig, labels, n_hist)
+    S.apply(fig, legend=False, y_title="$ per share")
+    h = _ok(vals[:n_hist])
+    text = f"Diluted EPS {ps(h[-1])} in {labels[n_hist - 1]}"
+    if len(vals) > n_hist and vals[-1] is not None:
+        g = cagr(h[-1], vals[-1], len(vals) - n_hist)
+        text += f"; we forecast {ps(vals[-1])} by {labels[-1]}" + (f" ({pct(g)} CAGR)" if g else "")
+    return Built(fig=fig, takeaway=text, units="$ per share, diluted", source=_src(d, d.filings, _est(d)))
+
+
+def _scen_applies(d: ReportData) -> str | None:
+    cases = [c for c in d.cases if d.fc_line("revenue", c)]
+    if len(cases) < 2:
+        return None
+    return f"{len(cases)} forecast cases ({', '.join(cases)})"
+
+
+def _scen_build(d: ReportData, o: dict[str, Any]) -> Built:
+    fig = go.Figure()
+    hist = d.annual("revenue")
+    labels = d.hist_labels
+    allv = _ok(hist)
+    finals: dict[str, float] = {}
+    colors = {"base": S.BLUE, "upside": S.TEAL, "downside": S.ORANGE}
+    for c in d.cases:
+        fc = d.fc_line("revenue", c)
+        if not fc:
+            continue
+        allv += _ok(fc)
+        if fc[-1] is not None:
+            finals[c] = fc[-1]
+    div, unit = S.money_axis(allv)
+    fig.add_scatter(
+        x=labels,
+        y=[v / div if v is not None else None for v in hist],
+        name="Reported",
+        mode="lines+markers",
+        line={"color": S.INK, "width": 2},
+    )
+    for c in d.cases:
+        fc = d.fc_line("revenue", c)
+        if not fc:
+            continue
+        x = [labels[-1], *d.fc_periods(c)[: len(fc)]]
+        y = [hist[-1], *fc]
+        w = d.weights.get(c)
+        fig.add_scatter(
+            x=x,
+            y=[v / div if v is not None else None for v in y],
+            name=f"{c.title()}" + (f" ({w:.0%})" if w is not None else ""),
+            mode="lines+markers",
+            line={"color": colors.get(c, S.FAINT), "width": 2, "dash": "solid" if c == "base" else "dash"},
+        )
+    S.apply(fig, y_title=unit)
+    last = d.fc_periods()[-1] if d.fc_periods() else ""
+    lo, hi = min(finals.values()), max(finals.values())
+    return Built(
+        fig=fig,
+        takeaway=f"{last} revenue ranges from {money(lo)} to {money(hi)} across our cases"
+        + (f" (base {money(finals['base'])})" if "base" in finals else ""),
+        units=unit,
+        source=_src(d, d.filings, f"{OURS} (Stage 4 cases)"),
+    )
+
+
+def _kfin_applies(d: ReportData) -> str | None:
+    return "reported revenue (and forecast when approved)" if d.has("revenue", 2) else None
+
+
+def _kfin_build(d: ReportData, o: dict[str, Any]) -> Built:
+    nh = min(3, len(d.fy_ends))
+    labels = d.hist_labels[-nh:] + d.fc_periods()[:3]
+    hist_idx = list(range(len(d.fy_ends) - nh, len(d.fy_ends)))
+
+    def row(item: str) -> list[float | None]:
+        h = d.annual(item)
+        fc = d.fc_line(item)
+        return [h[i] for i in hist_idx] + (fc[:3] if fc else [None] * (len(labels) - nh))
+
+    rev = row("revenue")
+    prev = d.annual("revenue")[len(d.fy_ends) - nh - 1] if len(d.fy_ends) > nh else None
+    seq = [prev, *rev]
+    growth = [(b / a - 1) if a and b is not None else None for a, b in zip(seq[:-1], seq[1:], strict=False)]
+    div, unit = S.money_axis(_ok(rev))
+    rows: list[tuple[str, list[str]]] = [
+        (f"Revenue ({unit})", [f"{v / div:,.1f}" if v is not None else "-" for v in rev]),
+        ("Growth", [pct(g, 1) if g is not None else "-" for g in growth]),
+    ]
+    if not d.financial:
+        for item, name in (("gross_profit", "Gross margin"), ("operating_income", "Operating margin")):
+            m = ratio(row(item), rev)
+            if len(_ok(m)) >= 2:
+                rows.append((name, [pct(v, 1) if v is not None else "-" for v in m]))
+    ni = row("net_income")
+    if _ok(ni):
+        rows.append((f"Net income ({unit})", [f"{v / div:,.1f}" if v is not None else "-" for v in ni]))
+    eps = row("eps_diluted")
+    if _ok(eps):
+        rows.append(("Diluted EPS ($)", [f"{v:,.2f}" if v is not None else "-" for v in eps]))
+    if d.financial:
+        _, roe = _roe_series(d)
+        rows.append(
+            (
+                "ROE",
+                [pct(roe[i], 1) if roe[i] is not None else "-" for i in hist_idx]
+                + ["-"] * (len(labels) - nh),
+            )
+        )
+    elif d.has("cfo") and d.has("capex"):
+        fcf_h = [
+            (d.annual("cfo")[i] or 0) - abs(d.annual("capex")[i] or 0)
+            if d.annual("cfo")[i] is not None
+            else None
+            for i in hist_idx
+        ]
+        fcf_f = d.fc_line("unlevered_fcf")[:3]
+        fcf = fcf_h + (fcf_f or [None] * (len(labels) - nh))
+        rows.append((f"Free cash flow ({unit})", [f"{v / div:,.1f}" if v is not None else "-" for v in fcf]))
+    table = [["", *labels], *[[n, *cells] for n, cells in rows]]
+    text = f"Key financials, {labels[0]}-{labels[-1]}"
+    if growth and growth[nh - 1] is not None:
+        text += f": revenue {money(rev[nh - 1])} in {labels[nh - 1]} ({pct(growth[nh - 1], 1, sign=True)})"
+        if len(growth) > nh and growth[nh] is not None:
+            text += f", {pct(growth[nh], 1, sign=True)} forecast for {labels[nh]}"
+    note = (
+        "Free cash flow: reported operating cash flow less capex; estimates are unlevered FCF."
+        if any(r[0].startswith("Free cash flow") for r in rows)
+        else ""
+    )
+    return Built(
+        table=table,
+        takeaway=text,
+        units=f"{unit} unless stated; E = our estimates",
+        source=_src(d, d.filings, _est(d)),
+        note=note,
+    )
+
+
+# ------------------------------------------------------------------ valuation
+def _ff_rows(d: ReportData) -> list[dict[str, Any]]:
+    """Football-field rows: each method across cases, then the 52-week range and Street targets."""
+    labels = {
+        "dcf_perpetuity": "DCF (perpetuity growth)",
+        "dcf_exit_multiple": "DCF (exit multiple)",
+        "comps": "Trading comparables",
+        "ddm": "Dividend discount",
+        "residual_income": "Residual income",
+        "sotp": "Sum of the parts",
+    }
+    by: dict[str, dict[str, float]] = {}
+    for m in d.valuation.get("methods") or []:
+        if isinstance(m, dict) and isinstance(m.get("value_per_share"), (int, float)):
+            by.setdefault(str(m.get("method")), {})[str(m.get("case") or "base")] = float(
+                m["value_per_share"]
+            )
+    rows = []
+    for meth, cases in by.items():
+        vals = list(cases.values())
+        rows.append(
+            {
+                "label": labels.get(meth, meth.replace("_", " ").title()),
+                "low": min(vals),
+                "high": max(vals),
+                "mid": cases.get("base", statistics.median(vals)),
+                "kind": "method",
+            }
+        )
+    if d.prices:
+        cut = _date_back(d, 365)
+        yr = [p for t, p in d.prices if t >= cut]
+        if len(yr) >= 10:
+            rows.append(
+                {
+                    "label": "52-week trading range",
+                    "low": min(yr),
+                    "high": max(yr),
+                    "mid": None,
+                    "kind": "market",
+                }
+            )
+    tg = [float(v["price_target"]) for v in d.broker_views if isinstance(v.get("price_target"), (int, float))]
+    if len(tg) >= 2:
+        rows.append(
+            {
+                "label": f"Street targets ({len(tg)})",
+                "low": min(tg),
+                "high": max(tg),
+                "mid": statistics.median(tg),
+                "kind": "market",
+            }
+        )
+    return rows
+
+
+def _date_back(d: ReportData, days: int) -> str:
+    end = date.fromisoformat(d.prices[-1][0]) if d.prices else d.as_of_date()
+    return date.fromordinal(end.toordinal() - days).isoformat()
+
+
+def _ff_applies(d: ReportData) -> str | None:
+    rows = _ff_rows(d)
+    meth = [r for r in rows if r["kind"] == "method"]
+    if not meth or (len(rows) < 2 and meth[0]["low"] == meth[0]["high"]):
+        return None
+    return f"{len(meth)} valuation method(s) across cases" + (
+        ", with market ranges" if len(rows) > len(meth) else ""
+    )
+
+
+def _ff_build(d: ReportData, o: dict[str, Any]) -> Built:
+    rows = _ff_rows(d)[::-1]
+    fig = go.Figure()
+    for r in rows:
+        color = S.BLUE if r["kind"] == "method" else S.FAINT
+        fig.add_bar(
+            y=[r["label"]],
+            x=[r["high"] - r["low"]],
+            base=[r["low"]],
+            orientation="h",
+            marker_color=color,
+            width=0.5,
+            showlegend=False,
+            hovertemplate=f"{r['label']}: {ps(r['low'])} - {ps(r['high'])}<extra></extra>",
+            text=[f"{r['low']:,.0f} - {r['high']:,.0f}"],
+            textposition="outside",
+            textfont={"size": 10, "color": S.INK_2},
+            cliponaxis=False,
+        )
+        if r.get("mid") is not None:
+            fig.add_scatter(
+                y=[r["label"]],
+                x=[r["mid"]],
+                mode="markers",
+                marker={"color": S.INK, "size": 9, "symbol": "line-ns-open", "line": {"width": 2}},
+                showlegend=False,
+                hoverinfo="skip",
+            )
+    price, w = d.price, d.weighted
+    tgt = d.target or w
+    # labels above the plot, each on the outer side of its line so they never overlap
+    tgt_right = bool(tgt and price and tgt >= price)
+    if price:
+        fig.add_vline(
+            x=price,
+            line={"color": S.INK, "dash": "dot", "width": 1.2},
+            annotation={"text": f"Price {ps(price)}", "font": {"size": 10, "color": S.INK}, "yshift": 12},
+            annotation_position="top left" if tgt_right else "top right",
+        )
+    if tgt:
+        fig.add_vline(
+            x=tgt,
+            line={"color": S.ORANGE, "width": 1.5},
+            annotation={
+                "text": f"{'Target' if d.target else 'Weighted value'} {ps(tgt)}",
+                "font": {"size": 10, "color": S.ORANGE},
+                "yshift": 12,
+            },
+            annotation_position="top right" if tgt_right else "top left",
+        )
+    S.apply(fig, legend=False, height=max(220, 70 + 48 * len(rows)), x_title="$ per share")
+    fig.update_layout(margin={"r": 70, "t": 36})
+    fig.update_yaxes(showgrid=False, zeroline=False)
+    fig.update_xaxes(showgrid=True, gridcolor=S.GRID)
+    text = (
+        f"Probability-weighted value {ps(w)} vs a {ps(price)} share price "
+        f"({pct(w / price - 1, 0, sign=True)})"
+        if w and price
+        else "Value per share by method and case"
+    )
+    src = [_est(d) and f"{OURS} (Stage 5 valuation)"]
+    if any(r["kind"] == "market" for r in rows):
+        src += [d.price_source] if d.prices else []
+        src += ["uploaded broker reports"] if d.broker_views else []
+    return Built(
+        fig=fig,
+        takeaway=text,
+        units="$ per share; bars span downside to upside case, tick = base case",
+        source=_src(d, *src),
+    )
+
+
+def _sens_def(key: str, name: str, order: int, default: bool) -> ChartDef:
+    def grid(d: ReportData) -> dict[str, Any] | None:
+        s = (d.valuation.get("sensitivities") or {}).get(key)
+        if isinstance(s, dict):
+            g = s.get("grid") if isinstance(s.get("grid"), dict) else s
+            if isinstance(g, dict) and g and all(isinstance(v, dict) for v in g.values()):
+                return {"title": s.get("title", ""), "grid": g}
+        return None
+
+    def applies(d: ReportData) -> str | None:
+        g = grid(d)
+        if not g:
+            return None
+        r = len(g["grid"])
+        c = len(next(iter(g["grid"].values())))
+        return f"Stage 5 {r}x{c} sensitivity grid"
+
+    def build(d: ReportData, o: dict[str, Any]) -> Built:
+        g = grid(d)
+        assert g is not None
+        rows = list(g["grid"])
+        cols = list(next(iter(g["grid"].values())))
+        z = [[_num(g["grid"][r].get(c)) for c in cols] for r in rows]
+        flat = [v for row in z for v in row if v is not None]
+        price = d.price
+        mid = price if price else statistics.median(flat)
+        lo, hi = min(flat), max(flat)
+        span = max(abs(hi - mid), abs(mid - lo)) or 1.0
+        fig = go.Figure(
+            go.Heatmap(
+                z=z,
+                x=cols,
+                y=rows,
+                zmin=mid - span,
+                zmax=mid + span,
+                colorscale=S.DIVERGING,
+                showscale=False,
+                text=[[f"{v:,.0f}" if v is not None else "" for v in row] for row in z],
+                texttemplate="%{text}",
+                textfont={"size": 11},
+                hovertemplate="%{y}, %{x}: $%{z:,.2f}<extra></extra>",
+                xgap=1,
+                ygap=1,
+            )
+        )
+        S.apply(fig, legend=False)
+        fig.update_yaxes(autorange="reversed", showgrid=False, zeroline=False)
+        fig.update_xaxes(side="top", showgrid=False)
+        axis_r, _, axis_c = key.partition("_x_")
+        names = {
+            "wacc": "WACC",
+            "terminal_growth": "terminal growth",
+            "exit_multiple": "exit multiple",
+            "growth": "revenue growth",
+            "margin": "operating margin",
+        }
+        axis_r, axis_c = (
+            names.get(axis_r, axis_r.replace("_", " ")),
+            names.get(axis_c, axis_c.replace("_", " ")),
+        )
+        above = sum(v > price for v in flat) if price else None
+        text = f"Value ranges {ps(lo)}-{ps(hi)} per share across {axis_r} and {axis_c}"
+        if above is not None:
+            text += f"; {above} of {len(flat)} cells sit above the {ps(price)} price"
+        return Built(
+            fig=fig,
+            takeaway=text,
+            units="$ per share; blue above the share price, red below",
+            source=_src(d, f"{OURS} (Stage 5 sensitivity)"),
+        )
+
+    return ChartDef(
+        key=f"sens_{key}",
+        name=name,
+        family="valuation",
+        sections=("valuation", "expected return", "downside"),
+        needs=f"Stage 5 sensitivity grid '{key}'",
+        applies=applies,
+        build=build,
+        order=order,
+        default=default,
+    )
+
+
+def _num(v: Any) -> float | None:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _cases_applies(d: ReportData) -> str | None:
+    vals = {c: d.case_value(c) for c in ("downside", "base", "upside")}
+    if sum(v is not None for v in vals.values()) < 2:
+        return None
+    return "values per share for " + ", ".join(c for c, v in vals.items() if v is not None)
+
+
+def _cases_build(d: ReportData, o: dict[str, Any]) -> Built:
+    cases = [(c, d.case_value(c)) for c in ("downside", "base", "upside")]
+    cases = [(c, v) for c, v in cases if v is not None]
+    w = d.weighted
+    labels = [f"{c.title()}" + (f" ({d.weights[c]:.0%})" if c in d.weights else "") for c, _ in cases]
+    vals = [v for _, v in cases]
+    colors = {"downside": S.ORANGE, "base": S.BLUE, "upside": S.TEAL}
+    if w is not None:
+        labels.append("Weighted")
+        vals.append(w)
+    fig = go.Figure(
+        go.Bar(
+            x=labels,
+            y=vals,
+            marker_color=[colors.get(c, S.BLUE) for c, _ in cases] + ([S.INK_2] if w is not None else []),
+            text=[f"${v:,.0f}" for v in vals],
+            textposition="outside",
+            cliponaxis=False,
+            textfont={"size": 11, "color": S.INK_2},
+            hovertemplate="%{x}: $%{y:,.2f}<extra></extra>",
+        )
+    )
+    price = d.price
+    if price:
+        S.ref_line(fig, price, f"Price {ps(price)}")
+    S.apply(fig, legend=False, y_title="$ per share")
+    parts = [f"{c} {ps(v)}" for c, v in cases]
+    text = "Scenario values: " + ", ".join(parts)
+    if price:
+        text += f" vs a {ps(price)} price"
+    return Built(
+        fig=fig,
+        takeaway=text,
+        units="$ per share; case weights in brackets",
+        source=_src(d, f"{OURS} (Stage 4 cases, Stage 5 valuation)"),
+    )
+
+
+def _rdcf_applies(d: ReportData) -> str | None:
+    r = d.valuation.get("reverse_dcf") or {}
+    if isinstance(r.get("implied_growth_path"), dict) and isinstance(r.get("base_growth_path"), dict):
+        return "reverse DCF solved for the current share price"
+    return None
+
+
+def _rdcf_build(d: ReportData, o: dict[str, Any]) -> Built:
+    r = d.valuation["reverse_dcf"]
+    imp, base = r["implied_growth_path"], r["base_growth_path"]
+    xs = [short_year(k) for k in imp]
+    fig = go.Figure()
+    fig.add_bar(
+        x=xs,
+        y=[base.get(k) for k in imp],
+        name="Our base case",
+        marker_color=S.BLUE,
+        hovertemplate="%{x}: %{y:.1%}<extra>base</extra>",
+    )
+    fig.add_bar(
+        x=xs,
+        y=list(imp.values()),
+        name="Implied by the share price",
+        marker_color=S.ORANGE,
+        hovertemplate="%{x}: %{y:.1%}<extra>implied</extra>",
+    )
+    S.apply(fig)
+    fig.update_yaxes(tickformat=".0%")
+    k0 = next(iter(imp))
+    text = (
+        f"The {ps(_num(r.get('price')))} price implies {pct(imp[k0], 1)} revenue growth in "
+        f"{short_year(k0)} vs our {pct(base.get(k0), 1)}"
+    )
+    return Built(
+        fig=fig,
+        takeaway=text,
+        units="revenue growth, % a year",
+        source=_src(d, f"{OURS} (Stage 5 reverse DCF)"),
+    )
+
+
+def _vsum_applies(d: ReportData) -> str | None:
+    ms = [
+        m
+        for m in d.valuation.get("methods") or []
+        if isinstance(m, dict) and isinstance(m.get("value_per_share"), (int, float))
+    ]
+    return f"{len(ms)} method results" if ms else None
+
+
+def _vsum_build(d: ReportData, o: dict[str, Any]) -> Built:
+    by: dict[str, dict[str, float]] = {}
+    wts: dict[str, float] = {}
+    for m in d.valuation.get("methods") or []:
+        if isinstance(m, dict) and isinstance(m.get("value_per_share"), (int, float)):
+            name = str(m.get("method")).replace("_", " ")
+            by.setdefault(name, {})[str(m.get("case") or "base")] = float(m["value_per_share"])
+            if isinstance(m.get("weight"), (int, float)):
+                wts[name] = float(m["weight"])
+    cases = [c for c in ("downside", "base", "upside") if any(c in v for v in by.values())]
+    head = [
+        "Method",
+        "Weight",
+        *[c.title() + (f" ({d.weights[c]:.0%})" if c in d.weights else "") for c in cases],
+    ]
+    table = [head]
+    for name, v in by.items():
+        table.append(
+            [
+                name.upper()
+                if name.startswith("dcf") is False and len(name) <= 4
+                else name.replace("dcf", "DCF"),
+                pct(wts.get(name)) if name in wts else "-",
+                *[ps(v.get(c)) for c in cases],
+            ]
+        )
+    blended = [d.case_value(c) for c in cases]
+    table.append(["Blended", "100%", *[ps(v) for v in blended]])
+    w, price = d.weighted, d.price
+    text = "Valuation summary"
+    if w is not None:
+        table.append(["Probability-weighted", "", ps(w), *[""] * (len(cases) - 1)])
+        text = f"Probability-weighted value {ps(w)}" + (
+            f", {pct(w / price - 1, 0, sign=True)} vs the {ps(price)} price" if price else ""
+        )
+    return Built(
+        table=table, takeaway=text, units="$ per share", source=_src(d, f"{OURS} (Stage 5 valuation)")
+    )
+
+
+def _wacc_applies(d: ReportData) -> str | None:
+    wb = d.valuation.get("wacc_build") or {}
+    n = sum(isinstance(v, dict) and isinstance(v.get("value"), (int, float)) for v in wb.values())
+    return f"{n} discount-rate inputs with sources" if n >= 3 else None
+
+
+def _wacc_build(d: ReportData, o: dict[str, Any]) -> Built:
+    names = {
+        "risk_free": "Risk-free rate",
+        "equity_risk_premium": "Equity risk premium",
+        "beta": "Beta",
+        "terminal_beta": "Terminal beta",
+        "cost_of_debt": "Pre-tax cost of debt",
+        "tax_rate": "Tax rate",
+        "target_debt_weight": "Debt weight",
+        "size_premium": "Size premium",
+        "terminal_growth": "Terminal growth",
+        "cost_of_equity": "Cost of equity",
+        "wacc": "WACC",
+        "exit_multiple": "Exit multiple",
+    }
+    table = [["Input", "Value", "Basis"]]
+    for k, v in (d.valuation.get("wacc_build") or {}).items():
+        if not (isinstance(v, dict) and isinstance(v.get("value"), (int, float))) or k == "share_price":
+            continue
+        val = float(v["value"])
+        shown = f"{val:.2f}" if "beta" in k else f"{val:.1f}x" if "multiple" in k else pct(val, 1)
+        basis = re.sub(r"https?://\S+", "", str(v.get("source") or "")).strip(" :;,")
+        table.append(
+            [
+                names.get(k, k.replace("_", " ").capitalize()),
+                shown,
+                basis[:90] + ("…" if len(basis) > 90 else ""),
+            ]
+        )
+    res = (d.valuation.get("results") or {}).get("wacc") or (d.valuation.get("inputs") or {}).get("wacc")
+    text = "Discount-rate inputs and their basis"
+    if isinstance(res, (int, float)):
+        text = f"WACC of {pct(res, 1)} from the inputs below"
+    return Built(
+        table=table, takeaway=text, units="", source=_src(d, f"{OURS} (Stage 5 inputs, sources as listed)")
+    )
+
+
+def _comps_rows(d: ReportData) -> list[dict[str, Any]]:
+    inp = d.valuation.get("inputs") or {}
+    kind = inp.get("comps_multiple") or "ev_ebit"
+    return [
+        p
+        for p in inp.get("peers") or []
+        if isinstance(p, dict)
+        and (p.get("multiple") or kind) == kind
+        and isinstance(p.get("value"), (int, float))
+        and p["value"] > 0
+    ]
+
+
+def _comps_applies(d: ReportData) -> str | None:
+    rows = _comps_rows(d)
+    return f"{len(rows)} peer multiples entered in Stage 5" if len(rows) >= 3 else None
+
+
+def _comps_build(d: ReportData, o: dict[str, Any]) -> Built:
+    rows = sorted(_comps_rows(d), key=lambda p: p["value"])
+    comps = ((d.valuation.get("results") or {}).get("cases") or {}).get("base", {}).get("comps") or {}
+    label = comps.get("label") or "multiple"
+    names = [str(p.get("ticker") or p.get("name") or "?") for p in rows]
+    vals = [float(p["value"]) for p in rows]
+    med = statistics.median(vals)
+    fig = go.Figure(
+        go.Bar(
+            x=names,
+            y=vals,
+            marker_color=S.BLUE,
+            text=[f"{v:.1f}x" for v in vals],
+            textposition="outside",
+            cliponaxis=False,
+            textfont={"size": 10},
+            hovertemplate="%{x}: %{y:.1f}x<extra></extra>",
+        )
+    )
+    S.ref_line(fig, med, f"Median {med:.1f}x", color=S.INK_2)
+    S.apply(fig, legend=False, y_title=label)
+    return Built(
+        fig=fig,
+        takeaway=f"Peers trade at a median {med:.1f}x {label} (range {vals[0]:.1f}x-{vals[-1]:.1f}x)",
+        units=f"{label}, x",
+        source=_src(d, "peer multiples as entered in Stage 5"),
+    )
+
+
+# ------------------------------------------------------------------ market (prices, Street)
+def _price_applies(d: ReportData) -> str | None:
+    return f"{len(d.prices)} weekly closes ({d.price_source})" if len(d.prices) >= 26 else None
+
+
+def _price_build(d: ReportData, o: dict[str, Any]) -> Built:
+    years = int(o.get("years") or 2)
+    cut = _date_back(d, 365 * years)
+    pts = [(t, p) for t, p in d.prices if t >= cut]
+    fig = go.Figure(
+        go.Scatter(
+            x=[t for t, _ in pts],
+            y=[p for _, p in pts],
+            mode="lines",
+            name=d.ticker or "Share price",
+            line={"color": S.BLUE, "width": 1.8},
+            hovertemplate="%{x}: $%{y:,.2f}<extra></extra>",
+        )
+    )
+    tgt = d.target
+    if tgt:
+        S.ref_line(fig, tgt, f"Target {ps(tgt)}", color=S.ORANGE, dash="dash")
+    elif d.weighted:
+        S.ref_line(fig, d.weighted, f"Value {ps(d.weighted)}", color=S.ORANGE, dash="dash")
+    S.apply(fig, legend=False, y_title="$ per share")
+    fig.update_xaxes(tickformat="%b %y")
+    yr = [p for t, p in d.prices if t >= _date_back(d, 365)]
+    chg = pts[-1][1] / yr[0] - 1 if yr else None
+    move = "up" if (chg or 0) >= 0 else "down"
+    text = f"Shares {move} {pct(abs(chg or 0))} over 12 months to {ps(pts[-1][1])}"
+    if tgt:
+        text += f"; our target {ps(tgt)}"
+    return Built(
+        fig=fig,
+        takeaway=text,
+        units="$ per share, weekly close (split-adjusted)",
+        source=_src(d, d.price_source),
+    )
+
+
+def _band_data(d: ReportData, item: str) -> tuple[list[str], list[float]] | None:
+    """(dates, multiple) using the latest fiscal year reported before each date (trailing basis)."""
+    if len(d.prices) < 52:
+        return None
+    if item == "pe":
+        per = d.annual("eps_diluted")
+    else:
+        eq, sh = d.year_end("equity"), d.annual("diluted_shares")
+        per = [e / s if e and s else None for e, s in zip(eq, sh, strict=False)]
+    pairs = [(e, v) for e, v in zip(d.fy_ends, per, strict=False) if v is not None and v > 0]
+    if len(pairs) < 3:
+        return None
+    dates, mult = [], []
+    for t, p in d.prices:
+        prior = [v for e, v in pairs if e < t]
+        if prior:
+            dates.append(t)
+            mult.append(p / prior[-1])
+    return (dates, mult) if len(mult) >= 52 else None
+
+
+def _band_def(item: str) -> ChartDef:
+    name = {"pe": "Trailing P/E band", "pb": "Price-to-book band"}[item]
+    label = {"pe": "P/E", "pb": "P/B"}[item]
+
+    def applies(d: ReportData) -> str | None:
+        if item == "pb" and not d.financial:
+            return None  # P/B bands are the convention for banks and insurers
+        if item == "pe" and d.financial and _band_data(d, "pb"):
+            return None
+        bd = _band_data(d, item)
+        return (
+            f"{len(bd[0])} weekly prices against reported {'EPS' if item == 'pe' else 'book value per share'}"
+            if bd
+            else None
+        )
+
+    def build(d: ReportData, o: dict[str, Any]) -> Built:
+        bd = _band_data(d, item)
+        assert bd is not None
+        dates, mult = bd
+        mean = statistics.fmean(mult)
+        sd = statistics.pstdev(mult)
+        fig = go.Figure(
+            go.Scatter(
+                x=dates,
+                y=mult,
+                mode="lines",
+                name=f"{label} (trailing)",
+                line={"color": S.BLUE, "width": 1.6},
+                hovertemplate="%{x}: %{y:.1f}x<extra></extra>",
+            )
+        )
+        for k, dash in ((0, "solid"), (1, "dash"), (-1, "dash")):
+            y = mean + k * sd
+            fig.add_hline(
+                y=y,
+                line={"color": S.INK_2 if k == 0 else S.FAINT, "width": 1, "dash": dash},
+                annotation={
+                    "text": f"{'Mean' if k == 0 else ('+1σ' if k > 0 else '-1σ')} {y:.1f}x",
+                    "font": {"size": 10, "color": S.MUTED},
+                },
+                annotation_position="right",
+            )
+        S.apply(fig, legend=False, y_title=f"{label}, x")
+        fig.update_xaxes(tickformat="%b %y")
+        fig.update_layout(margin={"r": 70})
+        now = mult[-1]
+        z = (now - mean) / sd if sd else 0.0
+        years = len({t[:4] for t in dates})
+        text = f"Trades at {now:.1f}x trailing {label} vs a {years}-year mean of {mean:.1f}x ({z:+.1f}σ)"
+        return Built(
+            fig=fig,
+            takeaway=text,
+            units=f"x; trailing reported {'diluted EPS' if item == 'pe' else 'book value per share'}",
+            source=_src(d, d.price_source, d.filings),
+        )
+
+    return ChartDef(
+        key=f"band_{item}",
+        name=name,
+        family="valuation",
+        sections=("valuation", "expected return"),
+        needs="share-price history (free, unofficial) and 3+ years of reported "
+        + ("EPS" if item == "pe" else "book value"),
+        applies=applies,
+        build=build,
+        order=30,
+    )
+
+
+def _brokers_applies(d: ReportData) -> str | None:
+    pts = [
+        v for v in d.broker_views if isinstance(v.get("price_target"), (int, float)) and v.get("report_date")
+    ]
+    return f"{len(pts)} broker price targets from uploaded reports or Street data" if len(pts) >= 2 else None
+
+
+def _brokers_build(d: ReportData, o: dict[str, Any]) -> Built:
+    pts = sorted(
+        (
+            v
+            for v in d.broker_views
+            if isinstance(v.get("price_target"), (int, float)) and v.get("report_date")
+        ),
+        key=lambda v: str(v["report_date"]),
+    )
+    fig = go.Figure()
+    brokers = sorted({str(v.get("broker") or "?") for v in pts})
+    for i, b in enumerate(brokers):
+        mine = [v for v in pts if str(v.get("broker") or "?") == b]
+        fig.add_scatter(
+            x=[str(v["report_date"])[:10] for v in mine],
+            y=[v["price_target"] for v in mine],
+            name=b,
+            mode="lines+markers",
+            line={"color": S.series_color(i), "width": 1.2},
+            marker={"size": 7},
+            hovertemplate="%{x}: $%{y:,.0f}<extra>" + b + "</extra>",
+            text=[str(v.get("rating") or "") for v in mine],
+        )
+    if d.prices:
+        first = str(pts[0]["report_date"])[:10]
+        pp = [(t, p) for t, p in d.prices if t >= first]
+        fig.add_scatter(
+            x=[t for t, _ in pp],
+            y=[p for _, p in pp],
+            name="Share price",
+            mode="lines",
+            line={"color": S.INK, "width": 1.2, "dash": "dot"},
+        )
+    if d.target:
+        S.ref_line(fig, d.target, f"Our target {ps(d.target)}", color=S.ORANGE, dash="dash")
+    S.apply(fig, y_title="$ per share")
+    latest: dict[str, float] = {}
+    for v in pts:
+        latest[str(v.get("broker"))] = float(v["price_target"])
+    med = statistics.median(latest.values())
+    text = f"Median Street target {ps(med)} across {len(latest)} brokers" + (
+        f" vs our {ps(d.target)}" if d.target else ""
+    )
+    return Built(
+        fig=fig,
+        takeaway=text,
+        units="$ per share",
+        source=_src(
+            d,
+            "uploaded broker reports / Street data as listed in Stage 4-5",
+            d.price_source if d.prices else "",
+        ),
+    )
+
+
+CONS_KEYS = (
+    ("growth_y1", "Revenue growth"),
+    ("gross_margin", "Gross margin"),
+    ("ebit_margin", "Operating margin"),
+)
+
+
+def _ours(d: ReportData) -> dict[str, float | None]:
+    rev_h = _ok(d.annual("revenue"))
+    rev = d.fc_line("revenue")
+    out: dict[str, float | None] = {}
+    if rev and rev_h:
+        out["growth_y1"] = rev[0] / rev_h[-1] - 1 if rev[0] is not None else None
+        for key, item in (("gross_margin", "gross_profit"), ("ebit_margin", "operating_income")):
+            v = d.fc_line(item)
+            out[key] = v[0] / rev[0] if v and v[0] is not None and rev[0] else None
+    return out
+
+
+def _consensus(d: ReportData) -> list[tuple[str, str, Any]]:
+    if not d.street_rows or not d.fc_line("revenue"):
+        return []
+    from erw.engine import consensus as cs
+
+    st = d.statement("base")
+    periods = [p for p in st.get("periods") or [] if not str(p).endswith("A")] or [
+        f"FY20{p[2:4]}E" for p in d.fc_periods()
+    ]
+    base_rev = _ok(d.annual("revenue"))[-1] if _ok(d.annual("revenue")) else None
+    out = []
+    for key, name in CONS_KEYS:
+        try:
+            c = cs.consensus(key, d.street_rows, periods, 4, d.as_of_date(), base_rev)
+        except Exception:  # noqa: BLE001
+            continue
+        if c.kind != "none" and c.median is not None:
+            out.append((key, name, c))
+    return out
+
+
+def _cons_applies(d: ReportData) -> str | None:
+    c = _consensus(d)
+    return f"Street figures for {', '.join(n.lower() for _, n, _ in c)}" if c else None
+
+
+def _cons_build(d: ReportData, o: dict[str, Any]) -> Built:
+    ours = _ours(d)
+    rows = [["", "Period", "Ours", "Street median", "Range", "n", "Difference", "Source"]]
+    big = None
+    for key, name, c in _consensus(d):
+        mine = ours.get(key)
+        diff = (mine - c.median) if mine is not None and c.median is not None else None
+        if diff is not None and (big is None or abs(diff) > abs(big[1])):
+            big = (name, diff, c)
+        rows.append(
+            [
+                name,
+                short_year(c.period + "E") if c.period else "",
+                pct(mine, 1),
+                pct(c.median, 1),
+                f"{pct(c.low, 1)}-{pct(c.high, 1)}" if c.low is not None else "-",
+                str(c.n),
+                f"{diff * 1e4:+.0f} bp" if diff is not None else "-",
+                c.source_label or c.kind,
+            ]
+        )
+    text = "Our estimates vs Street consensus"
+    if big:
+        side = "above" if big[1] > 0 else "below"
+        text = f"Our {big[0].lower()} is {abs(big[1]) * 1e4:.0f} bp {side} the Street median"
+    return Built(
+        table=rows,
+        takeaway=text,
+        units="%; bp = basis points",
+        source=_src(d, f"{OURS} (base case)", "; ".join(d.street_sources) or "Street data"),
+    )
+
+
+def _kpi_series(d: ReportData) -> dict[str, list[dict[str, Any]]]:
+    out: dict[str, list[dict[str, Any]]] = {}
+    for r in d.kpis:
+        if str(r.get("metric", "")).startswith("kpi.") and isinstance(r.get("value"), (int, float)):
+            out.setdefault(str(r["metric"]), []).append(r)
+    return {
+        k: sorted(v, key=lambda r: str(r.get("period")))
+        for k, v in out.items()
+        if len({r.get("period") for r in v}) >= 3
+    }
+
+
+def _kpi_applies(d: ReportData) -> str | None:
+    s = _kpi_series(d)
+    return (
+        "company KPIs reported in uploaded documents: "
+        + ", ".join(str(v[0].get("label") or k) for k, v in s.items())[:120]
+        if s
+        else None
+    )
+
+
+def _kpi_build(d: ReportData, o: dict[str, Any]) -> Built:
+    s = _kpi_series(d)
+    want = str(o.get("metric") or "")
+    metric = want if want in s else max(s, key=lambda k: len(s[k]))
+    rows = s[metric]
+    label = str(rows[0].get("label") or metric)
+    unit = str(rows[0].get("unit") or "")
+    fig = go.Figure(
+        go.Bar(
+            x=[str(r["period"]) for r in rows],
+            y=[r["value"] for r in rows],
+            marker_color=S.BLUE,
+            hovertemplate="%{x}: %{y:,.2f}<extra></extra>",
+        )
+    )
+    S.apply(fig, legend=False, y_title=unit)
+    first, last = rows[0], rows[-1]
+    u = f" {unit}" if unit and unit != "count" else ""
+    text = (
+        f"{label} reached {last['value']:,.1f}{u} in {last['period']}, "
+        f"from {first['value']:,.1f} in {first['period']}"
+    )
+    docs = sorted({str(r.get("doc_title") or r.get("source") or "") for r in rows} - {""})
+    return Built(
+        fig=fig,
+        takeaway=text,
+        units=unit,
+        source=_src(d, "company documents uploaded to the run" + (f" ({docs[0][:60]})" if docs else "")),
+    )
+
+
+# ------------------------------------------------------------------ risk and events
+RISK_LINE = re.compile(r"^(?P<risk>.+?)\s*\|\s*(?P<p>[1-5])\s*\|\s*(?P<i>[1-5])\s*$")
+
+
+def risk_ratings(text: str) -> list[tuple[str, int, int]]:
+    """Parse the risk-matrix settings box: one risk per line, ``risk | probability 1-5 | impact 1-5``."""
+    out = []
+    for line in (text or "").splitlines():
+        m = RISK_LINE.match(line.strip())
+        if m:
+            out.append((m["risk"].strip(), int(m["p"]), int(m["i"])))
+    return out
+
+
+def _risk_applies(d: ReportData) -> str | None:
+    n = len([r for r in d.view.get("risks") or [] if str(r).strip()])
+    return (
+        f"{n} risks in the report; rate each one's probability and impact (1-5) in the settings"
+        if n >= 2
+        else None
+    )
+
+
+def _risk_build(d: ReportData, o: dict[str, Any]) -> Built:
+    rated = risk_ratings(str(o.get("settings") or ""))
+    if not rated:
+        return Built(
+            missing="Rate the risks first: in Settings write one per line as "
+            "'risk | probability 1-5 | impact 1-5'."
+        )
+    fig = go.Figure()
+    for x0, x1, y0, y1, color in ((0.5, 5.5, 0.5, 5.5, "#f3f5f7"),):
+        fig.add_shape(type="rect", x0=x0, x1=x1, y0=y0, y1=y1, fillcolor=color, line_width=0, layer="below")
+    for lo in (2.5, 3.5):
+        fig.add_shape(type="line", x0=lo, x1=lo, y0=0.5, y1=5.5, line={"color": S.GRID, "width": 1})
+        fig.add_shape(type="line", y0=lo, y1=lo, x0=0.5, x1=5.5, line={"color": S.GRID, "width": 1})
+    seen: dict[tuple[int, int], int] = {}
+    xs, ys, nums, colors = [], [], [], []
+    for n, (_risk, p, i) in enumerate(rated, start=1):
+        k = seen.get((p, i), 0)
+        seen[(p, i)] = k + 1
+        xs.append(p + 0.18 * k)
+        ys.append(i)
+        nums.append(str(n))
+        score = p * i
+        colors.append(S.DOWN if score >= 15 else S.ORANGE if score >= 8 else S.BLUE)
+    fig.add_scatter(
+        x=xs,
+        y=ys,
+        mode="markers+text",
+        text=nums,
+        textfont={"color": "#ffffff", "size": 11},
+        marker={"size": 22, "color": colors},
+        hovertext=[r for r, _, _ in rated],
+        hoverinfo="text",
+        showlegend=False,
+    )
+    S.apply(fig, legend=False, height=360, x_title="Probability", y_title="Impact")
+    ticks = {
+        "tickvals": [1, 2, 3, 4, 5],
+        "ticktext": ["Very low", "Low", "Medium", "High", "Very high"],
+        "range": [0.5, 5.6],
+        "showgrid": False,
+        "zeroline": False,
+    }
+    fig.update_xaxes(**ticks)
+    fig.update_yaxes(**ticks)
+    worst = max(rated, key=lambda r: r[1] * r[2])
+    legend = "; ".join(f"{n}. {r}" for n, (r, _, _) in enumerate(rated, start=1))
+    return Built(
+        fig=fig,
+        takeaway=f"Highest-rated risk: {worst[0][:80]}",
+        units="probability and impact, 1 (very low) to 5 (very high)",
+        source=_src(d, "analyst assessment"),
+        note=legend,
+    )
+
+
+def _cat_points(d: ReportData) -> list[tuple[str, str]]:
+    out = []
+    for c in d.view.get("catalysts") or []:
+        if isinstance(c, dict) and re.match(r"\d{4}-\d{2}(-\d{2})?$", str(c.get("date") or "").strip()):
+            dt = str(c["date"]).strip()
+            out.append((dt if len(dt) == 10 else dt + "-15", str(c.get("event") or "")))
+    return sorted(out)
+
+
+def _cat_applies(d: ReportData) -> str | None:
+    n = len(_cat_points(d))
+    return f"{n} dated catalysts" if n >= 2 else None
+
+
+def _cat_build(d: ReportData, o: dict[str, Any]) -> Built:
+    pts = _cat_points(d)
+    fig = go.Figure()
+    fig.add_scatter(
+        x=[t for t, _ in pts],
+        y=[0] * len(pts),
+        mode="markers",
+        marker={"size": 11, "color": S.BLUE},
+        hovertext=[e for _, e in pts],
+        hoverinfo="text+x",
+        showlegend=False,
+    )
+    for k, (t, e) in enumerate(pts):
+        fig.add_annotation(
+            x=t,
+            y=0,
+            text=(e[:38] + "…") if len(e) > 40 else e,
+            showarrow=True,
+            arrowhead=0,
+            ax=0,
+            ay=-40 if k % 2 == 0 else 40,
+            font={"size": 10, "color": S.INK_2},
+            arrowcolor=S.RULE,
+        )
+    S.apply(fig, legend=False, height=230)
+    fig.update_yaxes(visible=False, range=[-1, 1])
+    fig.update_xaxes(tickformat="%b %y", showgrid=True, gridcolor=S.GRID)
+    return Built(
+        fig=fig,
+        takeaway=f"{len(pts)} dated catalysts between {pts[0][0][:7]} and {pts[-1][0][:7]}",
+        units="",
+        source=_src(d, "analyst catalyst list (Stage 6)"),
+    )
+
+
+# ------------------------------------------------------------------ registry
+SUMMARY = ("investment summary", "summary", "recommendation", "view")
+FINANCIALS = ("estimates", "financial", "earnings", "thesis", "business")
+VALUATION = ("valuation", "expected return", "price target")
+RISK = ("risk", "downside", "break")
+
+_DEFS: list[ChartDef] = [
+    ChartDef(
+        "price",
+        "Share price performance",
+        "summary",
+        SUMMARY,
+        "share-price history (free, unofficial source)",
+        _price_applies,
+        _price_build,
+        front=1,
+        order=1,
+    ),
+    ChartDef(
+        "key_financials",
+        "Key financials",
+        "summary",
+        SUMMARY + FINANCIALS,
+        "Stage 3 history (Stage 4 forecast if approved)",
+        _kfin_applies,
+        _kfin_build,
+        kind="table",
+        front=2,
+        order=2,
+    ),
+    ChartDef(
+        "revenue",
+        "Revenue and growth",
+        "financials",
+        FINANCIALS + SUMMARY,
+        "3+ years of reported revenue",
+        _rev_applies,
+        _rev_build,
+        order=5,
+        front=4,
+    ),
+    _seg_def("segment"),
+    _seg_def("product"),
+    _seg_def("geography"),
+    ChartDef(
+        "margins",
+        "Margin trends",
+        "financials",
+        FINANCIALS,
+        "revenue plus 2 of gross / operating / net income, 3+ years (not for financials)",
+        _margins_applies,
+        _margins_build,
+        order=15,
+    ),
+    ChartDef(
+        "roe",
+        "Return on equity",
+        "financials",
+        FINANCIALS,
+        "net income and equity, 3+ years",
+        _roe_applies,
+        _roe_build,
+        order=19,
+    ),
+    ChartDef(
+        "eps",
+        "EPS trend",
+        "financials",
+        FINANCIALS,
+        "diluted EPS, 3+ years",
+        _eps_applies,
+        _eps_build,
+        order=17,
+    ),
+    ChartDef(
+        "fcf",
+        "Free cash flow and conversion",
+        "financials",
+        FINANCIALS,
+        "operating cash flow and capex, 3+ years (not for financials)",
+        _fcf_applies,
+        _fcf_build,
+        order=18,
+    ),
+    ChartDef(
+        "capital_returns",
+        "Shareholder returns",
+        "financials",
+        FINANCIALS,
+        "dividends or buybacks in 3+ years",
+        _returns_applies,
+        _returns_build,
+        order=19,
+        default=False,
+    ),
+    ChartDef(
+        "kpi",
+        "Reported KPI trend",
+        "financials",
+        FINANCIALS,
+        "a company KPI with 3+ periods in uploaded documents",
+        _kpi_applies,
+        _kpi_build,
+        order=20,
+    ),
+    ChartDef(
+        "scenarios",
+        "Revenue scenarios",
+        "financials",
+        ("estimates", "downside", "valuation") + FINANCIALS,
+        "2+ approved forecast cases",
+        _scen_applies,
+        _scen_build,
+        order=25,
+    ),
+    ChartDef(
+        "consensus",
+        "Our estimates vs consensus",
+        "street",
+        ("estimates", "key debates", "variant") + FINANCIALS,
+        "Street consensus (uploaded reports, Capital IQ or Yahoo) and an approved forecast",
+        _cons_applies,
+        _cons_build,
+        kind="table",
+        order=26,
+        size="wide",
+    ),
+    ChartDef(
+        "valuation_summary",
+        "Valuation summary",
+        "valuation",
+        SUMMARY + VALUATION,
+        "Stage 5 method results",
+        _vsum_applies,
+        _vsum_build,
+        kind="table",
+        order=3,
+        front=5,
+    ),
+    ChartDef(
+        "football_field",
+        "Valuation range (football field)",
+        "valuation",
+        VALUATION,
+        "Stage 5 methods across cases",
+        _ff_applies,
+        _ff_build,
+        order=4,
+        size="wide",
+    ),
+    ChartDef(
+        "scenario_values",
+        "Scenario values vs price",
+        "valuation",
+        VALUATION + RISK,
+        "2+ case values per share",
+        _cases_applies,
+        _cases_build,
+        order=6,
+    ),
+    _sens_def("wacc_x_terminal_growth", "DCF sensitivity: WACC x terminal growth", 8, True),
+    _sens_def("exit_multiple_x_wacc", "DCF sensitivity: exit multiple x WACC", 9, False),
+    _sens_def("growth_x_margin", "Sensitivity: revenue growth x margin", 10, False),
+    ChartDef(
+        "reverse_dcf",
+        "What the price implies (reverse DCF)",
+        "valuation",
+        VALUATION + ("key debates", "variant"),
+        "Stage 5 reverse DCF",
+        _rdcf_applies,
+        _rdcf_build,
+        order=12,
+    ),
+    _band_def("pe"),
+    _band_def("pb"),
+    ChartDef(
+        "comps",
+        "Peer multiples",
+        "valuation",
+        VALUATION,
+        "3+ peer multiples entered in Stage 5",
+        _comps_applies,
+        _comps_build,
+        order=14,
+    ),
+    ChartDef(
+        "wacc",
+        "Discount-rate build",
+        "valuation",
+        VALUATION,
+        "Stage 5 WACC inputs with sources",
+        _wacc_applies,
+        _wacc_build,
+        kind="table",
+        order=20,
+        default=False,
+    ),
+    ChartDef(
+        "broker_targets",
+        "Street price targets over time",
+        "street",
+        VALUATION + ("key debates",),
+        "2+ dated broker price targets",
+        _brokers_applies,
+        _brokers_build,
+        order=22,
+    ),
+    ChartDef(
+        "risk_matrix",
+        "Risk matrix (probability x impact)",
+        "risk",
+        RISK,
+        "2+ risks, each rated 1-5 for probability and impact",
+        _risk_applies,
+        _risk_build,
+        default=False,
+        order=1,
+        settings_help="One risk per line: risk | probability 1-5 | impact 1-5",
+    ),
+    ChartDef(
+        "catalysts",
+        "Catalyst timeline",
+        "risk",
+        ("catalyst",) + RISK,
+        "2+ catalysts with dates (YYYY-MM-DD)",
+        _cat_applies,
+        _cat_build,
+        order=1,
+        size="wide",
+    ),
+]
+CATALOG: dict[str, ChartDef] = {c.key: c for c in _DEFS}
+
+
+def get(key: str) -> ChartDef | None:
+    return CATALOG.get(key)
+
+
+def available(d: ReportData) -> list[tuple[ChartDef, str]]:
+    """(chart, reason it applies) for every chart whose data exists and applies to this company."""
+    out = []
+    for c in _DEFS:
+        try:
+            reason = c.applies(d)
+        except Exception:  # noqa: BLE001 - a malformed payload means "not offered", never a crash
+            reason = None
+        if reason:
+            out.append((c, reason))
+    return out
+
+
+def build(key: str, d: ReportData, options: dict[str, Any] | None = None) -> Built:
+    """Built exhibit, or one with ``missing`` set when the chart is unknown or its data is gone."""
+    c = CATALOG.get(key)
+    if c is None:
+        return Built(missing=f"Unknown exhibit type '{key}'.")
+    try:
+        if not c.applies(d):
+            return Built(missing=f"No data for this exhibit any more ({c.needs}).")
+        return c.build(d, options or {})
+    except Exception as e:  # noqa: BLE001
+        return Built(missing=f"Could not build this exhibit: {type(e).__name__}: {e}")

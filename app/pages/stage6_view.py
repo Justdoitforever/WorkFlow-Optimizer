@@ -17,6 +17,7 @@ from typing import Any
 
 from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
+from app.components import exhibit_view as exv
 from app.components import report_editor as ed
 from app.components.plan_view import key_questions
 from app.components.plan_view import load as load_json
@@ -25,6 +26,7 @@ from app.components.stage_panel import pid
 from erw.domain.models import Framing, StageId
 from erw.domain.stages.stage6_templates import ReportTemplate, framing_of, template_for
 from erw.domain.stages.stage6_view import DEFAULT_DISCLAIMER, norm_question
+from erw.exhibits import report as exr
 from erw.export.report_pdf import report_pdf
 from erw.services import report_doc as rd
 from erw.services import scorecard as sc
@@ -266,15 +268,18 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Output("rep-l-rating", "children"),
         Output("rep-l-target", "children"),
         Output("rep-l-position", "children"),
+        Output("rep-exhibits", "children"),
         *[Output(i, "value") for i in field_ids],
         Input(payload, "value"),
         Input(inherited_id, "children"),
         State("rep-origin", "data"),
+        State("research-run", "value"),
     )
-    def _render(payload_text, inherited_text, origin):  # type: ignore[no-untyped-def]
+    def _render(payload_text, inherited_text, origin, run_id):  # type: ignore[no-untyped-def]
         inherited = load_json(inherited_text)
         brief = inherited.get(StageId.BRIEF.key) or {}
         view = editor_view(payload_text, inherited)
+        data = exv.report_data(inherited, view, run_id) if inherited else None
         checks = ed.checks_view(rd.editor_checks(view, inherited))
         preview = report_view(
             view,
@@ -282,6 +287,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             brief=brief,
             valuation=inherited.get(StageId.VALUATION.key) or {},
             forecast=inherited.get(StageId.FORECAST.key) or {},
+            data=data,
         )
         mine = origin is not None and origin == digest(payload_text) and ctx.triggered_id == payload
         if mine:  # the editor wrote this payload: keep inputs as they are, refresh read-only parts
@@ -298,6 +304,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
                 no_update,
                 no_update,
                 no_update,
+                no_update,
                 *[no_update] * len(field_ids),
             )
         options = rd.evidence_options(inherited)
@@ -305,7 +312,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         ratings = list(template.rating_options)
         return (
             ed.outline(view),
-            ed.section_editors(view, template.guidance),
+            ed.section_editors(view, template.guidance, exv.section_lines(view, data)),
             ed.kq_editors(view, brief, options),
             ed.claim_editors(view, options),
             preview,
@@ -316,6 +323,9 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             template.rating_label,
             template.target_label,
             "Position size" if template.framing == Framing.BUY_SIDE else "Position size (n/a for sell-side)",
+            ed.exhibit_editors(view, exv.placed(view, data), exv.suggestion_rows(view, data))
+            if data is not None
+            else ed.exhibit_editors(view, [], []),
             *field_values(view),
         )
 
@@ -331,6 +341,9 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Input({"type": "rep-kq-refs", "i": ALL}, "value"),
         Input({"type": "rep-cl-type", "i": ALL}, "value"),
         Input({"type": "rep-cl-refs", "i": ALL}, "value"),
+        Input({"type": "rep-ex-title", "eid": ALL}, "value"),
+        Input({"type": "rep-ex-cap", "eid": ALL}, "value"),
+        Input({"type": "rep-ex-set", "eid": ALL}, "value"),
         State(payload, "value"),
         State(inherited_id, "children"),
         prevent_initial_call=True,
@@ -338,7 +351,18 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     def _edit(titles, bodies, *rest):  # type: ignore[no-untyped-def]
         n = len(field_ids)
         fields = list(rest[:n])
-        kq_ans, kq_type, kq_refs, cl_type, cl_refs, payload_text, inherited_text = rest[n:]
+        (
+            kq_ans,
+            kq_type,
+            kq_refs,
+            cl_type,
+            cl_refs,
+            ex_title,
+            ex_cap,
+            ex_set,
+            payload_text,
+            inherited_text,
+        ) = rest[n:]
         inherited = load_json(inherited_text)
         view = editor_view(payload_text, inherited)
         sec_ids = [x["id"]["sid"] for x in ctx.inputs_list[0]]
@@ -346,6 +370,10 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         kq = list(zip(kq_ans, kq_type, kq_refs, strict=False))
         claims = list(zip(cl_type, cl_refs, strict=False))
         new = apply_edits(view, inherited.get(StageId.BRIEF.key) or {}, sections, fields, kq, claims)
+        ex_ids = [x["id"]["eid"] for x in ctx.inputs_list[-3]]
+        for eid, t, c, st in zip(ex_ids, ex_title, ex_cap, ex_set, strict=False):
+            new = exr.update(new, eid, title=(t or "").strip(), caption=(c or "").strip(), settings=st or "")
+        new = rd.with_doc(new)
         text = dump(new)
         if parse(text) == parse(payload_text):
             return no_update, no_update
@@ -357,6 +385,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Output("rep-origin", "data", allow_duplicate=True),
         Output("rep-tag-msg", "children"),
         Output("rep-val-note", "children"),
+        Output("rep-ex-msg", "children"),
         Input("rep-add-sec", "n_clicks"),
         Input({"type": "rep-sec-up", "sid": ALL}, "n_clicks"),
         Input({"type": "rep-sec-down", "sid": ALL}, "n_clicks"),
@@ -368,8 +397,15 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Input("rep-ins-fin", "n_clicks"),
         Input("rep-f-fromval", "n_clicks"),
         Input(STUBS, "n_clicks"),
+        Input("rep-ex-default", "n_clicks"),
+        Input({"type": "rep-ex-add", "chart": ALL}, "n_clicks"),
+        Input({"type": "rep-ex-up", "eid": ALL}, "n_clicks"),
+        Input({"type": "rep-ex-down", "eid": ALL}, "n_clicks"),
+        Input({"type": "rep-ex-del", "eid": ALL}, "n_clicks"),
+        Input({"type": "rep-ex-sec", "eid": ALL}, "value"),
         State(payload, "value"),
         State(inherited_id, "children"),
+        State("research-run", "value"),
         State("rep-new-title", "value"),
         State("rep-tag-section", "value"),
         State("rep-tag-text", "value"),
@@ -379,17 +415,58 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         prevent_initial_call=True,
     )
     def _action(*args):  # type: ignore[no-untyped-def]
-        payload_text, inherited_text, new_title, tag_sec, tag_text, tag_type, tag_refs, tag_url = args[-8:]
+        payload_text, inherited_text, run_id, new_title, tag_sec, tag_text, tag_type, tag_refs, tag_url = (
+            args[-9:]
+        )
         trig = ctx.triggered_id
+        nothing = (no_update,) * 5
         if trig is None or not ctx.triggered or not ctx.triggered[0].get("value"):
-            return no_update, no_update, no_update, no_update
+            return nothing
         inherited = load_json(inherited_text)
         brief = inherited.get(StageId.BRIEF.key) or {}
         view = editor_view(payload_text, inherited)
         msg: Any = no_update
         note: Any = no_update
+        ex_msg: Any = no_update
         kind = trig.get("type") if isinstance(trig, dict) else trig
-        if kind == "rep-add-sec":
+        if kind == "rep-ex-sec":
+            current = next((e for e in exr.exhibits(view) if e["id"] == trig["eid"]), None)
+            new_sec = ctx.triggered[0].get("value")
+            if current is None or not new_sec or current.get("section_id") == new_sec:
+                return nothing
+            view = exr.update(view, trig["eid"], section_id=new_sec)
+        elif kind in ("rep-ex-up", "rep-ex-down"):
+            view = exr.move(view, trig["eid"], -1 if kind == "rep-ex-up" else 1)
+        elif kind == "rep-ex-del":
+            view = exr.remove(view, trig["eid"])
+        elif kind in ("rep-ex-add", "rep-ex-default"):
+            data = exv.report_data(inherited, view, run_id)
+            if kind == "rep-ex-add":
+                sug = next((s for s in exr.suggestions(data, view) if s.chart.key == trig["chart"]), None)
+                if sug is None or not sug.section_id:
+                    return (
+                        no_update,
+                        no_update,
+                        no_update,
+                        no_update,
+                        "That exhibit has no data for this run.",
+                    )
+                view, _ = exr.add(view, sug.chart.key, sug.section_id)
+                ex_msg = f"Added “{sug.chart.name}” to “{sug.section_title}”."
+            else:
+                items = exr.default_set(data, view)
+                if not items:
+                    return (
+                        no_update,
+                        no_update,
+                        no_update,
+                        no_update,
+                        "Nothing to add: the suggested set is in.",
+                    )
+                for item in items:
+                    view, _ = exr.add(view, item["chart"], item["section_id"])
+                ex_msg = f"Added {len(items)} exhibits."
+        elif kind == "rep-add-sec":
             view, _ = rd.add_section(view, new_title or "New section")
         elif kind == "rep-sec-up":
             view = rd.move_section(view, trig["sid"], -1)
@@ -411,7 +488,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
                 else html.Div("Claim tagged.", className="text-success small")
             )
             if err:
-                return no_update, no_update, msg, no_update
+                return no_update, no_update, msg, no_update, no_update
         elif kind in ("rep-ins-val", "rep-ins-scen", "rep-ins-fin"):
             builder, section = {
                 "rep-ins-val": (rd.valuation_table, "Valuation"),
@@ -425,6 +502,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
                     no_update,
                     html.Div("No approved data for that table yet.", className="text-danger small"),
                     no_update,
+                    no_update,
                 )
             view = rd.insert_block(view, section, text, claims)
             msg = html.Div(f"Inserted into “{section}”.", className="text-success small")
@@ -433,9 +511,9 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         elif kind == STUBS:
             out = add_answer_slots(dump(view), brief)
             if out is None:
-                return no_update, no_update, no_update, no_update
+                return nothing
             view = parse(out)
-        return dump(rd.with_doc(view)), None, msg, note
+        return dump(rd.with_doc(view)), None, msg, note, ex_msg
 
     # -------------------------------------------------- export
     @app.callback(
@@ -444,18 +522,20 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Input("rep-exp-pdf", "n_clicks"),
         State(payload, "value"),
         State(inherited_id, "children"),
+        State("research-run", "value"),
         prevent_initial_call=True,
     )
-    def _export(_md, _pdf, payload_text, inherited_text):  # type: ignore[no-untyped-def]
+    def _export(_md, _pdf, payload_text, inherited_text, run_id):  # type: ignore[no-untyped-def]
         if not ctx.triggered or not ctx.triggered[0].get("value"):
             return no_update
         inherited = load_json(inherited_text)
         view = rd.with_doc(editor_view(payload_text, inherited))
         name, ticker = _company(inherited)
+        data = exv.report_data(inherited, view, run_id) if inherited else None
         stem = f"{ticker or 'report'}_research_report_draft"
         if ctx.triggered_id == "rep-exp-pdf":
-            return dcc.send_bytes(report_pdf(view, name, ticker), f"{stem}.pdf")
+            return dcc.send_bytes(report_pdf(view, name, ticker, data=data), f"{stem}.pdf")
         md = (
-            view.get("report_doc") or ""
+            exr.markdown(view, data) if view.get("sections") else (view.get("report_doc") or "")
         ).rstrip() + f"\n\n---\n\n*{view.get('disclaimer') or DEFAULT_DISCLAIMER}*\n"
         return dict(content=md, filename=f"{stem}.md", type="text/markdown")

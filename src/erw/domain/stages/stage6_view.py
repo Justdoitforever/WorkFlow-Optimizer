@@ -34,6 +34,20 @@ class ReportSection(BaseModel):
     body: str = ""  # Markdown
 
 
+class Exhibit(BaseModel):
+    """A chart or table in the report (erw.exhibits). ``chart`` names an entry of the exhibit library
+    (erw.exhibits.catalog); the figure is rebuilt from the approved stages whenever the report renders, so
+    it always matches them. The exhibit sits at the end of its section; numbers follow reading order and
+    text refers to it as ``[[<id>]]``, shown as "Exhibit N"."""
+
+    id: str
+    chart: str
+    section_id: str = ""
+    title: str = ""  # the takeaway title; empty = the chart's computed takeaway
+    caption: str = ""  # optional note under the exhibit
+    settings: str = ""  # chart-specific input, e.g. risk ratings for the risk matrix
+
+
 class KeyQuestionAnswer(BaseModel):
     """The answer to one of the brief's key questions (matched on the question text)."""
 
@@ -71,6 +85,7 @@ class ViewOutput(BaseModel):
     # Report editor: report title and sections; when present, report_doc is built from them
     report_title: str = ""
     sections: list[ReportSection] = Field(default_factory=list)
+    exhibits: list[Exhibit] = Field(default_factory=list)
     disclaimer: str = DEFAULT_DISCLAIMER
 
 

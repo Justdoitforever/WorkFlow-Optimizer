@@ -253,6 +253,7 @@ def layout() -> html.Div:
                 label="Key questions",
                 tab_id="kq",
             ),
+            dbc.Tab(exhibits_tab(), label="Exhibits", tab_id="exhibits"),
             dbc.Tab(html.Div(id="rep-claims"), label="Claims", tab_id="claims"),
             dbc.Tab(html.Div(id="view-preview"), label="Preview", tab_id="preview"),
         ],
@@ -394,10 +395,16 @@ def outline(view: dict[str, Any]) -> list[Any]:
     return rows or [html.Small("No sections.", className="erw-muted")]
 
 
-def section_editors(view: dict[str, Any], guidance: Callable[[str], str] | None = None) -> list[Any]:
+def section_editors(
+    view: dict[str, Any],
+    guidance: Callable[[str], str] | None = None,
+    exhibit_lines: dict[str, list[str]] | None = None,
+) -> list[Any]:
     """One title + text box per section; ``guidance(title)`` (the framing template) fills the
-    placeholder with what to write in that section."""
+    placeholder with what to write in that section. ``exhibit_lines``: section id -> "Exhibit N: title
+    [[tag]]" lines, listed under the text box."""
     claims = view.get("claims") or []
+    exhibit_lines = exhibit_lines or {}
     out = []
     for s in view.get("sections") or []:
         sid = s.get("id")
@@ -425,6 +432,15 @@ def section_editors(view: dict[str, Any], guidance: Callable[[str], str] | None 
                         placeholder=(guidance(s.get("title", "")) if guidance else "")
                         or "Write in plain text or Markdown (tables, **bold**, lists)",
                     ),
+                    html.Div(
+                        [
+                            html.Div([html.I(className="bi bi-bar-chart-line"), " ", x])
+                            for x in exhibit_lines[sid]
+                        ],
+                        className="erw-ex-inline",
+                    )
+                    if exhibit_lines.get(sid)
+                    else None,
                 ],
                 id=f"rep-sec-{sid}",
                 className="erw-rep-sec",
@@ -588,3 +604,201 @@ def checks_view(checks: rd.EditorChecks) -> list[Any]:
         for c in checks.items
     ]
     return [head, html.Ul(items, className="erw-chk-list")]
+
+
+# ------------------------------------------------------------------ exhibits
+def exhibits_tab() -> html.Div:
+    return html.Div(
+        [
+            html.Small(
+                [
+                    "Charts and tables built from the approved stages; they redraw when those change. "
+                    "Each sits at the end of its section and is numbered in reading order. Refer to one "
+                    "in the text with its tag, e.g. ",
+                    html.Code("[[ex_1a2b]]"),
+                    ", which prints as “Exhibit 4”.",
+                ],
+                className="erw-hint d-block mb-2",
+            ),
+            html.Div(
+                [
+                    dbc.Button(
+                        [html.I(className="bi bi-magic"), " Add the suggested set"],
+                        id="rep-ex-default",
+                        n_clicks=0,
+                        size="sm",
+                        color="outline-secondary",
+                    ),
+                    html.Small(id="rep-ex-msg", className="erw-hint"),
+                ],
+                className="d-flex gap-2 align-items-center mb-3",
+            ),
+            html.Div(id="rep-exhibits"),
+        ]
+    )
+
+
+def _ex_button(icon: str, kind: str, eid: str, title: str) -> html.Button:
+    return html.Button(
+        html.I(className=f"bi {icon}"),
+        id={"type": kind, "eid": eid},
+        n_clicks=0,
+        className="erw-icon-btn",
+        title=title,
+    )
+
+
+def exhibit_editors(
+    view: dict[str, Any],
+    placed: list[dict[str, Any]],
+    suggestions: list[dict[str, Any]],
+) -> list[Any]:
+    """The Exhibits tab body. ``placed``: per exhibit in reading order {n, e, name, takeaway, units, source,
+    missing, preview (component or None), settings_help}; ``suggestions``: {key, name, reason, section_id,
+    section_title, placed, kind}."""
+    sec_opts = [
+        {"label": s.get("title") or "Untitled", "value": s.get("id")} for s in view.get("sections") or []
+    ]
+    sec_ids = {o["value"] for o in sec_opts}
+    cards: list[Any] = []
+    for p in placed:
+        e = p["e"]
+        eid = e["id"]
+        head = html.Div(
+            [
+                html.Span(f"Exhibit {p['n']}", className="erw-ex-num"),
+                html.Span(p["name"], className="erw-ex-name"),
+                html.Code(
+                    f"[[{eid}]]", className="erw-ex-tag", title="Paste this tag into the text to refer to it"
+                ),
+                html.Span(
+                    [
+                        _ex_button("bi-arrow-up", "rep-ex-up", eid, "Move up"),
+                        _ex_button("bi-arrow-down", "rep-ex-down", eid, "Move down"),
+                        _ex_button("bi-x-lg", "rep-ex-del", eid, "Remove exhibit"),
+                    ],
+                    className="ms-auto d-flex gap-1",
+                ),
+            ],
+            className="erw-ex-head",
+        )
+        form = html.Div(
+            [
+                dbc.Row(
+                    [
+                        dbc.Col(
+                            dbc.Select(
+                                id={"type": "rep-ex-sec", "eid": eid},
+                                options=sec_opts,
+                                value=e.get("section_id") if e.get("section_id") in sec_ids else None,
+                                placeholder="Pick a section",
+                                size="sm",
+                            ),
+                            md=4,
+                        ),
+                        dbc.Col(
+                            dbc.Input(
+                                id={"type": "rep-ex-title", "eid": eid},
+                                value=e.get("title", ""),
+                                placeholder=p["takeaway"] or "Takeaway title",
+                                debounce=True,
+                                size="sm",
+                            ),
+                            md=8,
+                        ),
+                    ],
+                    className="g-2 mb-2",
+                ),
+                dbc.Input(
+                    id={"type": "rep-ex-cap", "eid": eid},
+                    value=e.get("caption", ""),
+                    placeholder="Caption / note under the exhibit (optional)",
+                    debounce=True,
+                    size="sm",
+                    className="mb-2",
+                ),
+                dbc.Textarea(
+                    id={"type": "rep-ex-set", "eid": eid},
+                    value=e.get("settings", ""),
+                    placeholder=p["settings_help"],
+                    debounce=True,
+                    rows=3,
+                    className="mb-2",
+                    style={} if p["settings_help"] else {"display": "none"},
+                ),
+            ]
+        )
+        body = (
+            html.Div(p["missing"], className="erw-ex-missing")
+            if p["missing"]
+            else html.Div(
+                [
+                    html.Div(p["units"], className="erw-ex-units") if p["units"] else None,
+                    p["preview"],
+                    html.Div(p["source"], className="erw-ex-source"),
+                ],
+                className="erw-ex-preview",
+            )
+        )
+        cards.append(html.Div([head, form, body], className="erw-ex-card"))
+    if not cards:
+        cards = [
+            html.Small(
+                "No exhibits in the report yet: add from the suggestions below.", className="erw-muted"
+            )
+        ]
+
+    rows = []
+    for s in suggestions:
+        rows.append(
+            html.Div(
+                [
+                    html.Div(
+                        [
+                            html.Span(s["name"], className="erw-ex-name"),
+                            html.Span(
+                                "table" if s["kind"] == "table" else "chart", className="erw-pill ms-1"
+                            ),
+                            html.Span(f"in report ×{s['placed']}", className="erw-pill ms-1")
+                            if s["placed"]
+                            else None,
+                            html.Div(
+                                [
+                                    html.Span("Why: ", className="erw-muted"),
+                                    s["reason"],
+                                    f" · goes in “{s['section_title']}”" if s["section_title"] else "",
+                                ],
+                                className="erw-ex-why",
+                            ),
+                        ]
+                    ),
+                    dbc.Button(
+                        [html.I(className="bi bi-plus-lg"), " Add"],
+                        id={"type": "rep-ex-add", "chart": s["key"]},
+                        n_clicks=0,
+                        size="sm",
+                        color="outline-secondary",
+                        className="ms-auto",
+                    ),
+                ],
+                className="erw-ex-sugg",
+            )
+        )
+    return [
+        html.Div(
+            [html.I(className="bi bi-images"), f"In the report ({len(placed)})"], className="erw-form-title"
+        ),
+        html.Div(cards, className="erw-ex-list"),
+        html.Div(
+            [html.I(className="bi bi-lightbulb"), f"Suggested for this company ({len(suggestions)})"],
+            className="erw-form-title mt-3",
+        ),
+        html.Small(
+            "Only exhibits whose data exists and applies to this company are listed (e.g. no segment "
+            "chart for a one-segment company, no free-cash-flow or margin charts for a bank).",
+            className="erw-hint d-block mb-2",
+        ),
+        html.Div(
+            rows or [html.Small("Approve Stages 3-5 to get exhibit suggestions.", className="erw-muted")]
+        ),
+    ]

@@ -12,6 +12,9 @@ from approved numbers, analyst judgment otherwise), so edit before accepting whe
 * ``report_doc``: only while the report has no text and no editor sections, a Markdown skeleton under
   "## " headings named like the Stage 6 editor's default sections (it splits them on first open), with
   every number from the approved Stage 3-5 outputs and a TODO where your judgment goes.
+* ``exhibits[]``: the default exhibit set (erw.exhibits.report.default_set): one proposal per chart or
+  table that applies to this company, placed in the section the reference reports put it in, each with the
+  reason it applies. Charts whose data is missing or does not fit the company are not proposed.
 """
 
 from __future__ import annotations
@@ -20,7 +23,10 @@ from typing import Any
 
 from erw.agents.base import AgentContext, register
 from erw.domain.models import ClaimType, Evidence, Proposal, StageId
+from erw.domain.stages.stage6_templates import framing_of, template_for
 from erw.domain.stages.stage6_view import norm_question
+from erw.exhibits import data as exdata
+from erw.exhibits import report as exr
 from erw.services import scorecard as sc
 
 AGENT = "view-drafter"
@@ -148,6 +154,59 @@ def report_skeleton(inh: dict[str, Any], company: str) -> str:
     return "\n".join(lines)
 
 
+EXHIBIT_STAGES = {"financials": (3, 4), "valuation": (5,), "summary": (3, 5), "street": (4,), "risk": ()}
+
+
+def exhibit_proposals(
+    ctx: AgentContext, view: dict[str, Any], skeleton: str = "", context: dict[str, Any] | None = None
+) -> list[Proposal]:
+    """One ``exhibits[]`` proposal per exhibit of the default set that is not in the report yet. When the
+    report has no sections yet, exhibits are placed in the sections the editor will create: those of the
+    skeleton proposed in the same run, else the framing template's outline."""
+    inh = ctx.input.inherited
+    brief = inh.get(StageId.BRIEF.key) or {}
+    target = dict(view)
+    if not target.get("sections"):
+        from erw.services import report_doc as rd
+
+        base = {**target, "report_doc": target.get("report_doc") or skeleton}
+        target = rd.ensure_sections(base, "", template_for(framing_of(inh)).section_titles())
+    ticker = str((brief.get("company") or {}).get("ticker") or "")
+    if context is None:
+        context = exdata.load_context(ticker, ctx.run_id) if ticker else {}
+    d = exdata.gather(inh, target, **context)
+    r = refs(ctx)
+    out = []
+    taken = {e["id"] for e in exr.exhibits(target)}
+    for item in exr.default_set(d, target):
+        from erw.exhibits import catalog
+
+        c = catalog.get(item["chart"])
+        if c is None:
+            continue
+        eid = exr.new_id(taken)
+        taken.add(eid)
+        out.append(
+            Proposal(
+                agent_id=AGENT,
+                target_path="exhibits[]",
+                proposed_value={
+                    "id": eid,
+                    "chart": c.key,
+                    "section_id": item["section_id"],
+                    "title": "",
+                    "caption": "",
+                    "settings": "",
+                },
+                rationale=f"Exhibit “{c.name}” in “{item['section_title']}”: {item['reason']}.",
+                confidence=0.6,
+                claim_type=ClaimType.AI_GENERATED,
+                evidence=[e for n in EXHIBIT_STAGES.get(c.family, ()) for e in stage_evidence(r, n)],
+            )
+        )
+    return out
+
+
 class ViewAgent:
     agent_id = AGENT
     stage = StageId.VIEW
@@ -243,12 +302,14 @@ class ViewAgent:
 
         # only when the report is empty: once the Stage 6 editor has sections it rebuilds report_doc
         # from them; the "## " headings match its default sections so it splits this cleanly
+        skeleton = ""
         if not str(view.get("report_doc") or "").strip() and not view.get("sections"):
+            skeleton = report_skeleton(inh, company)
             out.append(
                 Proposal(
                     agent_id=AGENT,
                     target_path="report_doc",
-                    proposed_value=report_skeleton(inh, company),
+                    proposed_value=skeleton,
                     rationale="Report skeleton: every number from the approved Stage 3-5 outputs; TODOs mark "
                     "where your judgment goes.",
                     confidence=0.5,
@@ -256,6 +317,10 @@ class ViewAgent:
                     evidence=[e for n in (3, 4, 5) for e in stage_evidence(r, n)],
                 )
             )
+        try:
+            out += exhibit_proposals(ctx, view, skeleton)
+        except Exception as e:  # noqa: BLE001 - exhibits are optional; never block the text proposals
+            ctx.notes.append(f"Exhibits not proposed: {type(e).__name__}: {e}")
         if not inh.get(StageId.VALUATION.key):
             ctx.notes.append("No approved valuation: answers for Stage 5 questions stay empty.")
         return out

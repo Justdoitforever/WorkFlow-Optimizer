@@ -118,14 +118,23 @@ def ensure_sections(
 
 
 def assemble(view: dict[str, Any]) -> str:
-    """``report_doc`` Markdown from the title and sections (empty sections are left out)."""
+    """``report_doc`` Markdown from the title and sections (empty sections are left out). Exhibit
+    references (``[[ex_..]]``) read "Exhibit N" and each exhibit leaves a numbered title line under its
+    section; the charts themselves are drawn by the report view and the PDF / Markdown exports."""
+    from erw.exhibits import report as exr  # late: exhibits import plotly
+
+    nums = exr.numbers(view)
     parts = []
     if (view.get("report_title") or "").strip():
         parts.append(f"# {view['report_title'].strip()}")
     for s in view.get("sections") or []:
-        body = (s.get("body") or "").strip()
-        if body:
-            parts.append(f"## {s.get('title', '').strip()}\n\n{body}")
+        body = exr.resolve_refs((s.get("body") or "").strip(), nums)
+        lines = [
+            f"*Exhibit {n}: {(e.get('title') or '').strip() or exr.chart_name(e)}*"
+            for n, e in exr.in_section(view, str(s.get("id")))
+        ]
+        if body or lines:
+            parts.append("\n\n".join([f"## {s.get('title', '').strip()}", *([body] if body else []), *lines]))
     return "\n\n".join(parts).strip() + ("\n" if parts else "")
 
 
@@ -153,6 +162,7 @@ def remove_section(view: dict[str, Any], sid: str) -> dict[str, Any]:
     out = dict(view)
     out["sections"] = [s for s in out.get("sections") or [] if s.get("id") != sid]
     out["claims"] = [c for c in out.get("claims") or [] if c.get("section_id") != sid]
+    out["exhibits"] = [e for e in out.get("exhibits") or [] if e.get("section_id") != sid]
     return with_doc(out)
 
 
@@ -353,6 +363,22 @@ def editor_checks(view: dict[str, Any], inherited: dict[str, Any]) -> EditorChec
                 f"Claim {i + 1} text is no longer in its section: '{str(claims[i].get('text', ''))[:50]}'",
                 "claims",
             )
+        )
+    from erw.exhibits import catalog as excat
+    from erw.exhibits import report as exr
+
+    for title, tag in exr.broken_refs(view):
+        out.items.append(
+            Check("warn", f"{tag} in '{title}' refers to an exhibit that is not in the report", "sections")
+        )
+    for n, e in exr.ordered(view):
+        if excat.get(str(e.get("chart"))) is None:
+            out.items.append(
+                Check("warn", f"Exhibit {n} has an unknown chart type '{e.get('chart')}'", "exhibits")
+            )
+    for n, _e in exr.orphans(view):
+        out.items.append(
+            Check("warn", f"Exhibit {n} is not in any section: pick a section for it", "exhibits")
         )
     valuation = inherited.get(StageId.VALUATION.key) or {}
     forecast = inherited.get(StageId.FORECAST.key) or {}

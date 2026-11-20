@@ -28,3 +28,9 @@ def wf(session_factory):
 @pytest.fixture
 def runs(session_factory):
     return RunService(session_factory)
+
+
+@pytest.fixture(autouse=True)
+def _no_price_downloads(monkeypatch):
+    """Tests never call out for share prices (erw.ingest.prices_yahoo); tests that need prices pass them."""
+    monkeypatch.setenv("ERW_PRICES_YAHOO", "0")

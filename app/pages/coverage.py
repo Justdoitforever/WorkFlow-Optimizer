@@ -364,8 +364,19 @@ def _report_card(co: cov.Company, run: cov.CompletedRun) -> list[Any]:
         brief=run.brief,
         valuation=run.payloads.get(StageId.VALUATION, {}),
         forecast=run.payloads.get(StageId.FORECAST, {}),
+        data=_report_data(run),
     )
     return [head, report, note]
+
+
+def _report_data(run: cov.CompletedRun) -> Any:
+    """Exhibit data for a completed run (None when the report has no exhibits)."""
+    if not (run.view.get("exhibits") or []):
+        return None
+    from app.components.exhibit_view import report_data
+
+    inherited = {StageId(s).key: p for s, p in run.payloads.items() if p}
+    return report_data(inherited, run.view, run.run.run_id)
 
 
 def _find(ticker: str | None, run_id: str) -> tuple[cov.Company, cov.CompletedRun] | None:
@@ -428,7 +439,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
                 else ""
             )
             return dcc.send_bytes(
-                report_pdf(run.view, co.name, co.ticker, meta),
+                report_pdf(run.view, co.name, co.ticker, meta, data=_report_data(run)),
                 report_filename(co, run).removesuffix(".md") + ".pdf",
             )
         return dict(content=report_markdown(co, run), filename=report_filename(co, run), type="text/markdown")

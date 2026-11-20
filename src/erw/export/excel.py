@@ -470,6 +470,13 @@ def report_markdown(co: Company, run: CompletedRun, header: bool = True) -> str:
         else ""
     )
     doc = view.get("report_doc") or f"# {co.name} ({co.ticker})\n\n{view.get('variant_view', '')}"
+    if view.get("exhibits") and view.get("sections"):  # exhibits as Markdown tables / chart notes
+        from erw.exhibits import data as exdata
+        from erw.exhibits import report as exr
+
+        inherited = {s.key: p for s, p in run.payloads.items() if p}
+        d = exdata.gather(inherited, view, **exdata.load_context(co.ticker, run.run.run_id))
+        doc = exr.markdown(view, d)
     disclaimer = view.get("disclaimer") or DISCLAIMER
     return f"{meta}{doc.rstrip()}\n\n---\n\n*{disclaimer}*\n"
 

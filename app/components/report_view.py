@@ -2,7 +2,9 @@
 
 Built from a Stage 6 ``ViewOutput`` payload: summary strip (view, value, range, position), the report
 text rendered from Markdown, catalysts / risks / thesis breaks / KPIs, and the claims list with each
-claim's type (fact, guidance, consensus, assumption, judgment, AI draft) and its evidence.
+claim's type (fact, guidance, consensus, assumption, judgment, AI draft) and its evidence. With the run's
+``data`` (erw.exhibits.data.ReportData) each section is followed by its exhibits (charts and tables) and
+exhibit tags in the text read "Exhibit N".
 """
 
 from __future__ import annotations
@@ -79,8 +81,23 @@ CLAIM_LEGEND = [
 ]
 
 
-def _sections_view(view: dict[str, Any]) -> html.Div:
-    """Report text from the editor's sections, with tagged claims highlighted by claim type."""
+def _exhibits(view: dict[str, Any], data: Any, section_id: str | None) -> list[Any]:
+    if data is None:
+        return []
+    from app.components.exhibit_view import exhibit_block
+    from erw.exhibits import report as exr
+
+    key = exr.data_key(data)
+    items = exr.orphans(view) if section_id is None else exr.in_section(view, section_id)
+    return [exhibit_block(n, e, exr.built(data, e, key)) for n, e in items]
+
+
+def _sections_view(view: dict[str, Any], data: Any = None) -> html.Div:
+    """Report text from the editor's sections, with tagged claims highlighted by claim type, each
+    followed by its exhibits."""
+    from erw.exhibits import report as exr
+
+    nums = exr.numbers(view)
     claims = [c for c in view.get("claims") or [] if isinstance(c, dict)]
     blocks: list[Any] = []
     if (view.get("report_title") or "").strip():
@@ -93,14 +110,25 @@ def _sections_view(view: dict[str, Any]) -> html.Div:
             )
         )
     for s in view.get("sections") or []:
-        body = (s.get("body") or "").strip()
-        if not body:
+        body = exr.resolve_refs((s.get("body") or "").strip(), nums)
+        exs = _exhibits(view, data, str(s.get("id")))
+        if not body and not exs:
             continue
-        mine = [c for c in claims if c.get("section_id") == s.get("id")]
-        blocks += [
-            html.H2(s.get("title", "")),
-            dcc.Markdown(rd.highlight(body, mine), dangerously_allow_html=True, link_target="_blank"),
+        mine = [
+            {**c, "text": exr.resolve_refs(str(c.get("text", "")), nums)}
+            for c in claims
+            if c.get("section_id") == s.get("id")
         ]
+        blocks.append(html.H2(s.get("title", "")))
+        if body:
+            blocks.append(
+                dcc.Markdown(rd.highlight(body, mine), dangerously_allow_html=True, link_target="_blank")
+            )
+        if exs:
+            blocks.append(html.Div(exs, className="erw-ex-grid"))
+    orphans = _exhibits(view, data, None)
+    if orphans:
+        blocks += [html.H2("Other exhibits"), html.Div(orphans, className="erw-ex-grid")]
     return html.Div(blocks or [html.P("No report text yet.", className="erw-muted")], className="erw-report")
 
 
@@ -110,13 +138,19 @@ def report_view(
     brief: dict[str, Any] | None = None,
     valuation: dict[str, Any] | None = None,
     forecast: dict[str, Any] | None = None,
+    data: Any = None,
 ) -> html.Div:
     """Render a Stage 6 payload. ``view`` may be partial (a draft). With the run's approved ``brief``
     (and ``valuation`` / ``forecast``) it also shows the key questions with their answers and the
     decision scorecard."""
     view = view or {}
     doc = (view.get("report_doc") or "").strip()
-    if not doc and not view.get("rating_or_conviction") and not view.get("claims"):
+    if (
+        not doc
+        and not view.get("rating_or_conviction")
+        and not view.get("claims")
+        and not view.get("exhibits")
+    ):
         return html.Div(
             [
                 html.I(className="bi bi-journal-text"),
@@ -155,7 +189,7 @@ def report_view(
             html.Div(
                 [
                     html.Div(
-                        _sections_view(view)
+                        _sections_view(view, data)
                         if view.get("sections")
                         else dcc.Markdown(
                             doc or "_No report text yet._", className="erw-report", link_target="_blank"
