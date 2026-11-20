@@ -64,7 +64,11 @@ def test_sell_side_checks():
     sections = _sections(SELL_SIDE)
     sections = [s for s in sections if s["title"] != "Disclosures and analyst certification"]
     issues = SELL_SIDE.issues({**SELL_VIEW, "sections": sections})
-    assert issues == ["Sell-side report: section 'Disclosures and analyst certification' is missing"]
+    assert issues == []  # a report without that section is not blocked (older outlines)
+    sections = _sections(SELL_SIDE)
+    sections[-1]["body"] = ""  # Disclosures and analyst certification, present but empty
+    issues = SELL_SIDE.issues({**SELL_VIEW, "sections": sections})
+    assert issues == ["Sell-side report: section 'Disclosures and analyst certification' is empty"]
 
 
 def test_buy_side_checks():
@@ -91,3 +95,39 @@ def test_stage6_card_shows_the_framing_template():
     assert "Report template: Sell-side report" in sell and "Valuation and price target basis" in sell
     assert "Report template: Buy-side memo" in buy and "Variant view" in buy
     assert "Sell-side report" not in buy
+
+
+def test_editor_starts_from_the_framing_template():
+    from app.pages import stage6_view as page
+
+    sell = page.editor_view(
+        "{}", {"brief": {"framing": "sell_side", "company": {"name": "ACME", "ticker": "ACM"}}}
+    )
+    assert [s["title"] for s in sell["sections"]] == SELL_SIDE.section_titles()
+    assert "Analyst certification" in sell["disclaimer"]
+    buy = page.editor_view("{}", {"brief": {"framing": "buy_side"}})
+    assert [s["title"] for s in buy["sections"]] == BUY_SIDE.section_titles()
+    assert "Analyst certification" not in buy["disclaimer"]
+
+
+def test_section_guidance_is_the_placeholder():
+    import json
+
+    from app.components import report_editor as ed
+
+    view = {"sections": [{"id": "s1", "title": "Variant view", "body": ""}]}
+    out = json.dumps([c.to_plotly_json() for c in ed.section_editors(view, BUY_SIDE.guidance)], default=str)
+    assert "What the price implies" in out
+    assert ed.BUY_SIDE_VIEWS == list(BUY_SIDE.rating_options)
+
+
+def test_stage6_approval_enforces_the_template():
+    from erw.domain.models import StageId
+    from erw.domain.stages import STAGES
+
+    spec = STAGES[StageId.VIEW]
+    sell_brief = {"framing": "sell_side"}
+    issues = spec.approval_issues({"rating_or_conviction": "Own — high conviction"}, {"brief": sell_brief})
+    assert any(i.startswith("Sell-side report: rating must be one of") for i in issues)
+    assert spec.approval_issues(SELL_VIEW, {"brief": sell_brief}) == []
+    assert spec.approval_issues(SELL_VIEW, {}) == []  # no brief at hand: payload rule only

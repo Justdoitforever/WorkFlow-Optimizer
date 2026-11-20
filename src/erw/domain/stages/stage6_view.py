@@ -108,15 +108,24 @@ class ViewStage(StageSpec):
         return issues
 
     def context_issues(self, model: ViewOutput, inherited: dict[str, Any]) -> list[str]:
-        """Every key question the analyst wrote in the approved brief needs an answer here. Default key
-        questions (filled because the brief left them blank) guide the report but do not block it."""
+        """Checks against the approved brief:
+
+        * every key question the analyst wrote needs an answer here (default key questions, filled
+          because the brief left them blank, guide the report but do not block it);
+        * the report meets the template its framing selects (buy-side memo or sell-side report,
+          erw.domain.stages.stage6_templates); a framing that was only defaulted guides, not blocks.
+        """
+        from erw.domain.stages.stage6_templates import template_for  # late: templates import Framing only
+
         brief = inherited.get(StageId.BRIEF.key) or {}
-        if "key_questions" in (brief.get("defaults_used") or []):
-            return []
-        answered = {norm_question(a.question) for a in model.key_question_answers if a.answer.strip()}
+        defaults = brief.get("defaults_used") or []
         issues = []
-        for q in brief.get("key_questions") or []:
-            text = str((q or {}).get("question", "")).strip()
-            if text and norm_question(text) not in answered:
-                issues.append(f"key question not answered: '{text[:60]}'")
+        if "key_questions" not in defaults:
+            answered = {norm_question(a.question) for a in model.key_question_answers if a.answer.strip()}
+            for q in brief.get("key_questions") or []:
+                text = str((q or {}).get("question", "")).strip()
+                if text and norm_question(text) not in answered:
+                    issues.append(f"key question not answered: '{text[:60]}'")
+        if brief and "framing" not in defaults:
+            issues += template_for(brief.get("framing")).issues(model.model_dump(mode="json"))
         return issues

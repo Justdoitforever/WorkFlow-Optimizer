@@ -22,7 +22,8 @@ from app.components.plan_view import key_questions
 from app.components.plan_view import load as load_json
 from app.components.report_view import report_view
 from app.components.stage_panel import pid
-from erw.domain.models import StageId
+from erw.domain.models import Framing, StageId
+from erw.domain.stages.stage6_templates import ReportTemplate, framing_of, template_for
 from erw.domain.stages.stage6_view import DEFAULT_DISCLAIMER, norm_question
 from erw.export.report_pdf import report_pdf
 from erw.services import report_doc as rd
@@ -80,8 +81,9 @@ def editor_view(payload_text: str | None, inherited: dict[str, Any]) -> dict[str
     """The payload as the editor sees it: sections filled (split from report_doc for older payloads)."""
     name, ticker = _company(inherited)
     label = f"{name} ({ticker})" if name and ticker else name or ticker
-    view = rd.ensure_sections(parse(payload_text), label)
-    view.setdefault("disclaimer", DEFAULT_DISCLAIMER)
+    template = template_for(framing_of(inherited))
+    view = rd.ensure_sections(parse(payload_text), label, template.section_titles())
+    view.setdefault("disclaimer", default_disclaimer(template))
     return view
 
 
@@ -237,7 +239,12 @@ def work_area() -> html.Div:
 
 
 def _framing(inherited: dict[str, Any]) -> str:
-    return str((inherited.get(StageId.BRIEF.key) or {}).get("framing") or "buy_side")
+    return framing_of(inherited)
+
+
+def default_disclaimer(template: ReportTemplate) -> str:
+    """The standard disclaimer, plus the template's extra line (sell-side: analyst certification)."""
+    return f"{DEFAULT_DISCLAIMER} {template.disclaimer_extra}".strip()
 
 
 def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
@@ -294,11 +301,11 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
                 *[no_update] * len(field_ids),
             )
         options = rd.evidence_options(inherited)
-        sell = _framing(inherited) == "sell_side"
-        ratings = ed.SELL_SIDE_RATINGS if sell else ed.BUY_SIDE_VIEWS
+        template = template_for(framing_of(inherited))
+        ratings = list(template.rating_options)
         return (
             ed.outline(view),
-            ed.section_editors(view),
+            ed.section_editors(view, template.guidance),
             ed.kq_editors(view, brief, options),
             ed.claim_editors(view, options),
             preview,
@@ -306,9 +313,9 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             [{"label": s.get("title", ""), "value": s.get("id")} for s in view.get("sections") or []],
             options,
             [html.Option(value=r) for r in ratings],
-            "Rating (sell-side)" if sell else "View / conviction (buy-side)",
-            "Price target" if sell else "Value per share",
-            "Position size (n/a for sell-side)" if sell else "Position size",
+            template.rating_label,
+            template.target_label,
+            "Position size" if template.framing == Framing.BUY_SIDE else "Position size (n/a for sell-side)",
             *field_values(view),
         )
 

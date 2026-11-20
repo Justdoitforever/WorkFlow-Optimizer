@@ -12,8 +12,9 @@ different question for a different reader:
   KPIs to monitor.
 
 A template gives the editor its default sections (each with writing guidance), the rating choices and
-labels, and the framing's approval checks (``issues``). The checks only look at section text when the
-report has sections, so older reports written as one ``report_doc`` still load and approve.
+labels, and the framing's approval checks (``issues``): the rating must come from the template's scale,
+the template's required fields must be filled, and a required section must have text when the report
+has it. Older reports (one ``report_doc``, or another outline) still load and approve.
 
 This is a learning tool for personal research, not a compliance system: the sell-side template mirrors
 the structure regulated research uses (e.g. price-target basis and risks, analyst certification) but
@@ -97,9 +98,9 @@ class ReportTemplate:
                 if not spec.required:
                     continue
                 s = by_title.get(_norm(spec.title))
-                if s is None:
-                    out.append(f"{self.name}: section '{spec.title}' is missing")
-                elif not str(s.get("body") or "").strip():
+                # a required section must have text when the report has it; reports started from another
+                # outline (or with renamed sections) are not blocked: the required fields cover the content
+                if s is not None and not str(s.get("body") or "").strip():
                     out.append(f"{self.name}: section '{spec.title}' is empty")
         return out
 

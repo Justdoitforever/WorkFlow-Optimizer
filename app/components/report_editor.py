@@ -9,6 +9,7 @@ pattern-matching ids ``{"type": "rep-...", "i"|"sid": ...}``.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import dash_bootstrap_components as dbc
@@ -17,19 +18,14 @@ from dash import dcc, html
 from app.components.plan_view import key_questions
 from app.components.stage_panel import CLAIM_LABEL
 from erw.domain.models import ClaimType
+from erw.domain.stages.stage6_templates import BUY_SIDE, SELL_SIDE
 from erw.domain.stages.stage6_view import norm_question
 from erw.services import report_doc as rd
 
 CLAIM_OPTIONS = [{"label": CLAIM_LABEL.get(c, c.value), "value": c.value} for c in ClaimType]
-SELL_SIDE_RATINGS = ["Buy", "Overweight", "Hold", "Neutral", "Underweight", "Sell"]
-BUY_SIDE_VIEWS = [
-    "Own — high conviction",
-    "Own — medium conviction",
-    "Neutral (no position) — low conviction",
-    "Avoid",
-    "Trim",
-    "Exit",
-]
+# Rating choices come from the framing templates (erw.domain.stages.stage6_templates)
+SELL_SIDE_RATINGS = list(SELL_SIDE.rating_options)
+BUY_SIDE_VIEWS = list(BUY_SIDE.rating_options)
 FIELDS = [  # static form fields: (id suffix, payload key)
     ("rating", "rating_or_conviction"),
     ("target", "price_target"),
@@ -398,7 +394,9 @@ def outline(view: dict[str, Any]) -> list[Any]:
     return rows or [html.Small("No sections.", className="erw-muted")]
 
 
-def section_editors(view: dict[str, Any]) -> list[Any]:
+def section_editors(view: dict[str, Any], guidance: Callable[[str], str] | None = None) -> list[Any]:
+    """One title + text box per section; ``guidance(title)`` (the framing template) fills the
+    placeholder with what to write in that section."""
     claims = view.get("claims") or []
     out = []
     for s in view.get("sections") or []:
@@ -424,7 +422,8 @@ def section_editors(view: dict[str, Any]) -> list[Any]:
                         value=s.get("body", ""),
                         debounce=True,
                         rows=max(3, min(14, (s.get("body") or "").count("\n") + 3)),
-                        placeholder="Write in plain text or Markdown (tables, **bold**, lists)",
+                        placeholder=(guidance(s.get("title", "")) if guidance else "")
+                        or "Write in plain text or Markdown (tables, **bold**, lists)",
                     ),
                 ],
                 id=f"rep-sec-{sid}",

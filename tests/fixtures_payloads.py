@@ -26,6 +26,13 @@ VALID = {
     StageId.FORECAST: {},
     StageId.VALUATION: {"methods": [{"method": "dcf", "value_per_share": 900, "weight": 1.0}]},
     StageId.VIEW: {
+        # meets the buy-side memo template (the VALID brief is buy-side)
+        "rating_or_conviction": "Own — medium conviction",
+        "position_size": "2% of the portfolio",
+        "variant_view": "Renewal stays above 90% longer than the price implies",
+        "thesis_breaks": ["US renewal below 89% for two quarters"],
+        "premortem": "Wrong if membership fee hikes start to dent renewal",
+        "kpis_to_monitor": ["US/Canada renewal rate"],
         "claims": [{"text": "Renewal is 90%", "claim_type": "reported_fact", "evidence_ids": ["ev_1"]}],
         "key_question_answers": [
             {

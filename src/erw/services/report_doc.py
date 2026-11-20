@@ -97,15 +97,19 @@ def split_report_doc(doc: str) -> tuple[str, list[dict[str, str]]]:
     return title, sections
 
 
-def ensure_sections(view: dict[str, Any], company: str = "") -> dict[str, Any]:
+def ensure_sections(
+    view: dict[str, Any], company: str = "", titles: list[str] | None = None
+) -> dict[str, Any]:
     """Payload with ``sections`` (and ``report_title``) filled: split from ``report_doc`` for older
-    payloads, or the default outline for an empty report. Returns a new dict."""
+    payloads, or the default outline for an empty report: ``titles`` (the framing template's
+    sections, erw.domain.stages.stage6_templates) or DEFAULT_SECTIONS. Returns a new dict."""
     out = dict(view or {})
     if out.get("sections"):
         return out
     title, sections = split_report_doc(out.get("report_doc") or "")
     if not sections:
-        sections = [{"id": f"s{i}", "title": t, "body": ""} for i, t in enumerate(DEFAULT_SECTIONS, start=1)]
+        outline = titles or DEFAULT_SECTIONS
+        sections = [{"id": f"s{i}", "title": t, "body": ""} for i, t in enumerate(outline, start=1)]
     out["sections"] = sections
     out["report_title"] = (
         out.get("report_title") or title or (f"{company}: research report" if company else "")
