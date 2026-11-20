@@ -50,6 +50,18 @@ other industries is left out with the reason ("ARR is a Software & SaaS measure;
 and does not report it"). A measure no family knows is kept when a broker forecasts it or the company
 states it at least twice. Add a family when a new industry's measures show up under several names.
 
+Keeping it general (so one company's reports don't shape what another gets):
+
+- An unknown label is a financial line (`fin.*`) by default; it is a KPI only when it reads like an
+  operating measure (users, stores, deliveries, volume, occupancy...). Standard rows brokers print for every
+  company (book value per share, FCF yield, net debt, receivables...) never become KPIs;
+  `tests/unit/research_docs/test_kpi_guard.py` lists them. When a false KPI shows up on a new company's
+  reports, add its label there and fix `kpi_vocab` until the test passes.
+- A measure tied to an industry (bank, REIT, retail...) needs the run's industry or the company's own
+  reporting; a broker printing it is not enough, also when the industry is not set yet.
+- Stored documents carry the naming-rules version (`kpi_vocab.RULES_VERSION`); bump it with a rule change
+  and every stored document is re-keyed from its printed labels on the next read (numbers are not re-read).
+
 ## Who reads it
 
 | Stage | Agent (`erw.agents.doc_agents`) | Proposes | Claim type |

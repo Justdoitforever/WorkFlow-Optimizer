@@ -21,6 +21,8 @@ import re
 from dataclasses import dataclass
 
 ANY = "any"
+# bump when the naming rules change: stored documents are re-keyed from their printed labels on read
+RULES_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -47,7 +49,7 @@ FAMILIES: tuple[Family, ...] = (
     F("kpi.gmv", "Gross merchandise value", r"\bgmv\b|gross merchandise|gross bookings|\btpv\b|total payment volume", ("internet_platforms", "retail")),  # noqa: E501
     F("kpi.paid_clicks", "Paid clicks / impressions", r"paid clicks|impressions|ad (?:load|price)|cost per click", ("internet_platforms",)),  # noqa: E501
     # retail & consumer
-    F("kpi.comparable_sales", "Comparable sales", r"\bcomps?\b|comparable (?:store )?sales|same[- ]store sales|\bsss\b|like[- ]for[- ]like|\blfl\b|comp(?:arable)? (?:store )?growth", ("retail",)),  # noqa: E501
+    F("kpi.comparable_sales", "Comparable sales", r"(?<!based )(?<!stock )\bcomps?\b(?! ?ensation)|comparable (?:store )?sales|same[- ]store sales|\bsss\b|like[- ]for[- ]like|\blfl\b|comp(?:arable)? (?:store )?growth", ("retail",)),  # noqa: E501
     F("kpi.store_count", "Store count", r"(?:store|restaurant|unit|location) count|(?:number of |total )?stores\b|(?:net )?new (?:stores|units)|store openings", ("retail",)),  # noqa: E501
     F("kpi.traffic", "Traffic / transactions", r"\btraffic\b|transactions?\b|customer counts?", ("retail",)),
     F("kpi.average_ticket", "Average ticket", r"average (?:ticket|basket|check|order value)|\baov\b", ("retail",)),
@@ -62,7 +64,8 @@ FAMILIES: tuple[Family, ...] = (
     F("kpi.efficiency_ratio", "Efficiency ratio", r"efficiency ratio", ("banks",)),
     F("kpi.rote", "Return on tangible equity", r"\brote\b|return on (?:average )?tangible (?:common )?equity", ("banks",)),  # noqa: E501
     F("kpi.aum", "Assets under management", r"\baum\b|assets under management|client assets", ("banks",)),
-    F("kpi.book_value_per_share", "Tangible book value per share", r"(?:tangible )?book value per share|\btbvps?\b|\bbvps\b", ("banks", "reits")),  # noqa: E501
+    # a per-share balance-sheet line every broker table prints; a KPI only for banks and REITs
+    F("fin.book_value_per_share", "Tangible book value per share", r"(?:tangible )?book value per share|\btbvps?\b|\bbvps\b", ("banks", "reits")),  # noqa: E501
     # real estate
     F("kpi.ffo", "FFO / AFFO", r"\ba?ffo\b|funds from operations", ("reits",)),
     F("kpi.occupancy", "Occupancy", r"occupancy|leased (?:rate|percentage)", ("reits",)),
@@ -96,7 +99,8 @@ FIN_LINE = re.compile(
     r"marketing|opex|operating expenses?|cost of (?:revenue|sales|goods)|cogs|interest (?:expense|income)|"
     r"other income|pre-?tax|ebt\b|income tax|minority|non-?controlling|depreciation|amorti[sz]ation|"
     r"stock[- ]based comp|\bsbc\b|working capital|receivables?|inventor(?:y|ies)|payables?|total assets|"
-    r"per share|debt\b|liabilit|"
+    r"per share|debt\b|liabilit|(?:fcf|free cash flow|dividend|div|earnings|eps|shareholder) yield|payout|"
+    r"gearing|leverage|current ratio|capex|capital expenditure|cash flow|ebitda|ebit\b|margin|"
     r"total equity|shareholders'? equity|net (?:debt|cash)|total debt|cash (?:and|&) (?:equivalents|"
     r"investments)|dividends?|buybacks?|share repurchases?|acquisitions|diluted (?:shares|share count)|"
     r"shares outstanding|roe\b|roic\b|roa\b|return on)",
@@ -165,7 +169,7 @@ def canonical(label: str) -> str:
     fam = family_of(n)
     # the family's own name ("comps", "total ARR") becomes its key; a sub-measure ("AI-first ARR") keeps
     # its own name and only borrows the family's industries
-    if fam and re.fullmatch(rf"(?:total |ending |reported |reported total |the )?(?:{fam.pattern})", n):
+    if fam and re.fullmatch(rf"(?:(?:total|ending|reported|the|net)\s+)*(?:{fam.pattern})", n):
         return fam.key
     s = re.sub(r"[^a-z0-9]+", "_", n).strip("_")[:48]
     if not s:
@@ -215,12 +219,21 @@ def applies(metric: str, industry: str, *, company_reports: bool = False, broker
         return Decision(
             True, f"a {STAGE2_INDUSTRY_NAMES.get(industry, 'standard')} measure" if industry else ""
         )
-    if fam and industry and industry != "generic":
+    if fam:
+        # tied to other industries: only the company's own reporting makes it apply. With the industry
+        # unknown ("" / generic) a broker's table is not enough either: brokers print the same standard
+        # rows (book value per share, ...) for every company they cover
         where = ", ".join(STAGE2_INDUSTRY_NAMES.get(i, i) for i in fam.industries)
+        known = industry and industry != "generic"
         return Decision(
             False,
-            f"{name} is a {where} measure; the company is in "
-            f"{STAGE2_INDUSTRY_NAMES.get(industry, industry)} and does not report it",
+            f"{name} is a {where} measure; "
+            + (
+                f"the company is in {STAGE2_INDUSTRY_NAMES.get(industry, industry)}"
+                if known
+                else "the company's industry is not set (Stage 2)"
+            )
+            + " and it does not report it",
         )
     if brokers >= 1:
         return Decision(True, f"forecast by {brokers} broker{'s' if brokers != 1 else ''}")

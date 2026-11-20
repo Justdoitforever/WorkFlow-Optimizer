@@ -193,8 +193,45 @@ def add_document(
             f"{len(read.unreadable_pages)} page(s) are images and no OCR engine is installed; they were not read."  # noqa: E501
         )
     rec["profile"] = _profile(rec)
+    rec["kpi_rules"] = kv.RULES_VERSION
     path.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
     return rec
+
+
+GROWTH_WORDS = re.compile(
+    r"^(?:year[- ]over[- ]year |yoy |y/y |sequential )?(?:increase|growth|decrease|decline|change) in |"
+    r"\s+(?:growth|y/y|yoy)$",
+    re.I,
+)
+
+
+def rekey(metric: str, label: str, company: str = "") -> str:
+    """The ``kpi.`` / ``fin.`` key a printed label gets under the current naming rules ("" = not a
+    measure). Other keys (standard lines, ``seg.``, ``multiple.``) are kept as they are."""
+    if not metric.startswith(("kpi.", "fin.")):
+        return metric
+    growth = metric.endswith("_growth")
+    words = rx._company_words(company)
+    base = GROWTH_WORDS.sub("", words.sub(" ", label) if words else label).strip()
+    std, _ = rx.metric_of(base)
+    key = std if std.startswith(("kpi.", "fin.")) and kv.family_of(std) else kv.canonical(base)
+    if not key:
+        return ""
+    return key + ("_growth" if growth and not key.endswith("_growth") else "")
+
+
+def _rekey(rec: dict[str, Any]) -> None:
+    """Re-key a stored document's measures from their printed labels (the numbers are not re-read), so
+    a fix to the naming rules reaches documents uploaded before it."""
+    company = rec.get("company", "")
+    for field in ("values", "statements"):
+        kept = []
+        for item in rec.get(field) or []:
+            item["metric"] = rekey(item.get("metric", ""), item.get("label", ""), company)
+            if item["metric"]:
+                kept.append(item)
+        rec[field] = kept
+    rec["kpi_rules"] = kv.RULES_VERSION
 
 
 def _profile(rec: dict[str, Any]) -> dict[str, Any]:
@@ -269,6 +306,12 @@ def documents(run_id: str | None, base: Path | None = None, with_text: bool = Tr
             continue
         prof = rec.get("profile") or {}
         key = f"{rec.get('company', '')}|{rec.get('ticker', '')}".lower()
+        if rec.get("kpi_rules") != kv.RULES_VERSION:
+            _rekey(rec)
+            try:
+                path.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+            except OSError:
+                pass
         if (
             prof.get("version") != dp.PROFILE_VERSION
             or prof.get("company_key") != key
