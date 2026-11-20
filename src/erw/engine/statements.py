@@ -379,28 +379,35 @@ def layout(
         if key in ROWS or key in lay.custom:
             continue  # a standard row, or a company line already placed
         lay.add(key, f, str(f.get("line_item", "")))
+    usable = []
     for ln in lines or []:
         status = str(ln.get("status") or "approved")
         if status == "rejected" or (status != "approved" and not include_proposed):
             continue
         key = line_key(str(ln.get("line_id") or ln.get("key") or ""))
-        if not key:
+        if key:
+            usable.append((key, ln))
+    # 1) the company's own layout (lines with an order, from its filing)
+    for key, ln in usable:
+        if not isinstance(ln.get("order"), (int, float)):
             continue
         lay.add(key, ln, key)
-        if ln.get("hidden"):
-            lay.hidden.add(key)
-        else:
-            lay.hidden.discard(key)
-        if isinstance(ln.get("order"), (int, float)):
-            statement = lay.statement_of(key) or "segments"
-            for other in ordered.values():
-                other.pop(key, None)
-            ordered.setdefault(statement, {})[key] = (float(ln["order"]), int(ln.get("depth") or 0))
+        statement = lay.statement_of(key) or "segments"
+        for other in ordered.values():
+            other.pop(key, None)
+        ordered.setdefault(statement, {})[key] = (float(ln["order"]), int(ln.get("depth") or 0))
     for statement, keys in ordered.items():
         first = sorted(keys, key=lambda k: keys[k][0])
         lay.order[statement] = first + [k for k in lay.order[statement] if k not in keys]
         for k in first:
             lay.depth[k] = keys[k][1]
+    # 2) the analyst's edits on top, in the order they were made (rename, move, hide, add)
+    for key, ln in usable:
+        if isinstance(ln.get("order"), (int, float)):
+            continue
+        lay.add(key, ln, key)
+        if "hidden" in ln:
+            (lay.hidden.add if ln.get("hidden") else lay.hidden.discard)(key)
     return lay
 
 

@@ -25,12 +25,13 @@ from typing import Any
 
 import dash_bootstrap_components as dbc
 import plotly.graph_objects as go
-from dash import Input, Output, State, dcc, html, no_update
+from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
 from app.components.charts import GRAPH_CONFIG, SERIES, style
 from app.components.stage_panel import gate_view, pid, proposals_view
 from erw.domain.models import StageId
 from erw.engine import statements as S
+from erw.services import line_edits
 
 STAGE = StageId.HISTORY
 P = "st3"
@@ -753,6 +754,7 @@ def work_area() -> html.Div:
             tabs,
             status_legend,
             legend,
+            line_editor(),
             import_card(),
             html.Div(id=f"{P}-flags"),
             html.Div(id=f"{P}-extras", className="mt-3"),
@@ -798,6 +800,192 @@ def import_card() -> html.Div:
         ],
         className="erw-card mt-3",
     )
+
+
+# ------------------------------------------------------------------ line editor
+LE = f"{P}-le"
+ACTIONS = {
+    "rename": "Rename",
+    "move": "Move",
+    "hide": "Hide",
+    "show": "Show",
+    "adjust": "Adjust value",
+    "add": "Add line",
+}
+# which fields each action uses
+FIELDS = {
+    "rename": {"line", "text"},
+    "move": {"line", "statement", "parent"},
+    "hide": {"line"},
+    "show": {"line"},
+    "adjust": {"line", "period", "value", "reason"},
+    "add": {"text", "statement", "parent"},
+}
+FIELD_IDS = ("line", "text", "statement", "parent", "period", "value", "reason")
+
+
+def _field(name: str, label: str, control: Any) -> html.Div:
+    return html.Div(
+        [html.Span(label, className="erw-label"), control], id=f"{LE}-w-{name}", className="erw-le-field"
+    )
+
+
+def line_editor() -> html.Div:
+    """Rename, move, hide or add statement lines and adjust a value with a reason; every edit is listed
+    with an Undo, and the filing's figures stay on record."""
+    statements = [{"label": v, "value": k} for k, v in line_edits.STATEMENT_NAMES.items()]
+    return html.Div(
+        [
+            html.Div([html.I(className="bi bi-pencil-square"), "Edit lines"], className="erw-card-title"),
+            dbc.RadioItems(
+                id=f"{LE}-action",
+                options=[{"label": v, "value": k} for k, v in ACTIONS.items()],
+                value="rename",
+                inline=True,
+                className="erw-segmented mb-2",
+                inputClassName="btn-check",
+                labelClassName="btn btn-outline-secondary btn-sm",
+                labelCheckedClassName="active",
+            ),
+            html.Div(
+                [
+                    _field("line", "Line", dcc.Dropdown(id=f"{LE}-line", placeholder="Pick a line")),
+                    _field("text", "Name", dbc.Input(id=f"{LE}-text", size="sm", placeholder="Line name")),
+                    _field(
+                        "statement",
+                        "Statement",
+                        dbc.Select(id=f"{LE}-statement", size="sm", options=statements, value="income"),
+                    ),
+                    _field(
+                        "parent",
+                        "Under (optional)",
+                        dcc.Dropdown(id=f"{LE}-parent", placeholder="Top level"),
+                    ),
+                    _field("period", "Period", dbc.Select(id=f"{LE}-period", size="sm")),
+                    _field(
+                        "value",
+                        "New value ($m; % for ratios)",
+                        dbc.Input(id=f"{LE}-value", type="number", size="sm"),
+                    ),
+                    _field(
+                        "reason",
+                        "Reason (kept with the figure)",
+                        dbc.Input(id=f"{LE}-reason", size="sm", placeholder="e.g. exclude one-off licence"),
+                    ),
+                    dbc.Button(
+                        "Apply", id=f"{LE}-apply", size="sm", color="primary", className="erw-le-apply"
+                    ),
+                ],
+                className="erw-le-grid",
+                style={
+                    "display": "grid",
+                    "gridTemplateColumns": "repeat(auto-fill, minmax(190px, 1fr))",
+                    "gap": "0.5rem",
+                    "alignItems": "end",
+                },
+            ),
+            html.Div(id=f"{LE}-msg", className="erw-hint mt-2"),
+            html.Div(id=f"{LE}-list", className="mt-2"),
+            html.Small(
+                "Edits change this draft only and are listed below with an Undo. Values you adjust keep the "
+                "filed figure as the reported value; approval needs a reason for each. Renames and moves "
+                "sit on top of the company's own layout from its filing.",
+                className="erw-hint d-block mt-1",
+            ),
+        ],
+        className="erw-card mt-3",
+    )
+
+
+def editor_options(
+    data: dict[str, Any], statement: str | None
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """(line options, parent options for ``statement``, period options) for the editor (pure; tested)."""
+    facts, lines = data.get("facts") or [], data.get("lines") or []
+    annual = S.build(facts, "annual", include_proposed=True, lines=lines)
+    quarterly = S.build(facts, "quarterly", include_proposed=True, lines=lines)
+    line_opts: list[dict[str, Any]] = []
+    for key, st in annual.items():
+        for r in st.rows:
+            if r.style in ("ratio",) and not r.custom:
+                continue  # derived ratios are not edited
+            line_opts.append({"label": f"{r.label} \u00b7 {line_edits.STATEMENT_NAMES[key]}", "value": r.key})
+    lay = S.layout(facts, lines, include_proposed=True)
+    for key in sorted(lay.hidden):
+        d = lay.defs.get(key)
+        line_opts.append({"label": f"{d.label if d else key} (hidden)", "value": key})
+    parents = [
+        {"label": ("\u2003" * r.depth) + r.label, "value": r.key}
+        for r in annual.get(statement or "income", S.Statement("", "", [], [])).rows
+        if r.style != "ratio"
+    ]
+    cols = [c.label for c in next(iter(annual.values())).columns if c.kind != "LTM"] if annual else []
+    cols += [c.label for c in next(iter(quarterly.values())).columns] if quarterly else []
+    periods = [{"label": c, "value": c} for c in reversed(cols)]
+    return line_opts, parents, periods
+
+
+def edits_list(data: dict[str, Any]) -> Any:
+    listed = line_edits.edits(data)
+    if not listed:
+        return None
+    return html.Div(
+        [
+            html.Div("Your edits", className="erw-label"),
+            html.Ul(
+                [
+                    html.Li(
+                        [
+                            html.Span(e["text"]),
+                            html.Span(f" \u00b7 {e['by']} {e['at']}", className="erw-muted"),
+                            dbc.Button(
+                                "Undo",
+                                id={"type": f"{LE}-undo", "kind": e["kind"], "index": e["index"]},
+                                size="sm",
+                                color="link",
+                                className="ms-2 p-0 align-baseline",
+                            ),
+                        ]
+                    )
+                    for e in listed
+                ],
+                className="mb-0",
+            ),
+        ]
+    )
+
+
+def apply_edit(
+    data: dict[str, Any],
+    action: str,
+    line: str | None,
+    text: str | None,
+    statement: str | None,
+    parent: str | None,
+    period: str | None,
+    value: float | None,
+    reason: str | None,
+    analyst: str = "analyst",
+) -> tuple[dict[str, Any], str]:
+    """The payload after one editor action, and what to tell the analyst (pure; tested)."""
+    E = line_edits
+    if action == "rename":
+        return E.rename(data, line or "", text or "", analyst), f"Renamed to \u201c{text}\u201d."
+    if action == "move":
+        return E.move(data, line or "", statement or "", parent or "", analyst), "Moved."
+    if action in ("hide", "show"):
+        return E.hide(
+            data, line or "", action == "hide", analyst
+        ), "Hidden." if action == "hide" else "Shown."
+    if action == "adjust":
+        out = E.adjust(data, line or "", period or "", value, reason or "", analyst)
+        old = out["facts"][-1].get("reported_value")
+        was = f" (was {old:,.2f})" if isinstance(old, (int, float)) else ""
+        return out, f"{period} set to {value:,.2f}{was}."
+    if action == "add":
+        out, line_id = E.add_line(data, text or "", statement or "", parent or "", analyst=analyst)
+        return out, f"Added \u201c{text}\u201d. Use Adjust value to give it figures ({line_id})."
+    raise E.EditError("Pick what to do.")
 
 
 def import_upload(contents: str, filename: str, facts: list[dict[str, Any]]) -> tuple[list[Any], list[str]]:
@@ -932,3 +1120,70 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             proposals_view(cur),
             gate_view(STAGE, cur, new_payload),
         )
+
+    @app.callback(
+        *[Output(f"{LE}-w-{f}", "style") for f in FIELD_IDS],
+        Input(f"{LE}-action", "value"),
+    )
+    def _editor_fields(action):  # type: ignore[no-untyped-def]
+        used = FIELDS.get(action or "rename", set())
+        return [None if f in used else {"display": "none"} for f in FIELD_IDS]
+
+    @app.callback(
+        Output(f"{LE}-line", "options"),
+        Output(f"{LE}-parent", "options"),
+        Output(f"{LE}-period", "options"),
+        Output(f"{LE}-list", "children"),
+        Input(payload, "value"),
+        Input(f"{LE}-statement", "value"),
+    )
+    def _editor_options(payload_text, statement):  # type: ignore[no-untyped-def]
+        data = parse(payload_text)
+        lines, parents, periods = editor_options(data, statement)
+        return lines, parents, periods, edits_list(data)
+
+    @app.callback(
+        Output(f"{LE}-msg", "children"),
+        Output(payload, "value", allow_duplicate=True),
+        Output(pid("gate", STAGE), "children", allow_duplicate=True),
+        Input(f"{LE}-apply", "n_clicks"),
+        Input({"type": f"{LE}-undo", "kind": ALL, "index": ALL}, "n_clicks"),
+        State(f"{LE}-action", "value"),
+        State(f"{LE}-line", "value"),
+        State(f"{LE}-text", "value"),
+        State(f"{LE}-statement", "value"),
+        State(f"{LE}-parent", "value"),
+        State(f"{LE}-period", "value"),
+        State(f"{LE}-value", "value"),
+        State(f"{LE}-reason", "value"),
+        State("research-run", "value"),
+        State(payload, "value"),
+        prevent_initial_call=True,
+    )
+    def _editor_apply(
+        _n, _undo, action, line, text, statement, parent, period, value, reason, run_id, payload_text
+    ):  # type: ignore[no-untyped-def]  # noqa: E501
+        from app.services import workflow
+        from erw.services import WorkflowError
+
+        if not ctx.triggered or not ctx.triggered[0].get("value"):
+            return no_update, no_update, no_update  # buttons being drawn, not a click
+        if not run_id:
+            return "Start or select a run first.", no_update, no_update
+        data = parse(payload_text)
+        wf = workflow()
+        trig = ctx.triggered_id
+        try:
+            if isinstance(trig, dict):
+                new = line_edits.remove_edit(data, trig["kind"], int(trig["index"]))
+                msg = "Undone."
+            else:
+                new, msg = apply_edit(
+                    data, action, line, text, statement, parent, period, value, reason, wf.analyst
+                )
+            wf.update_draft(run_id, STAGE, new)
+        except (line_edits.EditError, WorkflowError) as exc:
+            return html.Span(str(exc), className="text-danger"), no_update, no_update
+        cur = wf.current(run_id, STAGE)
+        saved = cur.payload if cur else new
+        return msg, json.dumps(saved, indent=2, default=str), gate_view(STAGE, cur, saved)
