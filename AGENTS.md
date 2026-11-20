@@ -61,5 +61,6 @@ Stop that server when you are done. The copy lives in your worktree's `data/` (i
   `WorkFlow-Optimizer-live\logs\live.log` the history; `logs\app-a.log` / `app-b.log` each app's output.
 - Stop it with `scripts\stop-live.cmd` (or close its window).
 
-So after pushing to `main`, wait about a minute and the live site shows your change. To check it, read
-the footer or `GET http://127.0.0.1:8050/healthz`, which returns the running commit.
+So after pushing to `main`, the live site shows your change within a few minutes (up to about 45 s
+to notice the push, then `uv sync` and the app's start-up; longer when dependencies change). To check
+it, read the footer or `GET http://127.0.0.1:8050/healthz`, which returns the running commit.
