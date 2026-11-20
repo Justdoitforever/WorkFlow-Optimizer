@@ -202,3 +202,17 @@ def test_banners_and_contacts_are_dropped():
     )
     text = " ".join(r.text for r in scrub(rows))
     assert "exclusive" not in text and "@" not in text and "Revenue 100" in text
+
+
+def test_dcf_inputs_from_any_sentence_with_their_own_page():
+    text = (
+        "XYZ Securities\nWidget Corp (WDGT)\nRating: Hold\nPrice target $260\n\f"
+        "We maintain our Hold rating and our DCF-derived $260 target price. Our DCF is based on a WACC "
+        "of 12% and a terminal RFR of 4%. We use a terminal growth rate of 2%, reflecting sub-sector "
+        "growth assumptions."
+    )
+    ex = rx.extract(read_text(text).pages, "x.txt", "Widget Corp", "WDGT")
+    v = ex.view
+    assert (v.wacc, v.terminal_growth) == (0.12, 0.02)
+    assert v.page == 1 and v.field_pages["wacc"] == 2 and v.field_pages["terminal_growth"] == 2
+    assert "terminal growth rate of 2%" in v.field_quotes["terminal_growth"]

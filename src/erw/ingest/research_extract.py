@@ -1117,6 +1117,10 @@ class View:
     prior_rating: str = ""
     rating_action: str = ""  # initiate | upgrade | downgrade | reiterate | ""
     pt_action: str = ""  # raise | cut | maintain | ""
+    # where each field was read: {"rating" | "price_target" | "valuation_method" | "wacc" |
+    # "terminal_growth" | "exit_multiple": page} and the sentence ("page" above is the rating's page)
+    field_pages: dict[str, int] = field(default_factory=dict)
+    field_quotes: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -1291,6 +1295,36 @@ def _rating_action(v: View, texts: list[tuple[int, str]]) -> None:
             return
 
 
+# DCF inputs: any sentence about the company may state them ("We use a terminal growth rate of 2%" need
+# not mention the target); each keeps the page and sentence it came from
+DCF_PATTERNS = {
+    "wacc": r"\b(?:wacc|discount rate)\b[^.%]{0,20}?(\d{1,2}(?:\.\d+)?)\s?%",
+    "terminal_growth": r"(?:terminal|perpetu\w*|long[- ]term) (?:fcf |cash flow )?growth(?: rate)?(?: of)?[^.%]{0,15}?(\d(?:\.\d+)?)\s?%|(\d(?:\.\d+)?)\s?% (?:terminal|perpetu\w*) growth",  # noqa: E501
+    "exit_multiple": r"(?:exit|terminal) (?:ev/\w+ )?multiple(?: of)? (\d+(?:\.\d+)?)x",
+}
+VIEW_RULES = 2  # bump when DCF_PATTERNS change: stored documents fill missing inputs on read
+
+
+def dcf_inputs(v: View, sents: list[tuple[int, str]], only_missing: bool = False) -> None:
+    """WACC, terminal growth and exit multiple from ``(page, sentence)`` pairs, first match wins."""
+    for name, pat in DCF_PATTERNS.items():
+        have = getattr(v, name)
+        if only_missing and have is not None and name in v.field_pages:
+            continue
+        for n, s in sents:
+            m = re.search(pat, re.sub(r"\bN(?=\d+(?:\.\d+)?x\b)", "~", s), re.I)
+            if not m:
+                continue
+            num = float(next(g for g in m.groups() if g))
+            val = num if name == "exit_multiple" else num / 100
+            if only_missing and have is not None and abs(val - have) > 1e-9:
+                continue  # a value already read: only look for the sentence that states it
+            setattr(v, name, val)
+            v.field_pages[name] = n
+            v.field_quotes[name] = quote(s)
+            break
+
+
 def _view(pages: list[Page], company_re: re.Pattern[str], sector: bool) -> View:
     v = View()
     page_sents = [(p.no, s) for p in pages for s in sentences(p.text)]
@@ -1357,6 +1391,8 @@ def _view(pages: list[Page], company_re: re.Pattern[str], sector: bool) -> View:
                 if 1 <= val <= 100000:
                     v.price_target = val
                     v.page = v.page or n
+                    v.field_pages["price_target"] = n
+                    v.field_quotes["price_target"] = quote(s)
                     pm = re.search(
                         rf"(?:from|was|prior(?: dec-\d{{2}})?(?: pt| tp)?(?: of)?)\s*[:(]?\s*{CUR}\s?(\d[\d,]*(?:\.\d+)?)",  # noqa: E501
                         s[max(0, m.start() - 20) :],
@@ -1414,16 +1450,10 @@ def _view(pages: list[Page], company_re: re.Pattern[str], sector: bool) -> View:
     if val_sents:
         v.quote = quote(val_sents[0][1])
         v.page = v.page or val_sents[0][0]
-    if m := re.search(r"\bwacc\b[^.%]{0,20}?(\d{1,2}(?:\.\d+)?)\s?%", texts, re.I):
-        v.wacc = float(m.group(1)) / 100
-    if m := re.search(
-        r"terminal (?:fcf )?growth(?: rate)?(?: of)?[^.%]{0,15}?(\d(?:\.\d+)?)\s?%|(\d(?:\.\d+)?)\s?% terminal growth",  # noqa: E501
-        texts,
-        re.I,
-    ):
-        v.terminal_growth = float(m.group(1) or m.group(2)) / 100
-    if m := re.search(r"(?:exit|terminal) (?:ev/\w+ )?multiple(?: of)? (\d+(?:\.\d+)?)x", texts, re.I):
-        v.exit_multiple = float(m.group(1))
+    dcf_inputs(v, [*val_sents, *[(n, s) for n, s in scoped if (n, s) not in val_sents]])
+    if val_sents:
+        v.field_pages.setdefault("valuation_method", val_sents[0][0])
+        v.field_quotes.setdefault("valuation_method", quote(val_sents[0][1]))
     mult = re.search(
         r"(\d+(?:\.\d+)?)x\s+(?:our\s+)?(?:(CY|FY|C|F)'?(\d{2,4})E?\s+)?(ev/\s?u?fcf|ev/ebitda|ev/sales|ev/revenue|p/e|u?fcf|eps|ebitda|sales|revenue)",
         texts,

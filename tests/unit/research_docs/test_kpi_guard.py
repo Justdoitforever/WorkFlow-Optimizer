@@ -87,3 +87,30 @@ def test_stored_documents_follow_rule_fixes(tmp_path, monkeypatch):
         "revenue",
     ]
     assert rec["statements"] == []  # not a measure: dropped
+
+
+def test_stored_views_gain_missing_dcf_inputs_and_pages(tmp_path, monkeypatch):
+    import json
+
+    from erw.services import research_docs as docs
+
+    monkeypatch.setattr(docs, "root", lambda: tmp_path)
+    old = {
+        "doc_id": "doc_v",
+        "company": "Widget Corp",
+        "ticker": "WDGT",
+        "doc_type": "broker_report",
+        "scope": "company",
+        "text": [
+            "Widget Corp (WDGT) Rating: Hold. Price target $260.",
+            "Our DCF is based on a WACC of 12%. We use a terminal growth rate of 2%.",
+        ],
+        "values": [],
+        "statements": [],
+        "view": {"rating": "Hold", "price_target": 260, "wacc": 0.12, "page": 1, "quote": ""},
+    }
+    (tmp_path / "r").mkdir()
+    (tmp_path / "r" / "doc_v.json").write_text(json.dumps(old), encoding="utf-8")
+    (view,) = docs.broker_estimates("WDGT", "r")[1]
+    assert (view["wacc"], view["terminal_growth"]) == (0.12, 0.02)
+    assert (view["wacc_page"], view["terminal_growth_page"], view["page"]) == (2, 2, 1)

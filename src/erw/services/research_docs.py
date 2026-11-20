@@ -243,8 +243,37 @@ def add_document(
         )
     rec["profile"] = _profile(rec)
     rec["kpi_rules"] = kv.RULES_VERSION
+    rec["view_rules"] = rx.VIEW_RULES
     path.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
     return rec
+
+
+def _refresh_view(rec: dict[str, Any]) -> None:
+    """Fill DCF inputs a stored broker view is missing (and where each was read) from the stored page
+    text, after the reading rules improved. Values already there are kept."""
+    if rec.get("doc_type") == "broker_report" and rec.get("view") is not None:
+        view = rx.View(**{k: val for k, val in rec["view"].items() if k in rx.View.__dataclass_fields__})
+        pages = rec.get("text") or []
+        keep = set(rec.get("content_pages") or range(1, len(pages) + 1))
+        names = identity_of(rec).mention_pattern()
+        sents = [
+            (n, s)
+            for n, t in enumerate(pages, 1)
+            if n in keep
+            for s in rx.sentences(t)
+            if rec.get("scope") != "sector" or names.search(s)
+        ]
+        rx.dcf_inputs(view, sents, only_missing=True)
+        if view.quote and "valuation_method" not in view.field_pages:
+            head = view.quote[:60]
+            page = next((n for n, t in enumerate(pages, 1) if head in " ".join(t.split())), None)
+            if page:
+                view.field_pages["valuation_method"] = page
+                view.field_quotes["valuation_method"] = view.quote
+        if view.price_target and "price_target" not in view.field_pages and view.page:
+            view.field_pages["price_target"] = view.page
+        rec["view"] = asdict(view)
+    rec["view_rules"] = rx.VIEW_RULES
 
 
 GROWTH_WORDS = re.compile(
@@ -357,8 +386,9 @@ def documents(run_id: str | None, base: Path | None = None, with_text: bool = Tr
             continue
         prof = rec.get("profile") or {}
         key = f"{rec.get('company', '')}|{rec.get('ticker', '')}".lower()
-        if rec.get("kpi_rules") != kv.RULES_VERSION:
+        if rec.get("kpi_rules") != kv.RULES_VERSION or rec.get("view_rules") != rx.VIEW_RULES:
             _rekey(rec)
+            _refresh_view(rec)
             try:
                 path.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
             except OSError:
@@ -1007,6 +1037,19 @@ def broker_estimates(
                         "terminal_growth": v.get("terminal_growth"),
                         "exit_multiple": v.get("exit_multiple"),
                         "rationale": rationale,
+                        # where each input was read (the page / sentence to cite for that input)
+                        "field_pages": v.get("field_pages") or {},
+                        "field_quotes": v.get("field_quotes") or {},
+                        **{
+                            f"{k}_page": (v.get("field_pages") or {}).get(k)
+                            for k in (
+                                "price_target",
+                                "valuation_method",
+                                "wacc",
+                                "terminal_growth",
+                                "exit_multiple",
+                            )
+                        },
                         **_view_extras(rec, hist, last_call, None),
                     }
                 )
