@@ -747,6 +747,15 @@ class ResearchAgent:
                 client = None
         user_inputs = [u.model_dump(mode="json") for u in ctx.input.user_inputs]
         c, profile, notes = build_corpus(client, brief, user_inputs, self.fetch_urls)
+        try:  # documents uploaded to the run (any stage) are read here too
+            from erw.services.research_docs import user_docs
+
+            stored = user_docs(ctx.run_id)
+        except Exception:  # noqa: BLE001 - the store is optional
+            stored = []
+        if stored:
+            c.docs = [*c.docs, *stored]
+            notes = [n for n in notes if not n.startswith("Tip: add earnings-call")]
         payload = ctx.current_payload or {}
         pack = (
             pack_by_id(payload["industry_pack_id"])

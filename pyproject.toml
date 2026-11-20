@@ -17,6 +17,8 @@ dependencies = [
     "openpyxl>=3.1.5",
     "dash-ag-grid>=35.3.0",
     "reportlab>=5.1.0",
+    "pypdfium2>=5.15.2",
+    "winocr>=0.0.10 ; sys_platform == 'win32'",
 ]
 
 [dependency-groups]

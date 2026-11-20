@@ -27,8 +27,17 @@ class StageAgent(Protocol):
 
 
 AGENTS: dict[StageId, StageAgent] = {}
+# agents that run after the stage's main agent and add their proposals to the same run (e.g. the
+# uploaded-documents agents in erw.agents.doc_agents)
+EXTRA_AGENTS: dict[StageId, list[StageAgent]] = {}
 
 
 def register(agent: StageAgent) -> StageAgent:
     AGENTS[agent.stage] = agent
+    return agent
+
+
+def register_extra(agent: StageAgent) -> StageAgent:
+    extras = EXTRA_AGENTS.setdefault(agent.stage, [])
+    extras[:] = [a for a in extras if a.agent_id != agent.agent_id] + [agent]
     return agent

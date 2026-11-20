@@ -22,7 +22,7 @@ from typing import Any
 
 from sqlalchemy import select
 
-from erw.agents.base import AGENTS, AgentContext
+from erw.agents.base import AGENTS, EXTRA_AGENTS, AgentContext
 from erw.db.tables import FeedbackLogRow, ProposalRow, ResearchRunRow, StageOutputRow
 from erw.db.tables_agents import AgentRunRow
 from erw.domain.models import ClaimType, Decision, Proposal, ReasonCode, StageId, new_id, utcnow
@@ -122,6 +122,11 @@ def run_agent(wf: StageWorkflow, run_id: str, stage: StageId) -> tuple[str, Agen
         run_id, stage, cur.input, cur.payload, cur.note, parent_output_ids=list(cur.parent_output_ids)
     )
     props = agent.propose(ctx)
+    for extra in EXTRA_AGENTS.get(stage, []):
+        try:
+            props += extra.propose(ctx)
+        except Exception as exc:  # noqa: BLE001 - an upload reader problem must not block the stage agent
+            ctx.notes.append(f"Uploaded documents could not be read ({type(exc).__name__}: {exc}).")
     kept, skipped = suppress(props, rejected_before(wf, run_id, stage))
     pending = {
         (p.agent_id, field_of(p.target_path), value_key(p.proposed_value))

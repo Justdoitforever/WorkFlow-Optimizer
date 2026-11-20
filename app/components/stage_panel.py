@@ -145,15 +145,20 @@ def inputs_card(
     placeholder: str = INPUTS_PLACEHOLDER,
     extra: list[Any] | None = None,
     hint: str = "",
+    doc_drop: bool = True,
 ) -> html.Div:
     """The "Add inputs" card: kind, text and the list of inputs added so far. ``panel()`` shows it under
     the work area; a stage can place it inside its own work area instead (``inputs_in_work_area``).
-    ``extra`` goes above the text box (e.g. a file drop)."""
+    ``extra`` goes above the text box (e.g. a file drop). Every card also shows the run's research
+    documents (``doc_drop=False``: the list only, when the stage has its own file drop)."""
+    from app.components.doc_store import doc_box  # late: doc_store imports pid from here
+
     return _card(
         title,
         "bi-plus-circle",
         [
             *([html.Small(hint, className="erw-hint d-block mb-2")] if hint else []),
+            doc_box(stage, drop=doc_drop),
             html.Div(
                 [
                     html.Div(

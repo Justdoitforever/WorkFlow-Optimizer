@@ -526,9 +526,10 @@ def research_inputs() -> html.Div:
         kinds=INPUT_KINDS,
         placeholder="Paste a sell-side or industry report (or its URL), then Add. Pick the type above.",
         extra=[drop],
-        hint="Add professional sell-side research and industry or market research. Suggest from sources "
-        "reads them for the drivers, KPIs and talking points behind their valuations and adds them to "
-        "the sections below, each citing the passage it came from.",
+        doc_drop=False,
+        hint="Drop sell-side research, earnings-call transcripts and industry research here. Each file is "
+        "read once and kept for the whole run: Suggest from sources reads it for the drivers, KPIs and "
+        "talking points below; Stages 3 to 5 read its KPIs, broker forecasts, guidance and valuations.",
     )
 
 
@@ -616,21 +617,30 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Output(pid("uin-text", STAGE), "value"),
         Output(pid("uin-kind", STAGE), "value"),
         Output(sid("upload-msg"), "children"),
+        Output(pid("doc-tick", STAGE), "data", allow_duplicate=True),
         Input(sid("upload"), "contents"),
         State(sid("upload"), "filename"),
         State(pid("uin-kind", STAGE), "value"),
+        State("research-run", "value"),
+        State(pid("doc-tick", STAGE), "data"),
         prevent_initial_call=True,
     )
-    def _upload(contents, filename, kind):  # type: ignore[no-untyped-def]
+    def _upload(contents, filename, kind, run_id, tick):  # type: ignore[no-untyped-def]
         if not contents:
-            return no_update, no_update, no_update
+            return no_update, no_update, no_update, no_update
+        if run_id:  # one store per run: every stage's agent reads it (no need to press Add)
+            from app.components.doc_store import add_files
+
+            msg = add_files(run_id, int(STAGE), [contents], [filename or "report.txt"])
+            return no_update, no_update, msg, (tick or 0) + 1
         try:
             text = decode_upload(contents, filename or "report.txt")
         except Exception as exc:  # noqa: BLE001 - shown to the analyst
-            return no_update, no_update, f"Could not read {filename}: {exc}"
+            return no_update, no_update, f"Could not read {filename}: {exc}", no_update
         if kind in ("url", "chat"):
             kind = "sell_side_report"
-        return text, kind, f"Loaded {filename} ({len(text):,} characters). Check the type, then press Add."
+        msg = f"Loaded {filename} ({len(text):,} characters). Check the type, then press Add."
+        return text, kind, msg, no_update
 
     @app.callback(
         Output(payload_id, "value", allow_duplicate=True),

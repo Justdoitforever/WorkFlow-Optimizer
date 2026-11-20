@@ -1,0 +1,355 @@
+"""Agents that read the run's uploaded research documents (``erw.services.research_docs``).
+
+They run after each stage's main agent (registered with :func:`erw.agents.base.register_extra`) and only
+propose; nothing enters a payload until the analyst accepts it in the agent panel.
+
+* **Stage 3** (:class:`DocKpiAgent`): segment and KPI lines the company reports outside its XBRL (ending
+  ARR, net new ARR, AI-first ARR, RPO, customer-group subscription revenue, MAU) as Stage 3 facts on the
+  Segments & KPIs tab, in the same fact shape as the spreadsheet import. Values come from earnings-call
+  transcripts first, then the "actual" columns of broker tables. Claim type ``reported_fact``.
+* **Stage 4** (:class:`StreetForecastAgent`): which lines the brokers forecast and each broker's numbers by
+  year, one proposal per line into ``street_estimates[]`` (claim type ``consensus``), set against your own
+  growth and margin inputs; and company guidance into ``guidance_track[]`` (claim type ``guidance``).
+* **Stage 5** (:class:`BrokerValuationAgent`): each broker's rating, price target, valuation method,
+  multiple and basis, WACC and terminal growth, one proposal per broker into ``street_views[]`` (claim
+  type ``consensus``; the broker's opinion, not a fact).
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from erw.agents.base import AgentContext, register_extra
+from erw.domain.models import ClaimType, Evidence, Proposal, StageId
+from erw.ingest.research_extract import segment_slug
+from erw.services import research_docs as docs
+
+PCT = {"pct"}
+
+
+def _evidence(src: dict[str, Any]) -> Evidence:
+    page = src.get("page")
+    return Evidence(
+        doc_id=src.get("doc_id"),
+        source_type="upload",
+        ref=src.get("doc_title") or src.get("filename") or "",
+        page=str(page) if page else None,
+        locator=f"p.{page}" if page else "",
+        quote=str(src.get("quote") or "")[:240],
+    )
+
+
+def _fmt(v: float | None, unit: str) -> str:
+    if v is None:
+        return "n/a"
+    if unit in PCT:
+        return f"{v:.1%}"
+    if unit == "usd":
+        return f"${v:,.2f}"
+    if unit == "x":
+        return f"{v:.1f}x"
+    if unit == "usd_m":
+        return f"${v:,.0f}m"
+    return f"{v:,.0f}"
+
+
+def _label(metric: str, label: str) -> str:
+    names = {
+        "revenue": "Revenue",
+        "revenue_growth": "Revenue growth",
+        "gross_margin": "Gross margin",
+        "operating_margin": "Operating margin",
+        "operating_income": "Operating income",
+        "eps": "EPS",
+        "fcf": "Free cash flow",
+        "capex": "Capex",
+        "net_income": "Net income",
+        "ebitda": "EBITDA",
+        "tax_rate": "Tax rate",
+        "kpi.arr": "Total ending ARR",
+        "kpi.net_new_arr": "Net new ARR",
+        "kpi.rpo": "RPO",
+    }
+    return names.get(metric, label or metric)
+
+
+# ------------------------------------------------------------------ Stage 3
+class DocKpiAgent:
+    agent_id = "doc-extract"
+    stage = StageId.HISTORY
+
+    def propose(self, ctx: AgentContext) -> list[Proposal]:
+        from erw.ingest.user_import import Line, Table, import_proposals
+        from erw.ingest.user_import import Period as UPeriod
+
+        rows = docs.reported_kpis(ctx.run_id)
+        if not rows:
+            return []
+        current = list((ctx.current_payload or {}).get("facts") or [])
+        have_segments = {
+            segment_slug(str(f.get("line_label") or ""))
+            for f in current
+            if f.get("statement") == "segments" and f.get("line_label")
+        }
+        by_doc: dict[str, list[dict[str, Any]]] = {}
+        for r in rows:
+            if r["metric"].startswith("seg.") and _covered(r["metric"][4:], have_segments):
+                continue  # the filing's own segment line is already there
+            by_doc.setdefault(r["doc_title"], []).append(r)
+        proposals: list[Proposal] = []
+        for title, items in by_doc.items():
+            periods: list[UPeriod] = []
+            index: dict[str, int] = {}
+            for r in items:
+                if r["period"] not in index:
+                    q = int(r["period"][1]) if r["period"].startswith("Q") else 0
+                    fy = int(r["period"][-4:])
+                    index[r["period"]] = len(periods)
+                    periods.append(UPeriod(r["period"], "Q" if q else "FY", fy, q))
+            lines: dict[str, Line] = {}
+            for r in items:
+                slug = r["metric"].split(".", 1)[1]
+                key = f"doc.segments.{slug}"
+                unit = {"usd_m": "USD", "pct": "pure", "usd": "USD/shares"}.get(r["unit"], "count")
+                ln = lines.setdefault(
+                    key, Line(_label(r["metric"], r["label"]), "segments", key, False, 0, "", unit)
+                )
+                k = index[r["period"]]
+                ln.values[k] = r["value"]  # $ millions (the table's scale) or the unit as stated
+                ln.cells[k] = f"p.{r['page']}" + (
+                    f" (cited by {r['source']})" if r["source"] != "company" else ""
+                )
+            table = Table(title, 1_000_000, "USD", periods, list(lines.values()))
+            props, notes = import_proposals([table], current, title)
+            src_by_line = {f"doc.segments.{r['metric'].split('.', 1)[1]}": r for r in items}
+            for p in props:
+                p.agent_id = self.agent_id
+                key = (p.proposed_value or [{}])[0].get("line_item", "")
+                src = src_by_line.get(key)
+                if src:
+                    r = src
+                    p.evidence = [_evidence(r)]
+                    p.rationale = (
+                        f"{_label(r['metric'], r['label'])} from your upload {title} (p.{r['page']}). "
+                        + p.rationale.split(": ", 1)[-1]
+                        + " Not in the SEC data; shown on the Segments & KPIs tab."
+                    )
+                    if r["source"] != "company":
+                        p.rationale += f" Figure as quoted by {r['source']}, not the company's own document."
+            proposals += props
+            ctx.notes += [n for n in notes if "already in the run" in n]
+        return proposals
+
+
+def _covered(slug: str, have: set[str]) -> bool:
+    return any(slug == h or (len(h) > 5 and (slug in h or h in slug)) for h in have)
+
+
+# ------------------------------------------------------------------ Stage 4
+def _own_inputs(payload: dict[str, Any]) -> dict[str, dict[str, float]]:
+    """Base-case driver values the analyst has (driver -> {period: value})."""
+    out: dict[str, dict[str, float]] = {}
+    for a in payload.get("assumptions") or []:
+        if a.get("case", "base") == "base":
+            out[str(a.get("driver"))] = dict(a.get("values") or {})
+    return out
+
+
+DRIVER_OF = {
+    "revenue_growth": "revenue_growth",
+    "gross_margin": "gross_margin",
+    "operating_margin": "ebit_margin",
+}
+
+
+def _year_of(period: str) -> str:
+    return period.replace("FY", "")
+
+
+class StreetForecastAgent:
+    agent_id = "doc-street"
+    stage = StageId.FORECAST
+
+    def propose(self, ctx: AgentContext) -> list[Proposal]:
+        lines = docs.forecast_lines(ctx.run_id)
+        guide = docs.guidance(ctx.run_id)
+        if not lines and not guide:
+            return []
+        payload = ctx.current_payload or {}
+        have = {(s.get("metric"), s.get("basis", "")) for s in payload.get("street_estimates") or []}
+        mine = _own_inputs(payload)
+        proposals: list[Proposal] = []
+        for line in lines:
+            if (line["metric"], line["basis"]) in have:
+                continue
+            fy = {
+                b: {p: v for p, v in per.items() if p.startswith("FY")} for b, per in line["brokers"].items()
+            }
+            fy = {b: per for b, per in fy.items() if per}
+            if not fy:
+                continue
+            years = sorted({p for per in fy.values() for p in per})
+            parts = [
+                f"{b}: " + ", ".join(f"{_year_of(p)} {_fmt(per[p], line['unit'])}" for p in years if p in per)
+                for b, per in fy.items()
+            ]
+            name = _label(line["metric"], line["label"])
+            basis = f" ({line['basis'].replace('_', '-')})" if line["basis"] else ""
+            vs = ""
+            driver = DRIVER_OF.get(line["metric"])
+            if driver and driver in mine:
+                pairs = []
+                for p in years:
+                    yv = [per[p] for per in fy.values() if p in per]
+                    mv = next((v for k, v in mine[driver].items() if p[2:] in k), None)
+                    if yv and mv is not None:
+                        avg = sum(yv) / len(yv)
+                        pairs.append(
+                            f"{_year_of(p)} yours {mv:.1%} vs brokers {avg:.1%} ({(mv - avg) * 100:+.1f}pp)"
+                        )
+                if pairs:
+                    vs = " Against your base case: " + "; ".join(pairs) + "."
+            proposals.append(
+                Proposal(
+                    agent_id=self.agent_id,
+                    target_path="street_estimates[]",
+                    proposed_value={
+                        "metric": line["metric"],
+                        "basis": line["basis"],
+                        "label": name,
+                        "unit": line["unit"],
+                        "brokers": fy,
+                        "sources": line["sources"],
+                    },
+                    rationale=(
+                        f"{name}{basis} is forecast by {len(fy)} broker(s) in your uploads. "
+                        + "; ".join(parts)
+                        + "."
+                        + vs
+                    ),
+                    evidence=[_evidence(s) for s in line["sources"]],
+                    claim_type=ClaimType.CONSENSUS,
+                    confidence=0.7,
+                )
+            )
+        tracked = {(g.get("metric"), g.get("period")) for g in payload.get("guidance_track") or []}
+        seen: set[tuple[str, str]] = set()
+        for g in guide:
+            key = (g["metric"], g["period"])
+            if key in tracked or key in seen:
+                continue
+            seen.add(key)
+            rng = (
+                f"{_fmt(g['low'], g['unit'])} to {_fmt(g['high'], g['unit'])}"
+                if g.get("low") is not None and g.get("high") is not None and g["low"] != g["high"]
+                else _fmt(g["value"], g["unit"])
+            )
+            who = f" (as quoted by {g['cited_by']})" if g.get("cited_by") else ""
+            proposals.append(
+                Proposal(
+                    agent_id=self.agent_id,
+                    target_path="guidance_track[]",
+                    proposed_value={
+                        k: g.get(k)
+                        for k in (
+                            "metric",
+                            "basis",
+                            "label",
+                            "period",
+                            "value",
+                            "unit",
+                            "low",
+                            "high",
+                            "report_date",
+                            "doc_title",
+                            "page",
+                            "cited_by",
+                        )
+                    },
+                    rationale=f"Company guidance{who}: {_label(g['metric'], g['label'])} {g['period']} {rng}.",  # noqa: E501
+                    evidence=[_evidence(g)],
+                    claim_type=ClaimType.GUIDANCE,
+                    confidence=0.8 if not g.get("cited_by") else 0.65,
+                )
+            )
+        return proposals
+
+
+# ------------------------------------------------------------------ Stage 5
+class BrokerValuationAgent:
+    agent_id = "doc-valuation"
+    stage = StageId.VALUATION
+
+    def propose(self, ctx: AgentContext) -> list[Proposal]:
+        views = docs.broker_views(ctx.run_id)
+        payload = ctx.current_payload or {}
+        have = {(v.get("broker"), v.get("report_date")) for v in payload.get("street_views") or []}
+        price = (payload.get("inputs") or {}).get("share_price")
+        proposals = []
+        for v in views:
+            if (v["broker"], v["report_date"]) in have:
+                continue
+            bits = [
+                f"{v['broker']} ({v['report_date'] or 'undated'}): {v.get('rating') or 'rating not found'}"
+            ]
+            if v.get("price_target"):
+                pt = f"PT ${v['price_target']:,.0f}"
+                if v.get("prior_price_target"):
+                    pt += f" (from ${v['prior_price_target']:,.0f})"
+                if isinstance(price, (int, float)) and price > 0:
+                    pt += f", {v['price_target'] / price - 1:+.0%} vs your share price"
+                bits.append(pt)
+            method = v.get("valuation_method") or ""
+            if method:
+                m = method
+                if v.get("multiple"):
+                    m += f" {v['multiple']:g}x"
+                if v.get("multiple_basis"):
+                    m += f" on {v['multiple_basis']}"
+                bits.append(m)
+            if v.get("wacc"):
+                bits.append(f"WACC {v['wacc']:.1%}")
+            if v.get("terminal_growth"):
+                bits.append(f"terminal growth {v['terminal_growth']:.1%}")
+            missing = [k for k in ("price_target", "valuation_method") if not v.get(k)]
+            note = f" Not found in the text: {', '.join(missing).replace('_', ' ')}." if missing else ""
+            if method and not v.get("multiple") and "DCF" not in method:
+                note += " The multiple itself was not readable (check the page)."
+            proposals.append(
+                Proposal(
+                    agent_id=self.agent_id,
+                    target_path="street_views[]",
+                    proposed_value={
+                        k: v.get(k)
+                        for k in (
+                            "broker",
+                            "report_date",
+                            "doc_id",
+                            "doc_title",
+                            "rating",
+                            "rating_norm",
+                            "price_target",
+                            "prior_price_target",
+                            "valuation_method",
+                            "multiple",
+                            "multiple_basis",
+                            "wacc",
+                            "terminal_growth",
+                            "exit_multiple",
+                            "page",
+                            "quote",
+                            "risks",
+                        )
+                    },
+                    rationale="; ".join(bits) + "." + note,
+                    evidence=[_evidence(v)],
+                    claim_type=ClaimType.CONSENSUS,
+                    confidence=0.75 if not missing else 0.5,
+                )
+            )
+        return proposals
+
+
+register_extra(DocKpiAgent())
+register_extra(StreetForecastAgent())
+register_extra(BrokerValuationAgent())
