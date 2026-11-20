@@ -564,7 +564,20 @@ def bridge_proposals(
         dil["sbc_dilution"] = sb.sbc_dilution(sbc, price, dil["diluted"])
     periods = sorted({str(i.get("period")) for i in items if i.get("period")})
     proposed = {k: v for k, v in current.items() if k != "items"}
-    proposed["items"] = [{**i, "include": i.get("include", True)} for i in items]
+    debt_src = str(
+        (((forecast.get("schedules") or {}).get("base") or {}).get("sources") or {}).get("debt", "")
+    )
+    in_debt = "lease" in debt_src.lower()  # the model's debt tag already includes finance leases
+    proposed["items"] = [
+        {
+            **i,
+            "include": False,
+            "note": "Already in the model's debt (" + debt_src.split(";")[0] + "): not subtracted again.",
+        }
+        if in_debt and i.get("key") == "finance_leases"
+        else {**i, "include": i.get("include", True)}
+        for i in items
+    ]
     if dil.get("diluted"):
         proposed["diluted_shares"] = round(dil["diluted"], 3)
         proposed["dilution"] = dil

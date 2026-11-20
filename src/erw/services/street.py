@@ -28,6 +28,7 @@ class StreetData:
     rows: list[dict[str, Any]] = field(default_factory=list)
     views: list[dict[str, Any]] = field(default_factory=list)
     sources: list[str] = field(default_factory=list)  # what was consulted, for the footer
+    peer_rows: list[dict[str, Any]] = field(default_factory=list)  # peers' estimates (terminal export)
 
     @property
     def empty(self) -> bool:
@@ -193,7 +194,9 @@ def load(
         data.sources.append(f"Capital IQ export ({ciq.get('filename')}, as of {ciq.get('as_of')})")
     term = load_terminal(ticker, street_base)
     if term:
-        data.rows += list(term.get("rows") or [])  # peer rows carry "peer" and are ignored by the chips
+        rows = list(term.get("rows") or [])
+        data.rows += [r for r in rows if not r.get("peer")]
+        data.peer_rows += [r for r in rows if r.get("peer")]
         data.views += list(term.get("views") or [])
         what = f"{term.get('source')} export ({term.get('filename')}, as of {term.get('as_of')})"
         data.sources.append(what)

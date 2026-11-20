@@ -218,6 +218,7 @@ HISTORY_FIELDS: list[tuple[str, str, str]] = [
     ("p_ffo", "P/FFO NTM", "REITs: price / BEST FFO per share (BF)"),
     ("ev_fcf", "EV/FCF NTM", "EV / BEST_ESTIMATE_FCF (BF)"),
 ]
+STREET_UNITS = {"$m": "usd_m", "$": "usd", "%": "pct", "pct": "pct", "x": "x"}  # the Street row units
 HISTORY_TO_METHOD = {
     "pe": "pe",
     "ev_ebitda": "ev_ebitda",
@@ -628,12 +629,19 @@ def parse(data: bytes, filename: str, ticker: str = "") -> dict[str, Any]:
                 "price_target_high": company.get("target_price_high"),
                 "price_target_low": company.get("target_price_low"),
                 "n": company.get("n_analysts"),
+                "median": None,
+                "low": company.get("target_price_low"),
+                "high": company.get("target_price_high"),
+                "n_analysts": company.get("n_analysts"),
+                "rating": None,
+                "valuation_method": None,
+                "quote": "",
             }
         )
     for key, unit in (("beta_adjusted", "x"), ("bond_yield", "pct")):
         if company.get(key) is not None:
             metric = "beta" if key == "beta_adjusted" else "cost_of_debt"
-            rows.append(_row(label, filename, as_of, metric, "any", company[key], unit))
+            rows.append(_row(label, filename, as_of, metric, "", company[key], unit))
     return {
         "errors": errors,
         "warnings": warnings,
@@ -663,7 +671,7 @@ def _row(
         "metric": metric,
         "period": period,
         "value": value,
-        "unit": unit,
+        "unit": STREET_UNITS.get(unit, unit),
         "page": "",
         "quote": "",
     }

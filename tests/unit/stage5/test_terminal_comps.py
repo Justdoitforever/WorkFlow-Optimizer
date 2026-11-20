@@ -160,7 +160,10 @@ def test_import_stores_and_feeds_street(tmp_path):
     with pytest.raises(ValueError):
         street.import_terminal("NVDA", filled("AMD"), "x.xlsx", base=tmp_path)
     data = street.load("NVDA", use_yahoo=False, street_base=tmp_path)
-    assert any(r.get("peer") == "AMD" for r in data.rows)
+    assert not any(r.get("peer") for r in data.rows)
+    assert any(r.get("peer") == "AMD" for r in data.peer_rows)
+    eps = next(r for r in data.rows if r["metric"] == "eps")
+    assert eps["unit"] == "usd" and data.views[0]["n_analysts"] is None
     assert any("Bloomberg export" in s for s in data.sources)
 
 
