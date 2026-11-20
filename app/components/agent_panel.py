@@ -150,6 +150,40 @@ def short(value: Any, n: int = 220) -> str:
     return text if len(text) <= n else text[: n - 1] + "…"
 
 
+def _label(key: str) -> str:
+    """``item_id`` -> ``Item id``: field names as words."""
+    text = key.replace("_", " ").strip()
+    return text[:1].upper() + text[1:]
+
+
+def _inline(value: Any, n: int = 160) -> str:
+    """One value as plain text: lists joined with commas, records as ``key: value · ...``."""
+    if isinstance(value, dict):
+        parts = [f"{_label(k)}: {_inline(v, n)}" for k, v in value.items() if v not in (None, "", [], {})]
+        return " · ".join(parts)
+    if isinstance(value, list):
+        return ", ".join(_inline(v, n) for v in value)
+    text = str(value)
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def value_view(value: Any) -> html.Div:
+    """A proposed value as readable fields instead of raw JSON: a record becomes label/value rows (a
+    list of records, such as ``sources``, gets one line per record); anything else stays one line."""
+    if not isinstance(value, dict):
+        return html.Div(short(value), className="erw-ap-value", title=short(value, 3000))
+    rows: list[Any] = []
+    for key, v in value.items():
+        if v in (None, "", [], {}):
+            continue
+        if isinstance(v, list) and any(isinstance(x, dict) for x in v):
+            shown: Any = html.Ol([html.Li(_inline(x)) for x in v], className="erw-ap-fields-list")
+        else:
+            shown = _inline(v)
+        rows += [html.Dt(_label(key)), html.Dd(shown)]
+    return html.Dl(rows, className="erw-ap-fields", title=short(value, 3000))
+
+
 # ------------------------------------------------------------------ layout
 def _btn(kind: str, stage: StageId, label: str, icon: str, color: str = "outline-secondary") -> dbc.Button:
     return dbc.Button(
@@ -388,14 +422,10 @@ def card(stage: StageId, p: Proposal, payload: dict[str, Any]) -> html.Div:
         ],
         className="erw-ap-head",
     )
-    value = html.Div(
-        short(
-            p.proposed_value
-            if p.decision is None
-            else (p.final_value if p.final_value is not None else p.proposed_value)
-        ),
-        className="erw-ap-value",
-        title=short(p.proposed_value, 3000),
+    value = value_view(
+        p.proposed_value
+        if p.decision is None
+        else (p.final_value if p.final_value is not None else p.proposed_value)
     )
     rationale = html.Div(p.rationale, className="erw-ap-why") if p.rationale else None
     actions = None

@@ -60,3 +60,13 @@
 .erw-ap-table td { padding: 2px 4px; min-width: 90px; }
 .erw-ap-ask { margin-top: 12px; font-size: 13px; }
 .erw-ap-ask > summary { cursor: pointer; color: var(--erw-muted); font-weight: 600; }
+
+/* A proposed record shown as label/value rows instead of raw JSON (agent_panel.value_view). */
+.erw-ap-fields {
+  display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 14px;
+  margin: 8px 0 0; font-size: 13.5px;
+}
+.erw-ap-fields dt { color: var(--erw-muted); font-weight: 500; }
+.erw-ap-fields dd { margin: 0; color: var(--erw-ink); word-break: break-word; }
+.erw-ap-fields-list { margin: 0; padding-left: 18px; }
+.erw-ap-fields-list li { margin-bottom: 2px; }
