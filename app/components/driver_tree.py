@@ -85,6 +85,26 @@ def street_values(run_id: str | None) -> dict[str, dict[str, dict[str, Any]]]:
     return out
 
 
+def street_keys(stored: str, label: str, segment: bool = False) -> list[str]:
+    """Keys to look a driver up under in the uploaded-documents store, current key rules first. The key saved
+    in the tree when it was proposed can go stale when research_docs refines its rules (it re-keys stored
+    documents on read), so the key is also recomputed from the line's label."""
+    keys: list[str] = []
+    try:
+        if segment:
+            from erw.ingest.research_extract import segment_slug
+
+            keys.append(f"seg.{segment_slug(label)}")
+        elif stored.startswith(("kpi.", "fin.")):
+            from erw.ingest.kpi_vocab import canonical
+
+            keys.append(canonical(label))
+    except Exception:  # noqa: BLE001 - Street values are optional
+        pass
+    keys.append(stored)
+    return [k for k in dict.fromkeys(keys) if k]
+
+
 # ------------------------------------------------------------------ grid rows (pure, tested)
 def grid(
     tree: dict[str, Any], case: str, periods: list[str], street: dict[str, Any] | None = None
@@ -99,7 +119,8 @@ def grid(
     result = dt.run(tree, case, periods)
     rows: list[dict[str, Any]] = []
 
-    def add_street(metric: str, unit: str, label: str) -> None:
+    def add_street(keys: list[str], unit: str, label: str) -> None:
+        metric = next((k for k in keys if street.get(k)), "")
         s = street.get(metric) or {}
         if not s:
             return
@@ -134,7 +155,19 @@ def grid(
             row[p] = _shown(v, unit)
         rows.append(row)
         if n.get("street_metric"):
-            add_street(n["street_metric"], unit, n.get("label") or n["key"])
+            src = next(
+                (
+                    x
+                    for x in (tree.get("series") or {}).values()
+                    if x.get("street_metric") == n["street_metric"]
+                ),
+                {},
+            )
+            add_street(
+                street_keys(n["street_metric"], str(src.get("label") or n.get("label") or "")),
+                unit,
+                n.get("label") or n["key"],
+            )
     rev_series = (tree.get("series") or {}).get("revenue") or {}
     rev_row: dict[str, Any] = {
         "key": "revenue",
@@ -149,7 +182,12 @@ def grid(
         rev_row[p] = _shown(result.revenue.get(p), "usd_m")
     rows.append(rev_row)
     if rev_series.get("street_metric"):
-        add_street(rev_series["street_metric"], "usd_m", str(tree.get("label")))
+        segment = str(tree.get("target") or "").startswith(dt.SEG_PREFIX)
+        add_street(
+            street_keys(rev_series["street_metric"], str(tree.get("label") or ""), segment),
+            "usd_m",
+            str(tree.get("label")),
+        )
     growth = dt.growth_path(result, tree.get("base_label") or "base", periods) if result.complete else None
     g_row: dict[str, Any] = {
         "key": "growth_out",

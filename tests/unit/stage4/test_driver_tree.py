@@ -500,3 +500,18 @@ def test_an_incomplete_tree_releases_its_row():
     new, _ = panel.edit(out, "base", "add", key, 1, "Seats")
     new, _ = panel.edit(new, "base", "formula", key, "seats * 2")
     assert _row(recalc(new), "base", target)["method"] == dt.RELEASED
+
+
+def test_street_rows_follow_the_current_key_rules_not_the_saved_key():
+    from erw.ingest.research_extract import segment_slug
+
+    payload, trees = propose(segmented_company())
+    out = accept(payload, trees)
+    tree = copy.deepcopy(out["schedules"]["driver_trees"][trees[0].proposed_value["key"]])
+    tree["series"]["revenue"]["street_metric"] = "seg.an_old_slug"  # saved under an older rule
+    periods = out["schedules"]["base"]["periods"]
+    live = f"seg.{segment_slug(tree['label'])}"
+    street = {live: {dt.fy(periods[0]): {"median": 999.0, "n": 2, "brokers": {"A": 998.0, "B": 1000.0}}}}
+    rows, _cols = panel.grid(tree, "base", periods, street)
+    srow = next(r for r in rows if r["kind"] == "street")
+    assert srow[periods[0]] == 999.0 and "A, B" in srow["method"]
