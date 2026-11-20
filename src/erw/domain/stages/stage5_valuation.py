@@ -43,6 +43,8 @@ class ValuationView(BaseModel):
     multiple_bands: dict[str, Any] = Field(default_factory=dict)  # history mean +-1 sd per multiple
     scenarios: dict[str, Any] = Field(default_factory=dict)  # bull / base / bear with named drivers
     market_data: dict[str, Any] = Field(default_factory=dict)  # imported terminal data, labelled
+    # football-field rows that are not valuation methods: broker targets, consensus target, 52-week range
+    football_extra: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ValuationStage(StageSpec):

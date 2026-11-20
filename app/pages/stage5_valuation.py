@@ -36,6 +36,7 @@ from app.components import valuation_charts as charts
 from app.components.stage_panel import pid
 from app.services import session_factory, workflow
 from erw.domain.models import StageId
+from erw.engine import comps as cp
 from erw.engine import consensus as cons
 from erw.engine import discount as disc
 from erw.engine import methods as mt
@@ -229,6 +230,7 @@ def form_values(payload: dict[str, Any], forecast: dict[str, Any]) -> dict[str, 
         "peers": [dict(p) for p in inp.get("peers") or []],
         "overrides": override_rows(payload),
         **target_form(inp),
+        "peer_set": [dict(p) for p in inp.get("peer_set") or []],
     }
 
 
@@ -309,6 +311,7 @@ def inputs_from_form(f: dict[str, Any], forecast: dict[str, Any] | None = None) 
         r["check"]: r["reason"].strip() for r in f.get("overrides") or [] if (r.get("reason") or "").strip()
     }
     inp.update(target_inputs(f))
+    inp["peer_set"] = [dict(p) for p in f.get("peer_set") or [] if isinstance(p, dict)]
     return inp
 
 
@@ -484,6 +487,20 @@ def football_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
                 "high": vals.get("upside"),
             }
         )
+    for r in payload.get("football_field") or []:
+        if isinstance(r, dict) and r.get("kind") == "method" and r.get("mid") is not None:
+            rows.append(
+                {
+                    "label": r.get("label") or r.get("method"),
+                    "base": r["mid"],
+                    "low": r.get("low"),
+                    "high": r.get("high"),
+                }
+            )
+    for r in payload.get("football_extra") or []:
+        if r.get("mid") is not None or r.get("low") is not None:
+            mid = r.get("mid") if r.get("mid") is not None else (r["low"] + r["high"]) / 2
+            rows.append({"label": r.get("label"), "base": mid, "low": r.get("low"), "high": r.get("high")})
     ff = {r.get("case"): r for r in payload.get("football_field") or [] if isinstance(r, dict)}
     if ff.get("base", {}).get("blended") is not None:
         rows.append(
@@ -935,6 +952,24 @@ def results(payload: dict[str, Any], case: str = "base") -> Any:
             if pt
             else None,
             _section(
+                "Peer comps",
+                "bi-people",
+                [comps_view(payload)],
+                "Stage 2 peers: trailing results from their 10-K filings; forward multiples and estimates "
+                "from the terminal export (source and date shown). The line is the peers' multiple against "
+                "growth; the diamond is the multiple implied at this company's growth.",
+            )
+            if payload.get("comps")
+            else None,
+            _section(
+                "Multiple history",
+                "bi-graph-up",
+                [bands_view(payload)],
+                "Forward multiple over time with its mean and ±1 standard deviation (terminal export).",
+            )
+            if payload.get("multiple_bands")
+            else None,
+            _section(
                 "Football field",
                 "bi-bar-chart-steps",
                 [
@@ -983,6 +1018,171 @@ def results(payload: dict[str, Any], case: str = "base") -> Any:
                 "A failing check blocks approval unless you give an override reason in the inputs above.",
             ),
         ]
+    )
+
+
+def _x(v: Any, unit: str = "x") -> str:
+    if not isinstance(v, int | float):
+        return "–"
+    return f"{v:.1%}" if unit == "%" else f"{v:,.1f}x"
+
+
+def comps_view(payload: dict[str, Any]) -> Any:
+    import plotly.graph_objects as go
+
+    c = payload.get("comps") or {}
+    rows = c.get("rows") or []
+    cols = [
+        ("pe_ntm", "P/E NTM", "x"),
+        ("ev_ebitda_ntm", "EV/EBITDA", "x"),
+        ("ev_sales_ntm", "EV/Sales", "x"),
+        ("p_b", "P/B", "x"),
+        ("revenue_growth", "Rev. growth", "%"),
+        ("eps_growth", "EPS growth", "%"),
+        ("ebitda_margin", "EBITDA margin", "%"),
+        ("roe", "ROE", "%"),
+    ]
+    cols = [x for x in cols if any(isinstance(r.get(x[0]), int | float) for r in rows)]
+    head = html.Thead(
+        html.Tr(
+            [html.Th("Peer"), *[html.Th(lbl, className="erw-num") for _, lbl, _ in cols], html.Th("Source")]
+        )
+    )
+    body = [
+        html.Tr(
+            [
+                html.Td(r["ticker"] + ("" if r.get("in_stage2", True) else " (not a Stage 2 peer)")),
+                *[html.Td(_x(r.get(k), u), className="erw-num") for k, _, u in cols],
+                html.Td("; ".join(x for x in r.get("sources") or [] if x), className="erw-muted"),
+            ]
+        )
+        for r in rows
+    ]
+    stats = c.get("stats") or {}
+    med = {s["column"]: s["median"] for s in stats.values()}
+    body.append(
+        html.Tr(
+            [
+                html.Td("Median"),
+                *[html.Td(_x(med.get(k)) if u == "x" else "", className="erw-num") for k, _, u in cols],
+                html.Td(""),
+            ],
+            className="erw-strong",
+        )
+    )
+    pt = payload.get("price_target") or {}
+    method = (
+        pt.get("method")
+        if pt.get("method") in (c.get("fits") or {})
+        else next(iter(c.get("fits") or {}), None)
+    )
+    fit = (c.get("fits") or {}).get(method or "") or {}
+    graph = None
+    if fit.get("points"):
+        xs = [p["x"] for p in fit["points"]]
+        fig = go.Figure(
+            go.Scatter(
+                x=xs,
+                y=[p["y"] for p in fit["points"]],
+                mode="markers+text",
+                text=[p["ticker"] for p in fit["points"]],
+                textposition="top center",
+                marker={"size": 9, "color": charts.SERIES_1},
+                name="Peers",
+            )
+        )
+        if fit.get("slope") is not None:
+            lo, hi = min(xs + [fit.get("x0") or xs[0]]), max(xs + [fit.get("x0") or xs[0]])
+            fig.add_trace(
+                go.Scatter(
+                    x=[lo, hi],
+                    y=[fit["intercept"] + fit["slope"] * lo, fit["intercept"] + fit["slope"] * hi],
+                    mode="lines",
+                    line={"color": charts.MUTED, "dash": "dash"},
+                    name="Fit",
+                )
+            )
+        if fit.get("implied") is not None:
+            fig.add_trace(
+                go.Scatter(
+                    x=[fit["x0"]],
+                    y=[fit["implied"]],
+                    mode="markers+text",
+                    text=[f"{c.get('company', {}).get('ticker', '')} implied {fit['implied']:.1f}x"],
+                    textposition="bottom center",
+                    marker={"size": 12, "symbol": "diamond", "color": charts.DOWN},
+                )
+            )
+        charts._layout(fig, 320, fit.get("x_label", ""), mt.METHODS.get(method or "", (method,))[0])
+        fig.update_xaxes(tickformat=".0%" if fit.get("x") != "roe" else ".0%")
+        r2 = f" R² {fit['r2']:.2f}," if fit.get("r2") is not None else ""
+        note = (
+            f"{mt.METHODS.get(method or '', (method,))[0]} on {fit.get('x_label', '').lower()}:{r2} "
+            f"slope {fit.get('slope') or 0:.1f}; implied {_x(fit.get('implied'))} at "
+            f"{_x(fit.get('x0'), '%')}."
+            if fit.get("slope") is not None
+            else fit.get("note", "")
+        )
+        graph = html.Div(
+            [dcc.Graph(figure=fig, config={"displayModeBar": False}), html.Small(note, className="erw-hint")]
+        )
+    return html.Div(
+        [
+            html.Small(f"Forward data: {c.get('source', '')}", className="erw-hint d-block mb-1"),
+            html.Div(
+                dbc.Table([head, html.Tbody(body)], size="sm", className="erw-fin"),
+                className="table-responsive",
+            ),
+            graph,
+        ]
+    )
+
+
+def bands_view(payload: dict[str, Any]) -> Any:
+    import plotly.graph_objects as go
+
+    bands = payload.get("multiple_bands") or {}
+    pt = payload.get("price_target") or {}
+    tabs = []
+    for m, b in bands.items():
+        fig = go.Figure(
+            go.Scatter(x=b["dates"], y=b["values"], mode="lines", line={"color": charts.SERIES_1}, name=m)
+        )
+        for y, dash, lbl in (
+            (b["mean"], "solid", "mean"),
+            (b["plus1"], "dash", "+1σ"),
+            (b["minus1"], "dash", "−1σ"),
+        ):
+            fig.add_hline(
+                y=y,
+                line_dash=dash,
+                line_color=charts.MUTED,
+                annotation_text=f"{lbl} {y:.1f}x",
+                annotation_position="right",
+            )
+        if pt.get("method") == m and isinstance(pt.get("multiple"), int | float):
+            fig.add_hline(
+                y=pt["multiple"],
+                line_color=charts.DOWN,
+                annotation_text=f"target {pt['multiple']:.1f}x",
+                annotation_position="left",
+            )
+        charts._layout(fig, 280, "", "x")
+        z = f", now {b['z']:+.1f}σ from the mean" if b.get("z") is not None else ""
+        tabs.append(
+            dbc.Tab(
+                [
+                    dcc.Graph(figure=fig, config={"displayModeBar": False}),
+                    html.Small(
+                        f"{len(b['values'])} observations{z}. {b.get('source', '')}", className="erw-hint"
+                    ),
+                ],
+                label=mt.METHODS.get(m, (m,))[0],
+                tab_id=m,
+            )
+        )
+    return dbc.Tabs(
+        tabs, active_tab=pt.get("method") if pt.get("method") in bands else next(iter(bands), None)
     )
 
 
@@ -1319,6 +1519,33 @@ def target_panel() -> html.Div:
         "bi-bullseye",
         [
             dcc.Store(id=f"{P}-method-store"),
+            dcc.Store(id=f"{P}-peer-set"),
+            html.Div(
+                [
+                    dcc.Upload(
+                        html.Span(
+                            [html.I(className="bi bi-upload"), "Import terminal export"],
+                            className="erw-street-chip",
+                            title="The filled template (Bloomberg, Capital IQ or FactSet): consensus, peers, "
+                            "multiple history, beta, ratings. Checked, then kept on this computer only.",
+                        ),
+                        id=f"{P}-term-upload",
+                        accept=".xlsx,.xlsm",
+                        multiple=False,
+                    ),
+                    html.Span(
+                        [html.I(className="bi bi-download"), "Template"],
+                        id=f"{P}-term-template",
+                        n_clicks=0,
+                        className="erw-street-chip",
+                        role="button",
+                        title="Excel template: the Bloomberg / Capital IQ / FactSet field for each column",
+                    ),
+                    dcc.Download(id=f"{P}-term-dl"),
+                    html.Small(id=f"{P}-term-status", className="erw-muted"),
+                ],
+                className="d-flex gap-2 align-items-center flex-wrap mb-2",
+            ),
             html.Div(id=f"{P}-method-view", className="mb-2"),
             dbc.Row(
                 [
@@ -1804,12 +2031,132 @@ def street_targets(payload: dict[str, Any], views: list[dict[str, Any]], as_of: 
     )
 
 
+# ------------------------------------------------------------------ market data around the valuation
+def market_blocks(
+    inherited: dict[str, Any],
+    peer_set: list[dict[str, Any]] | None,
+    terminal: dict[str, Any] | None = None,
+    views: list[dict[str, Any]] | None = None,
+    price_range: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Peer comps, multiple bands, the imported terminal data and the football-field rows that are not
+    valuation methods (broker targets, consensus target, 52-week range). Pure: the caller loads the data."""
+    forecast = inherited.get(StageId.FORECAST.key) or {}
+    business = inherited.get(StageId.BUSINESS.key) or {}
+    ticker = str(((inherited.get(StageId.BRIEF.key) or {}).get("company") or {}).get("ticker") or "").upper()
+    stage2 = [str(p.get("ticker") or "") for p in business.get("peers") or [] if p.get("ticker")]
+    out: dict[str, Any] = {}
+    comps = cp.build(terminal, peer_set, forecast, ticker, stage2)
+    if comps["rows"]:
+        out["comps"] = comps
+    bands = cp.bands(terminal, ticker)
+    if bands:
+        out["multiple_bands"] = bands
+    if terminal:
+        out["market_data"] = {
+            k: terminal.get(k)
+            for k in ("source", "as_of", "filename", "company", "consensus", "fiscal_years")
+        }
+    extra: list[dict[str, Any]] = []
+    pts = [
+        float(v["price_target"])
+        for v in views or []
+        if isinstance(v, dict)
+        and isinstance(v.get("price_target"), int | float)
+        and not v.get("peer")
+        and v.get("source_kind") != "aggregator"
+    ]
+    if pts:
+        pts.sort()
+        extra.append(
+            {
+                "kind": "broker",
+                "label": f"Broker price targets ({len(pts)})",
+                "low": pts[0],
+                "high": pts[-1],
+                "mid": pts[len(pts) // 2],
+            }
+        )
+    for v in views or []:
+        if isinstance(v, dict) and v.get("source_kind") == "aggregator" and v.get("price_target"):
+            extra.append(
+                {
+                    "kind": "consensus",
+                    "label": f"{v.get('broker')} target ({v.get('report_date', '')})",
+                    "mid": v["price_target"],
+                    "low": v.get("price_target_low"),
+                    "high": v.get("price_target_high"),
+                }
+            )
+    if price_range and price_range.get("low") and price_range.get("high"):
+        extra.append(
+            {
+                "kind": "52w",
+                "label": "52-week range",
+                "low": price_range["low"],
+                "high": price_range["high"],
+                "mid": price_range.get("last"),
+                "source": price_range.get("source", ""),
+            }
+        )
+    if extra:
+        out["football_extra"] = extra
+    return out
+
+
+def load_market(inherited: dict[str, Any], run_id: str | None, peer_set: Any) -> dict[str, Any]:
+    """market_blocks with the data loaded: terminal snapshot, Street views, 52-week range (cached)."""
+    from erw.ingest import market_data as md
+    from erw.services import street
+
+    ticker = str(((inherited.get(StageId.BRIEF.key) or {}).get("company") or {}).get("ticker") or "").upper()
+    if not ticker:
+        return {}
+    terminal = street.load_terminal(ticker)
+    try:
+        views = street_chip.for_run(run_id).views
+    except Exception:  # noqa: BLE001 - Street data is optional
+        views = []
+    rng = None
+    try:
+        h = md.price_history(ticker, "1y", "1d")
+        if h and h.get("points"):
+            closes = [c for _, c in h["points"]]
+            rng = {"low": min(closes), "high": max(closes), "last": h.get("last"), "source": h["source"]}
+    except Exception:  # noqa: BLE001 - offline
+        rng = None
+    return market_blocks(inherited, peer_set if isinstance(peer_set, list) else [], terminal, views, rng)
+
+
 # ------------------------------------------------------------------ live recompute (pure, tested)
+def terminal_status(snap: dict[str, Any] | None) -> str:
+    if not snap:
+        return "No terminal export for this company yet."
+    parts = []
+    if snap.get("consensus"):
+        parts.append(f"{len(snap['consensus'])} consensus metrics")
+    if snap.get("peers"):
+        parts.append(f"{len(snap['peers'])} peers")
+    if snap.get("history"):
+        n = sum(len(v) for v in snap["history"].values())
+        parts.append(f"{n} multiple histories")
+    if (snap.get("company") or {}).get("beta_adjusted"):
+        parts.append("beta")
+    warn = f" Check: {' '.join(snap.get('warnings') or [])}" if snap.get("warnings") else ""
+    return (
+        f"{snap.get('source')} export as of {snap.get('as_of')} ({snap.get('filename')}): "
+        + ", ".join(parts)
+        + "."
+        + warn
+    )
+
+
 def recompute(
     form: dict[str, Any],
     payload: dict[str, Any],
     forecast: dict[str, Any],
     prev: dict[str, Any] | None = None,
+    market: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
     """The draft payload with the valuation recomputed from the form, or None when nothing changed.
 
@@ -1818,7 +2165,7 @@ def recompute(
     if not forecast:
         return None, "No approved forecast: approve Stage 4 first."
     out = val.compute(forecast, inputs_from_form(form, forecast), prev)
-    merged = {**payload, **out}
+    merged = {**payload, **out, **(market or {})}
     fails = sum(c["status"] == "fail" for c in out["checks"])
     msg = (
         f"Updated. {fails} check{'s' if fails != 1 else ''} failing."
@@ -1860,6 +2207,7 @@ FORM_IDS = [
     ("pt-cross", "data"),
     ("industry", "data"),
     ("sotp", "data"),
+    ("peer-set", "data"),
 ]
 FORM_KEYS = [
     "price",
@@ -1890,6 +2238,7 @@ FORM_KEYS = [
     "pt_cross",
     "industry",
     "sotp",
+    "peer_set",
 ]
 
 
@@ -1987,7 +2336,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         except Exception:  # bridge is optional; never block the calculation on it
             prev = None
         out = val.compute(forecast, inputs_from_form(form, forecast), prev)
-        merged = {**payload, **out}
+        merged = {**payload, **out, **load_market(inherited, run_id, form.get("peer_set"))}
         fails = sum(c["status"] == "fail" for c in out["checks"])
         msg = (
             f"Calculated. {fails} check{'s' if fails != 1 else ''} failing."
@@ -2028,7 +2377,8 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             prev = None
         payload = load(payload_text)
         try:
-            merged, msg = recompute(form, payload, forecast, prev)
+            market = load_market(inherited, run_id, form.get("peer_set"))
+            merged, msg = recompute(form, payload, forecast, prev, market)
         except Exception as exc:  # noqa: BLE001 - half-typed inputs: show, don't crash
             return no_update, f"Not updated: {exc}", no_update
         if merged is None:
@@ -2077,3 +2427,39 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         return chips, classes, bodies, street_targets(load(payload_text), data.views)
 
     street_chip.register_import(app, P)
+
+    @app.callback(
+        Output(f"{P}-term-status", "children"),
+        Output(f"{P}-street-ver", "data", allow_duplicate=True),
+        Input(f"{P}-term-upload", "contents"),
+        Input("research-run", "value"),
+        State(f"{P}-term-upload", "filename"),
+        State(f"{P}-street-ver", "data"),
+        prevent_initial_call="initial_duplicate",
+    )
+    def _terminal(contents, run_id, filename, ver):  # type: ignore[no-untyped-def]
+        import base64
+
+        from erw.services import street
+
+        ticker = street_chip._run_ticker(run_id)
+        if ctx.triggered_id != f"{P}-term-upload" or not contents:
+            return terminal_status(street.load_terminal(ticker) if ticker else None), no_update
+        try:
+            data = base64.b64decode(contents.split(",", 1)[1])
+            snap = street.import_terminal(ticker, data, filename or "export.xlsx")
+        except Exception as e:  # noqa: BLE001 - a bad file is reported, never raised into the page
+            return f"Not imported ({filename}): {e}", no_update
+        return terminal_status(snap) + " Change any input or press Calculate to use it.", (ver or 0) + 1
+
+    @app.callback(
+        Output(f"{P}-term-dl", "data"),
+        Input(f"{P}-term-template", "n_clicks"),
+        prevent_initial_call=True,
+    )
+    def _template(n):  # type: ignore[no-untyped-def]
+        from erw.ingest.terminal_export import make_template
+
+        if not n:
+            return no_update
+        return dcc.send_bytes(make_template(), "terminal_export_template.xlsx")

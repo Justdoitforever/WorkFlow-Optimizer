@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from erw.ingest import street_ciq, street_yahoo
+from erw.ingest import street_ciq, street_yahoo, terminal_export
 
 # Where the uploaded-documents extractor publishes ``broker_estimates(ticker, run_id) -> (rows, views)``
 # (or a dict with "estimates" and "views"). First module found wins.
@@ -124,6 +124,46 @@ def remove_ciq(ticker: str, base: Path | None = None) -> bool:
     return False
 
 
+def _terminal_file(ticker: str, base: Path | None = None) -> Path:
+    return (base or street_dir()) / f"terminal_{ticker.strip().upper()}.json"
+
+
+def import_terminal(ticker: str, data: bytes, filename: str, base: Path | None = None) -> dict[str, Any]:
+    """Parse a filled terminal-export template (Bloomberg / Capital IQ / FactSet) and keep it as this
+    company's snapshot (replaces the last one). Raises ValueError with the reasons when it is refused."""
+    if not ticker:
+        raise ValueError("This run has no ticker.")
+    parsed = terminal_export.parse(data, filename, ticker)
+    if parsed.get("errors"):
+        raise ValueError(" ".join(parsed["errors"]))
+    parsed["ticker"] = ticker.strip().upper()
+    path = _terminal_file(ticker, base)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(parsed, indent=1, default=str), encoding="utf-8")
+    clear_memo()
+    return parsed
+
+
+def load_terminal(ticker: str, base: Path | None = None) -> dict[str, Any] | None:
+    path = _terminal_file(ticker, base)
+    if not ticker or not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def remove_terminal(ticker: str, base: Path | None = None) -> bool:
+    path = _terminal_file(ticker, base)
+    if path.is_file():
+        path.unlink()
+        clear_memo()
+        return True
+    return False
+
+
 def load(
     ticker: str,
     run_id: str | None = None,
@@ -151,6 +191,12 @@ def load(
         data.rows += list(ciq.get("rows") or [])
         data.views += list(ciq.get("views") or [])
         data.sources.append(f"Capital IQ export ({ciq.get('filename')}, as of {ciq.get('as_of')})")
+    term = load_terminal(ticker, street_base)
+    if term:
+        data.rows += list(term.get("rows") or [])  # peer rows carry "peer" and are ignored by the chips
+        data.views += list(term.get("views") or [])
+        what = f"{term.get('source')} export ({term.get('filename')}, as of {term.get('as_of')})"
+        data.sources.append(what)
     if use_yahoo and street_yahoo.enabled():
         if cache_dir is None:
             from erw.config import settings

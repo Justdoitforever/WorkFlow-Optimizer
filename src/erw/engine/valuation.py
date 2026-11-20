@@ -141,6 +141,7 @@ DEFAULT_INPUTS: dict[str, Any] = {
     },
     "industry": {},  # industry-only inputs: cap_rate, gains_on_sale, cet1_ratio, ...
     "sotp": [],  # [{segment, metric, metric_value, multiple, basis}]
+    "peer_set": [],  # Stage 2 peers' SEC fundamentals (erw.ingest.peer_fundamentals), from the agent
 }
 
 

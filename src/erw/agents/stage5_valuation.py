@@ -49,6 +49,7 @@ RateFetcher = Callable[[date], "RateQuote | None"]
 SicFetcher = Callable[[dict[str, Any]], "tuple[str, str] | None"]
 # brief -> (CIK, SEC company facts) or None
 FactsFetcher = Callable[[dict[str, Any]], "tuple[str, dict[str, Any]] | None"]
+PeerFetcher = Callable[[str], "dict[str, Any] | None"]  # ticker -> SEC fundamentals
 
 
 def _get(url: str, timeout: float) -> str | None:
@@ -154,11 +155,13 @@ class ValuationAgent:
         fetch_sic: SicFetcher | None = None,
         fetch_facts: FactsFetcher | None = None,
         market: Any = None,
+        fetch_peer: PeerFetcher | None = None,
     ) -> None:
         self.fetch_rate = fetch_rate or ten_year
         self.fetch_sic = fetch_sic or sec_sic
         self.fetch_facts = fetch_facts or sec_facts
         self.market = market  # None: erw.ingest.market_data (Damodaran, unofficial price history)
+        self.fetch_peer = fetch_peer or sec_peer
 
     def method_proposals(self, ctx: AgentContext, inputs: dict[str, Any]) -> list[Proposal]:
         return method_proposals(ctx, inputs, self.fetch_sic)
@@ -244,6 +247,7 @@ class ValuationAgent:
 
         out += self.method_proposals(ctx, inputs)
         out += bridge_proposals(ctx, inputs, self.fetch_facts)
+        out += peer_proposals(ctx, inputs, self.fetch_peer)
 
         for c in (ctx.current_payload or {}).get("checks") or []:
             if isinstance(c, dict) and c.get("status") == "fail":
@@ -583,6 +587,58 @@ def bridge_proposals(
                     locator=str(i.get("period", "")),
                 )
                 for i in [*items, *dil.get("items", [])][:8]
+            ],
+        )
+    ]
+
+
+def sec_peer(ticker: str) -> dict[str, Any] | None:
+    from erw.ingest.peer_fundamentals import fundamentals
+    from erw.ingest.sec import default_client
+
+    try:
+        client = default_client()
+        m = client.resolve(ticker)
+        return fundamentals(client.companyfacts(m.cik), ticker) if m else None
+    except Exception:  # offline or not an SEC filer
+        return None
+
+
+def peer_proposals(
+    ctx: AgentContext, inputs: dict[str, Any], fetch_peer: PeerFetcher | None
+) -> list[Proposal]:
+    """SEC fundamentals (growth, margins, ROE, net debt) for the approved Stage 2 peers, for the comps table.
+    Forward multiples come from the terminal export."""
+    business = ctx.input.inherited.get(StageId.BUSINESS.key) or {}
+    tickers = [str(p.get("ticker") or "").upper() for p in business.get("peers") or [] if p.get("ticker")]
+    if not tickers or fetch_peer is None:
+        return []
+    have = {str(p.get("ticker")).upper(): p.get("fy_end") for p in inputs.get("peer_set") or []}
+    if set(have) == set(tickers) and all(have.values()):
+        return []
+    rows, missing = [], []
+    for t in tickers:
+        f = fetch_peer(t)
+        if f:
+            rows.append(f)
+        else:
+            missing.append(t)
+    if missing:
+        ctx.notes.append(f"Peers without SEC annual data (foreign filers or private): {', '.join(missing)}.")
+    if not rows:
+        return []
+    return [
+        Proposal(
+            agent_id=ValuationAgent.agent_id,
+            target_path="inputs.peer_set",
+            proposed_value=rows,
+            rationale=f"Latest annual results for the Stage 2 peers ({', '.join(r['ticker'] for r in rows)}) "
+            "from their own 10-K filings: revenue growth, EBITDA and net margins, ROE, net debt. Forward "
+            "multiples come from the terminal export on this page.",
+            confidence=0.85,
+            claim_type=ClaimType.REPORTED_FACT,
+            evidence=[
+                Evidence(source_type="10-K", ref=r["source"], locator=str(r.get("accn", ""))) for r in rows
             ],
         )
     ]
