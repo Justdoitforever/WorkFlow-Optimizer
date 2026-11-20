@@ -128,6 +128,7 @@ class StageWorkflow:
             stage_input.overrides = overrides
         if payload is None:
             payload = prev_out.payload if prev_out else STAGES[stage].empty_payload()
+        payload = STAGES[stage].prepare(payload)
         if prev is not None and prev.status in OPEN:
             prev.status = Status.SUPERSEDED.value
         out = StageOutput(
@@ -158,7 +159,7 @@ class StageWorkflow:
         with self.Session.begin() as s:
             repo = Repository(s)
             row = self._open_draft(repo, run_id, stage)
-            row.payload_json = payload
+            row.payload_json = STAGES[stage].prepare(payload)
             if overrides is not None:
                 row.input_json = {**row.input_json, "overrides": overrides}
             s.flush()
@@ -309,6 +310,7 @@ class StageWorkflow:
         """Analyst edits an approved output: a new approved version; downstream goes STALE."""
         if not note.strip():
             raise WorkflowError("Say what changed and why.")
+        payload = STAGES[stage].prepare(payload)
         issues = STAGES[stage].approval_issues(payload)
         if issues:
             raise WorkflowError("Edit blocked: " + "; ".join(issues))

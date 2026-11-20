@@ -65,8 +65,9 @@ class ViewStage(StageSpec):
     summary = "Recommendation, catalysts, risks, pre-mortem and a report drafted only from approved evidence."
     fields_in = "All approved outputs, consensus (optional)"
     approval_rule = (
-        "Every key question from the brief answered with evidence; zero claims without evidence; every "
-        "number traces to an approved object; disclaimer present."
+        "Every key question you wrote in the brief answered with evidence (default key questions are "
+        "optional); zero claims without evidence; every number traces to an approved object; disclaimer "
+        "present."
     )
     payload_model = ViewOutput
 
@@ -92,8 +93,11 @@ class ViewStage(StageSpec):
         return issues
 
     def context_issues(self, model: ViewOutput, inherited: dict[str, Any]) -> list[str]:
-        """Every key question in the approved brief needs an answer here."""
+        """Every key question the analyst wrote in the approved brief needs an answer here. Default key
+        questions (filled because the brief left them blank) guide the report but do not block it."""
         brief = inherited.get(StageId.BRIEF.key) or {}
+        if "key_questions" in (brief.get("defaults_used") or []):
+            return []
         answered = {norm_question(a.question) for a in model.key_question_answers if a.answer.strip()}
         issues = []
         for q in brief.get("key_questions") or []:

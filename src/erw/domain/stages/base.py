@@ -29,6 +29,10 @@ class StageSpec:
     def empty_payload(self) -> dict[str, Any]:
         return self.payload_model().model_dump(mode="json")
 
+    def prepare(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Normalise a draft payload before it is stored (e.g. fill defaults). Default: unchanged."""
+        return payload
+
     def parse(self, payload: dict[str, Any]) -> BaseModel:
         return self.payload_model.model_validate(payload)
 

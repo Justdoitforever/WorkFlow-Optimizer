@@ -38,8 +38,8 @@ def test_approved_output_becomes_next_inherited_input(wf, run_id):
 
 
 def test_approval_rule_blocks(wf, run_id):
-    wf.create_draft(run_id, StageId.BRIEF)  # empty brief
-    with pytest.raises(WorkflowError, match="decision criteria"):
+    wf.create_draft(run_id, StageId.BRIEF)  # empty brief: everything defaults except the company
+    with pytest.raises(WorkflowError, match="company needs a ticker or CIK"):
         wf.approve(run_id, StageId.BRIEF)
 
 

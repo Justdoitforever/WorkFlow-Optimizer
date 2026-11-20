@@ -41,13 +41,11 @@ def test_full_autofill_flow_keeps_review_gates(wf, runs, client):
     run = runs.start("Nvidia", profile.ticker)
     brief = brief_from_profile(profile)
     assert brief["company"] == {"name": "Nvidia Corp", "ticker": "NVDA", "cik": "0001045810"}
-    assert brief["question"] == "" and brief["decision_criteria"] == []
+    # company only: everything else is a labelled default, so the brief can be approved as is
+    assert brief["question"] == "Is Nvidia Corp (NVDA) attractive to own over the next 12 months?"
+    assert {"question", "key_questions", "decision_rules"} <= set(brief["defaults_used"])
     draft = wf.create_draft(run.run_id, StageId.BRIEF, brief, author=BriefAgent.agent_id)
     assert draft.status == Status.DRAFT  # pre-filled, never approved automatically
-    with pytest.raises(WorkflowError, match="question is empty"):
-        wf.approve(run.run_id, StageId.BRIEF)
-    brief.update(question="Is NVDA a buy?", decision_criteria=["Buy if IRR > 10%", "Sell if DC growth < 20%"])
-    wf.update_draft(run.run_id, StageId.BRIEF, brief)
     wf.approve(run.run_id, StageId.BRIEF)
 
     # Stage 2: EDGAR profile proposed into business_map

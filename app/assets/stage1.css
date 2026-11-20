@@ -1,0 +1,17 @@
+/* Stage 1 brief: company first, everything else optional with defaults (Issue: company-only start). */
+.erw-default-tag {
+  display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 999px; font-size: 11px;
+  font-weight: 600; background: var(--erw-primary-soft); color: var(--erw-primary); vertical-align: middle;
+}
+.erw-optional { border: 1px solid var(--erw-border); border-radius: var(--erw-radius-sm); margin: 0 0 18px; }
+.erw-optional > summary {
+  list-style: none; cursor: pointer; padding: 12px 16px; background: var(--erw-surface-2);
+  border-radius: var(--erw-radius-sm);
+}
+.erw-optional > summary::-webkit-details-marker { display: none; }
+.erw-optional > summary::before { content: "\25B8"; color: var(--erw-muted); margin-right: 8px; }
+.erw-optional[open] > summary::before { content: "\25BE"; }
+.erw-optional[open] > summary { border-bottom: 1px solid var(--erw-border); border-radius: var(--erw-radius-sm) var(--erw-radius-sm) 0 0; }
+.erw-optional > .erw-form-section { padding: 16px 16px 18px; margin: 0; }
+.erw-optional-title { font-weight: 600; color: var(--erw-ink); display: inline-flex; gap: 8px; align-items: center; }
+.erw-optional-note { color: var(--erw-muted); font-size: 12.5px; margin: 6px 0 0 18px; }

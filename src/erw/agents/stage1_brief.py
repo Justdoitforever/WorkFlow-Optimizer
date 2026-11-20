@@ -7,25 +7,18 @@ judgment, not public data.
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date
 from typing import Any
 
 from erw.agents.base import AgentContext, register
 from erw.domain.models import ClaimType, Evidence, Proposal, StageId
-from erw.domain.stages.stage1_brief import suggested_key_questions
+from erw.domain.stages.stage1_brief import apply_defaults
 from erw.ingest.company import CompanyProfile, lookup
 from erw.ingest.sec import SUBMISSIONS_URL, SecClient, SecError, default_client
 
-DEFAULT_DELIVERABLES = [
-    "3-statement model",
-    "Scenario analysis (base / upside / downside)",
-    "DCF valuation",
-    "Comparable-company multiples",
-    "Investment memo",
-]
 AUTOFILL_NOTE = (
-    "Auto-filled from SEC EDGAR (company name, ticker, CIK); as-of date, horizon, deadline and "
-    "deliverables are defaults. Add your research question and decision criteria, then review."
+    "Auto-filled from SEC EDGAR (company name, ticker, CIK). Everything else uses defaults, so the brief "
+    "can be approved as is; a research question, key questions or decision rules add direction."
 )
 
 
@@ -40,20 +33,10 @@ def tidy_name(name: str) -> str:
 
 
 def brief_from_profile(profile: CompanyProfile, today: date | None = None) -> dict[str, Any]:
-    today = today or date.today()
-    return {
-        "question": "",
-        "company": {"name": tidy_name(profile.name), "ticker": profile.ticker, "cik": profile.cik},
-        "as_of_date": today.isoformat(),
-        "horizon": "12 months",
-        "framing": "buy_side",
-        "run_type": "new_idea",
-        "deliverables": list(DEFAULT_DELIVERABLES),
-        "decision_criteria": [],
-        "deadline": (today + timedelta(days=14)).isoformat(),
-        # starting key questions for a new idea; the analyst edits or replaces them before approval
-        "key_questions": suggested_key_questions("new_idea"),
-    }
+    """A complete, approvable brief from the EDGAR identity alone: everything else is a default
+    (see erw.domain.stages.stage1_brief.apply_defaults) the analyst may change for more direction."""
+    company = {"name": tidy_name(profile.name), "ticker": profile.ticker, "cik": profile.cik}
+    return apply_defaults({"question": "", "company": company, "decision_criteria": []}, today)
 
 
 class BriefAgent:

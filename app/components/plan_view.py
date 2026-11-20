@@ -213,11 +213,19 @@ def plan_card(stage: int, inherited: dict[str, Any]) -> Any:
         )
         for q in mine
     ]
-    title = (
-        "Key questions to answer in this report (each needs an evidenced answer before approval)"
-        if stage == StageId.VIEW
-        else "Key questions this stage should answer"
-    )
+    defaults = "key_questions" in (brief.get("defaults_used") or [])
+    if defaults:  # filled because the brief left them blank: guidance, not a gate
+        title = (
+            "Default key questions for this report (optional; set your own in Stage 1 to require answers)"
+            if stage == StageId.VIEW
+            else "Default key questions for this stage (optional guidance)"
+        )
+    else:
+        title = (
+            "Key questions to answer in this report (each needs an evidenced answer before approval)"
+            if stage == StageId.VIEW
+            else "Key questions this stage should answer"
+        )
     return html.Div(
         [
             html.Div([html.I(className="bi bi-question-circle"), title], className="erw-card-title mb-2"),

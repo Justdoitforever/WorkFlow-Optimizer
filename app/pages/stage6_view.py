@@ -20,6 +20,7 @@ from app.components.plan_view import load as load_json
 from app.components.report_view import report_view
 from app.components.stage_panel import pid
 from erw.domain.models import StageId
+from erw.domain.stages.stage1_brief import is_default
 from erw.domain.stages.stage6_view import norm_question
 
 STAGE = StageId.VIEW
@@ -101,12 +102,19 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             for q in key_questions(brief)
             if norm_question(q["question"]) not in answers_by_question(view)
         ]
+        optional = is_default(brief, "key_questions")
         note = (
             html.Div(
                 [
-                    html.I(className="bi bi-exclamation-triangle me-1"),
+                    html.I(
+                        className="bi bi-info-circle me-1" if optional else "bi bi-exclamation-triangle me-1"
+                    ),
                     f"{len(missing)} key question{'s' if len(missing) != 1 else ''} still unanswered; "
-                    "approval is blocked until each has an answer with evidence.",
+                    + (
+                        "these are default questions, so answering them is optional."
+                        if optional
+                        else "approval is blocked until each has an answer with evidence."
+                    ),
                 ],
                 className="erw-plan-note mb-3",
             )

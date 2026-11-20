@@ -21,8 +21,13 @@ from dash import Input, Output, State, ctx, html, no_update
 from app.components.stage_panel import pid
 from erw.domain.models import Framing, RunType, StageId
 from erw.domain.stages import STAGES
-from erw.domain.stages.stage1_brief import SUGGESTED_QUESTIONS, SUGGESTED_RULES
-from erw.services.scorecard import ACTIONS, METRICS, OPS
+from erw.domain.stages.stage1_brief import (
+    SUGGESTED_QUESTIONS,
+    SUGGESTED_RULES,
+    apply_defaults,
+    default_question,
+)
+from erw.services.scorecard import ACTIONS, METRICS, OPS, rule_label
 
 STAGE = StageId.BRIEF
 P = "brief"
@@ -175,7 +180,7 @@ def payload_from_fields(payload_text: str | None, values: list[Any]) -> str:
     ):
         if rows or key in data:  # don't add empty lists to briefs that never had them
             data[key] = rows
-    return json.dumps(data, indent=2, default=str)
+    return json.dumps(apply_defaults(data), indent=2, default=str)
 
 
 def _questions_from(v: dict[str, Any], old: Any) -> list[dict[str, Any]]:
@@ -238,6 +243,7 @@ def suggest(payload_text: str | None) -> str:
 def checklist(payload_text: str | None) -> list[Any]:
     """Approval-rule checklist for the brief, one line per requirement."""
     issues = STAGES[STAGE].approval_issues(_load(payload_text))
+    used = set(_load(payload_text).get("defaults_used") or [])
     checks = [
         ("Question", "question is empty"),
         ("Company ticker or CIK", "company needs a ticker or CIK"),
@@ -255,17 +261,54 @@ def checklist(payload_text: str | None) -> list[Any]:
         # a trailing space means "any issue starting with this", e.g. "key question 2 needs a stage"
         return any(i == match or (match.endswith(" ") and i.startswith(match)) for i in issues)
 
+    default_of = {
+        "Question": "question",
+        "As-of date": "as_of_date",
+        "Horizon": "horizon",
+        "Deadline": "deadline",
+        "At least one deliverable": "deliverables",
+        "At least 2 key questions": "key_questions",
+        "At least 2 decision criteria": "decision_rules",
+    }
     return [
         html.Li(
-            [html.I(className="bi bi-x-circle" if bad(issue) else "bi bi-check-circle-fill"), label],
+            [
+                html.I(className="bi bi-x-circle" if bad(issue) else "bi bi-check-circle-fill"),
+                label,
+                html.Span("default", className="erw-default-tag") if default_of.get(label) in used else None,
+            ],
             className="erw-check-bad" if bad(issue) else "erw-check-ok",
         )
         for label, issue in checks
     ]
 
 
+def defaults_note(payload_text: str | None) -> Any:
+    """One line saying which defaults the brief is using (shown on the optional panel)."""
+    data = _load(payload_text)
+    used = set(data.get("defaults_used") or [])
+    if not used:
+        return html.Span("You've set every field yourself.", className="erw-muted")
+    parts = []
+    if "question" in used:
+        parts.append(f"question “{data.get('question') or default_question(data.get('company'))}”")
+    if "key_questions" in used:
+        n = len(data.get("key_questions") or [])
+        kind = RUN_TYPES.get(RunType(data.get("run_type") or RunType.NEW_IDEA.value), ("research",))[0]
+        parts.append(f"{n} key questions for a {kind.lower()}")
+    if "decision_rules" in used:
+        parts.append("rules: " + "; ".join(rule_label(r) for r in data.get("decision_rules") or []))
+    if used & {"horizon", "as_of_date", "deadline"}:
+        parts.append(
+            f"{data.get('horizon')} horizon, as of {data.get('as_of_date')}, due {data.get('deadline')}"
+        )
+    if "deliverables" in used:
+        parts.append("standard deliverables")
+    return html.Span(["Using defaults: ", "; ".join(parts), "."])
+
+
 # ------------------------------------------------------------------ layout
-def _field(label: str, component: Any, hint: str = "", required: bool = True) -> html.Div:
+def _field(label: str, component: Any, hint: str = "", required: bool = False) -> html.Div:
     children: list[Any] = [
         html.Label(
             [label, html.Span(" *", className="erw-req") if required else None], className="erw-label"
@@ -288,113 +331,21 @@ def _section(title: str, number: int, children: list[Any]) -> html.Div:
 
 
 def work_area() -> html.Div:
-    """The Stage 1 center card body: brief form plus the approval checklist."""
+    """The Stage 1 center card body: company (required), an optional panel for direction, and
+    the approval checklist."""
     return html.Div(
         [
+            html.Div(
+                [
+                    html.I(className="bi bi-lightning-charge"),
+                    "Only the company is needed: the rest of the brief has defaults, so you can approve "
+                    "this stage straight away. Open “Give the research more direction” to set your own.",
+                ],
+                className="erw-plan-note mb-3",
+            ),
             _section(
-                "What is the research for?",
+                "Company (the only required input)",
                 1,
-                [
-                    _field(
-                        "Research type",
-                        dbc.RadioItems(
-                            id=fid("run-type"),
-                            options=[
-                                {
-                                    "label": html.Span([html.I(className=f"bi {icon}"), label]),
-                                    "value": rt.value,
-                                }
-                                for rt, (label, icon) in RUN_TYPES.items()
-                            ],
-                            value=RunType.NEW_IDEA.value,
-                            className="erw-segmented",
-                            inputClassName="btn-check",
-                            labelClassName="btn btn-outline-secondary btn-sm",
-                            labelCheckedClassName="active",
-                        ),
-                    ),
-                    _field(
-                        "Framing",
-                        dbc.RadioItems(
-                            id=fid("framing"),
-                            options=[{"label": label, "value": f.value} for f, label in FRAMINGS.items()],
-                            value=Framing.BUY_SIDE.value,
-                            className="erw-segmented",
-                            inputClassName="btn-check",
-                            labelClassName="btn btn-outline-secondary btn-sm",
-                            labelCheckedClassName="active",
-                        ),
-                        "Changes the Stage 6 template and decision criteria, not the model.",
-                    ),
-                    _field(
-                        "Research question",
-                        dbc.Textarea(
-                            id=fid("question"),
-                            placeholder="One clear question, e.g. Is Costco's membership model worth a "
-                            "premium multiple after the fee increase?",
-                            rows=2,
-                        ),
-                        "Specific enough that the answer changes a decision.",
-                    ),
-                ],
-            ),
-            _section(
-                "Key questions",
-                2,
-                [
-                    html.Div(
-                        [
-                            html.Small(
-                                "Break the question into 2-4 questions the research must answer and pick the "
-                                "stage that answers each. They show at the top of that stage, and Stage 6 "
-                                "can't be approved until each has an evidenced answer.",
-                                className="erw-hint",
-                            ),
-                            dbc.Button(
-                                [html.I(className="bi bi-magic"), "Suggest from research type"],
-                                id=fid("kq-suggest"),
-                                n_clicks=0,
-                                size="sm",
-                                color="outline-secondary",
-                            ),
-                        ],
-                        className="erw-kq-head",
-                    ),
-                    *[
-                        html.Div(
-                            [
-                                dbc.InputGroup(
-                                    [
-                                        dbc.InputGroupText(str(i + 1)),
-                                        dbc.Input(
-                                            id=fid(f"kq-q-{i}"),
-                                            placeholder="Key question" if i < 2 else "Optional",
-                                        ),
-                                        dbc.Select(
-                                            id=fid(f"kq-stage-{i}"),
-                                            options=STAGE_OPTIONS,
-                                            placeholder="Answered in…",
-                                            className="erw-kq-stage",
-                                        ),
-                                    ],
-                                    size="sm",
-                                ),
-                                dbc.Input(
-                                    id=fid(f"kq-why-{i}"),
-                                    placeholder="Why it matters for the decision (optional)",
-                                    size="sm",
-                                    className="erw-kq-why",
-                                ),
-                            ],
-                            className="erw-kq-row",
-                        )
-                        for i in range(N_QUESTIONS)
-                    ],
-                ],
-            ),
-            _section(
-                "Company",
-                3,
                 [
                     dbc.Row(
                         [
@@ -410,6 +361,7 @@ def work_area() -> html.Div:
                                 _field(
                                     "Ticker",
                                     dbc.Input(id=fid("ticker"), placeholder="COST", className="erw-upper"),
+                                    required=True,
                                 ),
                                 md=3,
                             ),
@@ -427,123 +379,252 @@ def work_area() -> html.Div:
                     )
                 ],
             ),
-            _section(
-                "Timing",
-                4,
+            html.Details(
                 [
-                    dbc.Row(
+                    html.Summary(
                         [
-                            dbc.Col(
-                                _field(
-                                    "As-of date",
-                                    dbc.Input(id=fid("as-of"), type="date"),
-                                    "Data and prices as of this date",
-                                ),
-                                md=4,
+                            html.Span(
+                                [html.I(className="bi bi-sliders"), "Give the research more direction"],
+                                className="erw-optional-title",
                             ),
-                            dbc.Col(
-                                _field(
-                                    "Investment horizon",
-                                    dbc.Select(
-                                        id=fid("horizon"),
-                                        options=[{"label": h, "value": h} for h in HORIZONS],
-                                        placeholder="Choose…",
-                                    ),
+                            html.Span("Optional · defaults used if left blank", className="erw-default-tag"),
+                            html.Div(id=fid("defaults"), className="erw-optional-note"),
+                        ]
+                    ),
+                    _section(
+                        "What is the research for?",
+                        2,
+                        [
+                            _field(
+                                "Research type",
+                                dbc.RadioItems(
+                                    id=fid("run-type"),
+                                    options=[
+                                        {
+                                            "label": html.Span([html.I(className=f"bi {icon}"), label]),
+                                            "value": rt.value,
+                                        }
+                                        for rt, (label, icon) in RUN_TYPES.items()
+                                    ],
+                                    value=RunType.NEW_IDEA.value,
+                                    className="erw-segmented",
+                                    inputClassName="btn-check",
+                                    labelClassName="btn btn-outline-secondary btn-sm",
+                                    labelCheckedClassName="active",
                                 ),
-                                md=4,
                             ),
-                            dbc.Col(
-                                _field(
-                                    "Deadline",
-                                    dbc.Input(id=fid("deadline"), type="date"),
-                                    "When the view is due",
+                            _field(
+                                "Framing",
+                                dbc.RadioItems(
+                                    id=fid("framing"),
+                                    options=[
+                                        {"label": label, "value": f.value} for f, label in FRAMINGS.items()
+                                    ],
+                                    value=Framing.BUY_SIDE.value,
+                                    className="erw-segmented",
+                                    inputClassName="btn-check",
+                                    labelClassName="btn btn-outline-secondary btn-sm",
+                                    labelCheckedClassName="active",
                                 ),
-                                md=4,
+                                "Changes the Stage 6 template and decision criteria, not the model.",
+                            ),
+                            _field(
+                                "Research question",
+                                dbc.Textarea(
+                                    id=fid("question"),
+                                    placeholder="One clear question, e.g. Is Costco's membership model worth "
+                                    "a premium multiple after the fee increase?",
+                                    rows=2,
+                                ),
+                                "Optional. Left blank, it becomes “Is <company> attractive to own over the "
+                                "next <horizon>?”.",
                             ),
                         ],
-                        className="g-3",
-                    )
-                ],
-            ),
-            _section(
-                "Expected deliverables",
-                5,
-                [
-                    dbc.Checklist(
-                        id=fid("deliverables"),
-                        options=[{"label": d, "value": d} for d in DELIVERABLES],
-                        value=[],
-                        className="erw-checkgrid",
                     ),
-                    _field(
-                        "Other deliverables",
-                        dbc.Textarea(id=fid("deliverables-other"), placeholder="One per line", rows=2),
-                        required=False,
+                    _section(
+                        "Key questions",
+                        3,
+                        [
+                            html.Div(
+                                [
+                                    html.Small(
+                                        "Optional. Left blank, the research type's standard questions are "
+                                        "used as guidance. Write your own (2-4, each with the stage that "
+                                        "answers it) and Stage 6 needs an evidenced answer to each before "
+                                        "approval.",
+                                        className="erw-hint",
+                                    ),
+                                    dbc.Button(
+                                        [html.I(className="bi bi-magic"), "Suggest from research type"],
+                                        id=fid("kq-suggest"),
+                                        n_clicks=0,
+                                        size="sm",
+                                        color="outline-secondary",
+                                    ),
+                                ],
+                                className="erw-kq-head",
+                            ),
+                            *[
+                                html.Div(
+                                    [
+                                        dbc.InputGroup(
+                                            [
+                                                dbc.InputGroupText(str(i + 1)),
+                                                dbc.Input(
+                                                    id=fid(f"kq-q-{i}"),
+                                                    placeholder="Key question" if i < 2 else "Optional",
+                                                ),
+                                                dbc.Select(
+                                                    id=fid(f"kq-stage-{i}"),
+                                                    options=STAGE_OPTIONS,
+                                                    placeholder="Answered in…",
+                                                    className="erw-kq-stage",
+                                                ),
+                                            ],
+                                            size="sm",
+                                        ),
+                                        dbc.Input(
+                                            id=fid(f"kq-why-{i}"),
+                                            placeholder="Why it matters for the decision (optional)",
+                                            size="sm",
+                                            className="erw-kq-why",
+                                        ),
+                                    ],
+                                    className="erw-kq-row",
+                                )
+                                for i in range(N_QUESTIONS)
+                            ],
+                        ],
                     ),
-                ],
-            ),
-            _section(
-                "Decision criteria",
-                6,
-                [
-                    html.Div("Checked rules (scorecard)", className="erw-label"),
-                    html.Small(
-                        "Rules the app checks against the approved valuation and shows as a scorecard in "
-                        "Stage 6. Rules with the same action must all be met for that action to trigger. "
-                        "Thresholds are in %.",
-                        className="erw-hint d-block mb-2",
-                    ),
-                    *[
-                        html.Div(
-                            [
-                                dbc.Select(
-                                    id=fid(f"rule-action-{i}"), options=ACTION_OPTIONS, value="own", size="sm"
-                                ),
-                                html.Span("if", className="erw-muted"),
-                                dbc.Select(
-                                    id=fid(f"rule-metric-{i}"),
-                                    options=METRIC_OPTIONS,
-                                    placeholder="Metric…",
-                                    size="sm",
-                                ),
-                                dbc.Select(id=fid(f"rule-op-{i}"), options=OP_OPTIONS, value=">=", size="sm"),
+                    _section(
+                        "Decision criteria",
+                        4,
+                        [
+                            html.Div("Checked rules (scorecard)", className="erw-label"),
+                            html.Small(
+                                "Rules the app checks against the approved valuation and shows as a "
+                                "scorecard in Stage 6. Rules with the same action must all be met for that "
+                                "action to trigger. Thresholds are in %.",
+                                className="erw-hint d-block mb-2",
+                            ),
+                            *[
+                                html.Div(
+                                    [
+                                        dbc.Select(
+                                            id=fid(f"rule-action-{i}"),
+                                            options=ACTION_OPTIONS,
+                                            value="own",
+                                            size="sm",
+                                        ),
+                                        html.Span("if", className="erw-muted"),
+                                        dbc.Select(
+                                            id=fid(f"rule-metric-{i}"),
+                                            options=METRIC_OPTIONS,
+                                            placeholder="Metric…",
+                                            size="sm",
+                                        ),
+                                        dbc.Select(
+                                            id=fid(f"rule-op-{i}"), options=OP_OPTIONS, value=">=", size="sm"
+                                        ),
+                                        dbc.InputGroup(
+                                            [
+                                                dbc.Input(
+                                                    id=fid(f"rule-thr-{i}"),
+                                                    type="number",
+                                                    step="any",
+                                                    placeholder="15" if i == 0 else "",
+                                                ),
+                                                dbc.InputGroupText("%"),
+                                            ],
+                                            size="sm",
+                                        ),
+                                    ],
+                                    className="erw-rule-row",
+                                )
+                                for i in range(N_RULES)
+                            ],
+                            html.Div("Other criteria (free text)", className="erw-label mt-3"),
+                            html.Small(
+                                "Anything the scorecard can't compute, e.g. a KPI threshold. Rules and free "
+                                "text together need at least two criteria.",
+                                className="erw-hint d-block mb-2",
+                            ),
+                            *[
                                 dbc.InputGroup(
                                     [
+                                        dbc.InputGroupText(str(i + 1)),
                                         dbc.Input(
-                                            id=fid(f"rule-thr-{i}"),
-                                            type="number",
-                                            step="any",
-                                            placeholder="15" if i == 0 else "",
+                                            id=fid(f"criterion-{i}"),
+                                            placeholder=CRITERIA_EXAMPLES[i] or "Optional",
                                         ),
-                                        dbc.InputGroupText("%"),
                                     ],
                                     size="sm",
-                                ),
+                                    className="mb-2",
+                                )
+                                for i in range(N_CRITERIA)
                             ],
-                            className="erw-rule-row",
-                        )
-                        for i in range(N_RULES)
-                    ],
-                    html.Div("Other criteria (free text)", className="erw-label mt-3"),
-                    html.Small(
-                        "Anything the scorecard can't compute, e.g. a KPI threshold. Rules and free text "
-                        "together need at least two criteria.",
-                        className="erw-hint d-block mb-2",
+                        ],
                     ),
-                    *[
-                        dbc.InputGroup(
-                            [
-                                dbc.InputGroupText(str(i + 1)),
-                                dbc.Input(
-                                    id=fid(f"criterion-{i}"), placeholder=CRITERIA_EXAMPLES[i] or "Optional"
+                    _section(
+                        "Timing",
+                        5,
+                        [
+                            dbc.Row(
+                                [
+                                    dbc.Col(
+                                        _field(
+                                            "As-of date",
+                                            dbc.Input(id=fid("as-of"), type="date"),
+                                            "Data and prices as of this date",
+                                        ),
+                                        md=4,
+                                    ),
+                                    dbc.Col(
+                                        _field(
+                                            "Investment horizon",
+                                            dbc.Select(
+                                                id=fid("horizon"),
+                                                options=[{"label": h, "value": h} for h in HORIZONS],
+                                                placeholder="Choose…",
+                                            ),
+                                        ),
+                                        md=4,
+                                    ),
+                                    dbc.Col(
+                                        _field(
+                                            "Deadline",
+                                            dbc.Input(id=fid("deadline"), type="date"),
+                                            "When the view is due",
+                                        ),
+                                        md=4,
+                                    ),
+                                ],
+                                className="g-3",
+                            )
+                        ],
+                    ),
+                    _section(
+                        "Expected deliverables",
+                        6,
+                        [
+                            dbc.Checklist(
+                                id=fid("deliverables"),
+                                options=[{"label": d, "value": d} for d in DELIVERABLES],
+                                value=[],
+                                className="erw-checkgrid",
+                            ),
+                            _field(
+                                "Other deliverables",
+                                dbc.Textarea(
+                                    id=fid("deliverables-other"), placeholder="One per line", rows=2
                                 ),
-                            ],
-                            size="sm",
-                            className="mb-2",
-                        )
-                        for i in range(N_CRITERIA)
-                    ],
+                                required=False,
+                            ),
+                        ],
+                    ),
                 ],
+                className="erw-optional",
+                open=False,
             ),
             html.Div(
                 [
@@ -571,6 +652,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     @app.callback(
         Output(payload, "value", allow_duplicate=True),
         Output(fid("checklist"), "children"),
+        Output(fid("defaults"), "children"),
         *[Output(fid(name), prop) for name, prop in FIELDS],
         Input(payload, "value"),
         *[Input(fid(name), prop) for name, prop in FIELDS],
@@ -578,9 +660,17 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     )
     def _sync(payload_text, *values):  # type: ignore[no-untyped-def]
         if ctx.triggered_id == payload:
-            return no_update, checklist(payload_text), *fields_from_payload(payload_text)
+            return (
+                no_update,
+                checklist(payload_text),
+                defaults_note(payload_text),
+                *fields_from_payload(payload_text),
+            )
         new_payload = payload_from_fields(payload_text, list(values))
-        return new_payload, checklist(new_payload), *[no_update] * len(FIELDS)
+        # choices that change default questions refresh the form; typed fields are left alone
+        refresh = ctx.triggered_id in {fid("run-type"), fid("framing"), fid("horizon")}
+        fields = fields_from_payload(new_payload) if refresh else [no_update] * len(FIELDS)
+        return new_payload, checklist(new_payload), defaults_note(new_payload), *fields
 
     @app.callback(
         Output(payload, "value", allow_duplicate=True),

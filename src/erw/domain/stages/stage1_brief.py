@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import re
+from datetime import date, timedelta
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 from erw.domain.models import Framing, RunType, StageId
@@ -46,6 +50,9 @@ class ResearchBrief(BaseModel):
     deadline: str = ""
     key_questions: list[KeyQuestion] = Field(default_factory=list)
     decision_rules: list[DecisionRule] = Field(default_factory=list)  # checked scorecard
+    # Fields filled with defaults because the analyst left them blank (see apply_defaults). Shown as
+    # defaults in the form, Stage 6 and Coverage; a field leaves this list once the analyst writes it.
+    defaults_used: list[str] = Field(default_factory=list)
 
 
 # Suggested key questions per research type: (question, stage, why)
@@ -85,6 +92,123 @@ SUGGESTED_RULES = [
 ]
 
 
+# ------------------------------------------------------------------ defaults (company only -> runnable)
+DEFAULT_HORIZON = "12 months"
+DEFAULT_DEADLINE_DAYS = 14
+DEFAULT_DELIVERABLES = [
+    "3-statement model",
+    "Scenario analysis (base / upside / downside)",
+    "DCF valuation",
+    "Comparable-company multiples",
+    "Investment memo",
+]
+# Default decision rules when the analyst gives none: a return hurdle and a downside limit.
+DEFAULT_RULES: list[dict[str, Any]] = [
+    {"metric": "expected_return", "op": ">=", "threshold": 0.15, "action": "own", "label": ""},
+    {"metric": "downside_return", "op": "<=", "threshold": -0.40, "action": "avoid", "label": ""},
+]
+_DEFAULT_QUESTION = re.compile(r"^Is .+ attractive to own over the next .+\?$")
+
+
+def default_question(company: dict[str, Any] | None, horizon: str = "") -> str:
+    """For example: "Is NVIDIA Corporation (NVDA) attractive to own over the next 12 months?"."""
+    company = company or {}
+    name = str(company.get("name") or "").strip()
+    ticker = str(company.get("ticker") or "").strip().upper()
+    who = f"{name} ({ticker})" if name and ticker else (name or ticker or "the company")
+    return f"Is {who} attractive to own over the next {horizon or DEFAULT_HORIZON}?"
+
+
+def _suggested_texts() -> set[str]:
+    return {q.strip().lower() for rows in SUGGESTED_QUESTIONS.values() for q, _, _ in rows}
+
+
+def _rule_key(r: dict[str, Any]) -> tuple[Any, Any, Any, Any]:
+    return (r.get("metric"), r.get("op"), r.get("threshold"), r.get("action"))
+
+
+def apply_defaults(data: dict[str, Any] | None, today: date | None = None) -> dict[str, Any]:
+    """Fill what the analyst left blank, so a brief with only the company can be approved.
+
+    Research type and framing default to new idea / buy-side; the research question, key questions
+    (the research type's suggestions), decision rules (DEFAULT_RULES), horizon, as-of date, deadline
+    and deliverables get defaults when empty. Every field filled this way is listed in
+    ``defaults_used``; anything the analyst writes stays theirs. Default key questions and the default
+    question follow later changes to the company, horizon and research type. Pure: returns a new dict.
+    """
+    out = dict(data or {})
+    today = today or date.today()
+    used = {str(u) for u in out.get("defaults_used") or []}
+    out["framing"] = out.get("framing") or "buy_side"
+    out["run_type"] = out.get("run_type") or "new_idea"
+
+    blanks = {
+        "horizon": DEFAULT_HORIZON,
+        "as_of_date": today.isoformat(),
+        "deadline": (today + timedelta(days=DEFAULT_DEADLINE_DAYS)).isoformat(),
+    }
+    for key, value in blanks.items():
+        if not str(out.get(key) or "").strip():
+            out[key] = value
+            used.add(key)
+    if not [d for d in out.get("deliverables") or [] if str(d).strip()]:
+        out["deliverables"] = list(DEFAULT_DELIVERABLES)
+        used.add("deliverables")
+
+    question = str(out.get("question") or "").strip()
+    if not question or ("question" in used and _DEFAULT_QUESTION.match(question)):
+        out["question"] = default_question(out.get("company"), out["horizon"])
+        used.add("question")
+    else:
+        used.discard("question")
+
+    suggested = _suggested_texts()
+    rows = [
+        q
+        for q in out.get("key_questions") or []
+        if isinstance(q, dict) and str(q.get("question", "")).strip()
+    ]
+    if "key_questions" in used and all(str(q["question"]).strip().lower() in suggested for q in rows):
+        rows = []  # untouched defaults: follow the current research type
+    if len(rows) < 2:
+        have = {str(q["question"]).strip().lower() for q in rows}
+        extra = [
+            q for q in suggested_key_questions(out["run_type"]) if str(q["question"]).lower() not in have
+        ]
+        rows += extra[: max(0, 3 - len(rows))]
+        used.add("key_questions")
+    else:
+        used.discard("key_questions")
+    out["key_questions"] = rows
+
+    texts = [c for c in out.get("decision_criteria") or [] if str(c).strip()]
+    rules = [r for r in out.get("decision_rules") or [] if isinstance(r, dict)]
+    complete = [r for r in rules if r.get("metric") and r.get("threshold") is not None]
+    defaults = {_rule_key(r) for r in DEFAULT_RULES}
+    if "decision_rules" in used and not texts and all(_rule_key(r) in defaults for r in complete):
+        complete = []  # untouched defaults: rebuild them
+    if len(texts) + len(complete) < 2:
+        have_rules = {(r.get("metric"), r.get("op")) for r in complete}
+        for r in DEFAULT_RULES:
+            if len(texts) + len(complete) >= 2:
+                break
+            if (r["metric"], r["op"]) not in have_rules:
+                complete.append(dict(r))
+        out["decision_rules"] = complete
+        used.add("decision_rules")
+    elif not all(_rule_key(r) in defaults for r in complete) or texts:
+        used.discard("decision_rules")
+
+    if used or "defaults_used" in out:
+        out["defaults_used"] = sorted(used)
+    return out
+
+
+def is_default(brief: dict[str, Any] | None, field: str) -> bool:
+    """True when ``field`` of the brief was filled by apply_defaults rather than written by the analyst."""
+    return field in ((brief or {}).get("defaults_used") or [])
+
+
 def suggested_key_questions(run_type: str) -> list[dict[str, object]]:
     """Starting key questions for a research type, as brief rows (the analyst edits them)."""
     rows = SUGGESTED_QUESTIONS.get(run_type) or SUGGESTED_QUESTIONS[RunType.NEW_IDEA.value]
@@ -94,13 +218,16 @@ def suggested_key_questions(run_type: str) -> list[dict[str, object]]:
 class BriefStage(StageSpec):
     id = StageId.BRIEF
     title = "1. Research brief"
-    summary = "Decide what the research is for and turn it into a structured, editable brief."
+    summary = "Name the company to start; optionally say what the research is for to give it direction."
     fields_in = "Chat, trigger event, coverage context"
     approval_rule = (
-        "All fields filled; at least 2 key questions, each assigned to a stage; at least 2 decision "
-        "criteria (free text or checked rules)."
+        "Company ticker or CIK. Everything else has a default if left blank (question, 2+ key questions "
+        "with stages, 2+ decision criteria, horizon, dates, deliverables)."
     )
     payload_model = ResearchBrief
+
+    def prepare(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return apply_defaults(payload)
 
     def rule_issues(self, model: ResearchBrief) -> list[str]:
         issues = []
