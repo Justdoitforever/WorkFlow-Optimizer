@@ -1864,7 +1864,7 @@ def target_results(payload: dict[str, Any]) -> Any:
             size="sm",
             className="erw-fin",
         )
-        if cases
+        if any(v.get("target") is not None for v in cases.values())
         else None
     )
     xs = pt.get("cross_checks") or []

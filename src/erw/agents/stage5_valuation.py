@@ -119,11 +119,17 @@ def _default(key: str, fallback: float) -> float:
     return float(value) if isinstance(value, (int, float)) else fallback
 
 
+PLACEHOLDER_MARKS = ("replace with your", "a placeholder for")  # the agent's own stand-in sources
+
+
 def _is_default(inputs: dict[str, Any], key: str) -> bool:
+    """Still a default: no source, the engine's "Default: ..." source, or this agent's own placeholder
+    (so real data replaces it on the next run)."""
     v = inputs.get(key)
     if not isinstance(v, dict):
         return True
-    return not v.get("source") or str(v.get("source", "")).startswith(DEFAULT_SOURCE_PREFIX)
+    src = str(v.get("source", ""))
+    return not src or src.startswith(DEFAULT_SOURCE_PREFIX) or any(m in src for m in PLACEHOLDER_MARKS)
 
 
 def _as_of(ctx: AgentContext) -> date:
@@ -209,7 +215,8 @@ class ValuationAgent:
             ),
         }
         for key, (value, basis) in assumptions.items():
-            if _is_default(inputs, key) and f"inputs.{key}" not in covered:
+            same = isinstance(inputs.get(key), dict) and inputs[key].get("source") == basis
+            if _is_default(inputs, key) and f"inputs.{key}" not in covered and not same:
                 out.append(
                     Proposal(
                         agent_id=self.agent_id,
