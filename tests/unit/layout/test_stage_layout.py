@@ -52,15 +52,18 @@ def test_order_header_agent_then_work_area_then_inputs_then_gate():
 
 def test_existing_agent_ids_kept():
     order = set(ids_in_order(panel(StageId.HISTORY)))
+    # the agent panel's contents come from app/components/agent_panel.py: row decisions replaced the
+    # old prop-id / decide form, filtered bulk actions replaced accept-all
     for kind in (
         "run-agent",
-        "accept-all",
         "proposals",
-        "prop-id",
-        "prop-decision",
-        "prop-reason",
-        "prop-value",
-        "decide",
+        "agent-tick",
+        "flt-type",
+        "flt-status",
+        "bulk-accept",
+        "bulk-reject",
+        "agent-history",
+        "agent-learn",
         "agent-count",
         "agent-open",
     ):

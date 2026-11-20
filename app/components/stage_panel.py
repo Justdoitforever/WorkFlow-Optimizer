@@ -24,7 +24,6 @@ the same.
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 import dash_bootstrap_components as dbc
@@ -93,47 +92,10 @@ def _select(kind: str, stage: StageId, values: tuple[str, ...], value: str) -> d
 
 def agent_panel_body(stage: StageId) -> list[Any]:
     """Contents of the agent panel (run agent, proposals with evidence, decisions). ``panel()`` places
-    it in the collapsible under the stage header; change what is *in* the panel here."""
-    return [
-        html.Div(
-            [
-                _btn("run-agent", stage, "Run agent", "bi-play-fill", "primary"),
-                _btn("accept-all", stage, "Accept all pending", "bi-check2-all", "outline-success"),
-            ],
-            className="d-flex flex-wrap gap-2",
-        ),
-        html.Div(id=pid("proposals", stage), className="mt-3"),
-        html.Div(
-            [
-                html.Span("Decide on a proposal", className="erw-label erw-span"),
-                dbc.Input(
-                    id=pid("prop-id", stage), placeholder="Proposal id", size="sm", className="erw-span"
-                ),
-                _select("prop-decision", stage, ("accepted", "edited", "rejected"), "accepted"),
-                _select(
-                    "prop-reason",
-                    stage,
-                    ("wrong_number", "missing_source", "bad_judgment", "off_scope", "other"),
-                    "other",
-                ),
-                dbc.Input(
-                    id=pid("prop-value", stage),
-                    placeholder="Edited value (JSON), only for Edited",
-                    size="sm",
-                    className="erw-span",
-                ),
-                dbc.Button(
-                    [html.I(className="bi bi-check2-square"), "Record decision"],
-                    id=pid("decide", stage),
-                    n_clicks=0,
-                    size="sm",
-                    color="outline-secondary",
-                    className="erw-span",
-                ),
-            ],
-            className="erw-decide",
-        ),
-    ]
+    it in the collapsible under the stage header; the contents live in app/components/agent_panel.py."""
+    from app.components import agent_panel  # late: agent_panel imports this module
+
+    return agent_panel.body(stage)
 
 
 def agent_dropdown(stage: StageId) -> tuple[Any, Any]:
@@ -380,35 +342,9 @@ def _evidence_cell(evidence: list[Any]) -> Any:
 
 
 def proposals_view(current: StageOutput | None) -> Any:
-    if current is None or not current.proposals:
-        return html.Div(
-            [html.I(className="bi bi-inbox"), html.Div("No proposals yet.")],
-            className="erw-empty",
-            style={"padding": "24px 8px"},
-        )
-    header = html.Thead(html.Tr([html.Th(h) for h in ("Field", "Proposed", "Type", "Evidence", "Decision")]))
-    rows = [
-        html.Tr(
-            [
-                html.Td([html.Div(p.target_path), html.Code(p.proposal_id)]),
-                html.Td(
-                    p.rationale[:260] + ("…" if len(p.rationale) > 260 else "")
-                    if p.rationale
-                    else json.dumps(p.proposed_value, default=str)[:120],
-                    title=json.dumps(p.proposed_value, default=str)[:2000],
-                ),
-                html.Td(
-                    html.Span(
-                        CLAIM_LABEL.get(p.claim_type, p.claim_type.value),
-                        className=f"erw-claim erw-claim-{p.claim_type.value}",
-                    )
-                ),
-                html.Td(_evidence_cell(p.evidence)),
-                html.Td(p.decision.value if p.decision else html.Span("pending", className="erw-muted")),
-            ]
-        )
-        for p in current.proposals
-    ]
-    return html.Div(
-        dbc.Table([header, html.Tbody(rows)], size="sm", hover=True), className="table-responsive"
-    )
+    """Proposal cards with Accept / Edit / Reject (app/components/agent_panel.py), pending first view."""
+    from app.components import agent_panel  # late: agent_panel imports this module
+    from erw.services.agent_runs import Filters
+
+    stage = current.stage if current is not None else StageId.BRIEF
+    return agent_panel.proposal_cards(stage, current, Filters())

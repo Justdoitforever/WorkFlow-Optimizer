@@ -11,4 +11,6 @@ from erw.agents import (  # noqa: F401  (register agents)
     stage2_business,
     stage3_history,
     stage4_forecast,
+    stage5_valuation,
+    stage6_view,
 )

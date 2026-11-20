@@ -8,13 +8,13 @@ from typing import Any
 import dash_bootstrap_components as dbc
 from dash import MATCH, Input, Output, State, ctx, dcc, html, no_update
 
+from app.components import agent_panel
 from app.components.stage_panel import (
     ACTIONS,
     STATUS_LABEL,
     gate_view,
     panel,
     pid,
-    proposals_view,
     status_view,
 )
 from app.pages import (
@@ -27,13 +27,12 @@ from app.pages import (
     stage6_view,
 )
 from app.services import runs, workflow
-from erw.agents.base import AGENTS, AgentContext
 from erw.agents.stage1_brief import AUTOFILL_NOTE, BriefAgent, brief_from_profile, tidy_name
 from erw.domain.models import Decision, ReasonCode, StageId, UserInput
 from erw.domain.stages import STAGES
 from erw.ingest.company import lookup
 from erw.ingest.sec import SecError, default_client
-from erw.services import WorkflowError
+from erw.services import WorkflowError, agent_runs
 
 # Stage-specific work areas (docs/stage-contract.md section 6); other stages use the raw JSON editor.
 WORK_AREAS = {
@@ -44,6 +43,10 @@ WORK_AREAS = {
     StageId.VALUATION: stage5_valuation.work_area,
     StageId.VIEW: stage6_view.work_area,
 }
+# Stage-callback button actions: the panel's own, with the agent panel's bulk actions replacing the old
+# id-typing decision form and blanket accept-all (app/components/agent_panel.py).
+STAGE_ACTIONS = [a for a in ACTIONS if a not in agent_panel.REPLACED] + agent_panel.ACTIONS
+
 # Stage tools shown under a stage's workspace (they feed the agent panel as proposals).
 TOOLS = {StageId.BUSINESS: stage2_sentiment.card, StageId.HISTORY: stage2_sentiment.earnings_card}
 
@@ -182,7 +185,10 @@ def _parse(text: str | None, what: str) -> Any:
         raise WorkflowError(f"{what} is not valid JSON: {exc}") from exc
 
 
-def _render(stage: StageId, run_id: str | None, msg: Any = "") -> tuple[Any, ...]:
+def _render(
+    stage: StageId, run_id: str | None, msg: Any = "", filters: agent_runs.Filters | None = None
+) -> tuple[Any, ...]:
+    filters = filters or agent_runs.Filters()
     if not run_id:
         return (
             html.Span("No run selected", className="erw-badge erw-badge-not_started"),
@@ -190,9 +196,12 @@ def _render(stage: StageId, run_id: str | None, msg: Any = "") -> tuple[Any, ...
             "",
             "",
             [],
-            proposals_view(None),
+            agent_panel.proposal_cards(stage, None, filters),
             [],
             [],
+            "",
+            None,
+            agent_panel.field_options(None),
         )
     wf = workflow()
     current = wf.current(run_id, stage)
@@ -229,9 +238,12 @@ def _render(stage: StageId, run_id: str | None, msg: Any = "") -> tuple[Any, ...
         inherited,
         json.dumps(payload, indent=2, default=str),
         uins,
-        proposals_view(current),
+        agent_panel.proposal_cards(stage, current, filters),
         history,
         gate_view(stage, current, payload),
+        agent_panel.history_view(wf, run_id, stage),
+        agent_panel.learn_view(wf, stage),
+        agent_panel.field_options(current),
     )
 
 
@@ -260,6 +272,8 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         alert = dbc.Alert(message, color="success" if found else "warning", duration=12000)
         return _run_options(), run.run_id, alert
 
+    agent_panel.register_callbacks(app)
+
     @app.callback(
         Output(pid("status", MATCH), "children"),
         Output(pid("msg", MATCH), "children"),
@@ -269,40 +283,53 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Output(pid("proposals", MATCH), "children"),
         Output(pid("history", MATCH), "children"),
         Output(pid("gate", MATCH), "children"),
-        *[Input(pid(a, MATCH), "n_clicks") for a in ACTIONS],
+        Output(pid("agent-history", MATCH), "children"),
+        Output(pid("agent-learn", MATCH), "children"),
+        Output(pid("flt-field", MATCH), "options"),
+        *[Input(pid(a, MATCH), "n_clicks") for a in STAGE_ACTIONS],
         Input("research-run", "value"),
         Input("research-stage-tabs", "value"),
+        Input(pid("agent-tick", MATCH), "data"),
+        Input(pid("flt-type", MATCH), "value"),
+        Input(pid("flt-field", MATCH), "value"),
+        Input(pid("flt-status", MATCH), "value"),
+        Input(pid("flt-missing", MATCH), "value"),
         State(pid("payload", MATCH), "value"),
         State(pid("overrides", MATCH), "value"),
         State(pid("note", MATCH), "value"),
         State(pid("uin-kind", MATCH), "value"),
         State(pid("uin-text", MATCH), "value"),
-        State(pid("prop-id", MATCH), "value"),
-        State(pid("prop-decision", MATCH), "value"),
-        State(pid("prop-value", MATCH), "value"),
-        State(pid("prop-reason", MATCH), "value"),
+        State(pid("bulk-reason", MATCH), "value"),
+        State(pid("bulk-confirm", MATCH), "value"),
         State(pid("payload", MATCH), "id"),
     )
     def _stage(*args):  # type: ignore[no-untyped-def]
-        n = len(ACTIONS)
-        run_id = args[n]
+        n = len(STAGE_ACTIONS)
+        run_id, _tab, tick, f_type, f_field, f_status, f_missing = args[n : n + 7]
         (
             payload_text,
             overrides_text,
             note,
             uin_kind,
             uin_text,
-            prop_id,
-            prop_decision,
-            prop_value,
-            prop_reason,
+            bulk_reason,
+            bulk_confirm,
             panel_id,
-        ) = args[n + 2 :]
+        ) = args[n + 7 :]
         stage = StageId(panel_id["stage"])
+        filters = agent_panel.filters_from(f_type, f_field, f_status, f_missing)
         trig = ctx.triggered_id
-        action = trig["type"].removeprefix("stage-") if isinstance(trig, dict) else None
+        kind = trig["type"].removeprefix("stage-") if isinstance(trig, dict) else None
+        if kind == "agent-tick" and tick:
+            alert = dbc.Alert(
+                tick.get("msg", ""),
+                color="success" if tick.get("ok") else "danger",
+                duration=6000 if tick.get("ok") else None,
+            )
+            return _render(stage, run_id, alert, filters)
+        action = kind if kind in STAGE_ACTIONS else None
         if not run_id or action is None:
-            return _render(stage, run_id)
+            return _render(stage, run_id, filters=filters)
         wf = workflow()
         try:
             msg = _do(
@@ -315,15 +342,14 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
                 note or "",
                 uin_kind,
                 uin_text,
-                prop_id,
-                prop_decision,
-                prop_value,
-                prop_reason,
+                filters,
+                bulk_reason,
+                "ok" in (bulk_confirm or []),
             )
             alert = dbc.Alert(msg, color="success", duration=6000)
         except WorkflowError as exc:
             alert = dbc.Alert(str(exc), color="danger")
-        return _render(stage, run_id, alert)
+        return _render(stage, run_id, alert, filters)
 
 
 def _do(
@@ -336,10 +362,9 @@ def _do(
     note,
     uin_kind,
     uin_text,  # type: ignore[no-untyped-def]
-    prop_id,
-    prop_decision,
-    prop_value,
-    prop_reason,
+    filters,
+    bulk_reason,
+    bulk_confirmed,
 ) -> str:
     if action == "new-draft":
         wf.create_draft(run_id, stage, note="new draft on current inputs")
@@ -355,35 +380,15 @@ def _do(
         wf.add_user_input(run_id, stage, UserInput(kind=uin_kind, content=uin_text))
         return "Input added."
     if action == "run-agent":
-        agent = AGENTS.get(stage)
-        if agent is None:
-            raise WorkflowError(
-                "No agent for this stage yet. Enter the output by hand, or add proposals in code."
-            )
-        cur = wf.current(run_id, stage) or wf.create_draft(run_id, stage)
-        props = agent.propose(AgentContext(run_id, stage, cur.input, cur.payload, cur.note))
-        wf.add_proposals(run_id, stage, props)
-        return f"{len(props)} proposal(s) added."
-    if action == "accept-all":
+        msg, _info = agent_runs.run_agent(wf, run_id, stage)
+        return msg
+    if action in ("bulk-accept", "bulk-reject"):
         cur = wf.current(run_id, stage)
-        pending = [p for p in (cur.proposals if cur else []) if p.decision is None]
-        if not pending:
-            raise WorkflowError("No pending proposals.")
-        for p in pending:
-            wf.decide_proposal(run_id, stage, p.proposal_id, Decision.ACCEPTED, note="accept all")
-        return f"Accepted {len(pending)} proposal(s). Review the output, then save and approve."
-    if action == "decide":
-        decision = Decision(prop_decision)
-        value = _parse(prop_value, "Edited value") if decision == Decision.EDITED else None
-        wf.decide_proposal(
-            run_id,
-            stage,
-            (prop_id or "").strip(),
-            decision,
-            edited_value=value,
-            reason_code=ReasonCode(prop_reason) if decision != Decision.ACCEPTED else None,
-        )
-        return "Decision recorded."
+        shown = agent_runs.filter_proposals(cur.proposals if cur else [], filters)
+        decision = Decision.ACCEPTED if action == "bulk-accept" else Decision.REJECTED
+        reason = ReasonCode(bulk_reason or "other") if decision == Decision.REJECTED else None
+        msg = agent_runs.bulk_decide(wf, run_id, stage, shown, decision, reason, confirmed=bulk_confirmed)
+        return msg + (" Review the output, then save and approve." if decision == Decision.ACCEPTED else "")
     if action == "submit":
         wf.submit(run_id, stage)
         return "Submitted for review."

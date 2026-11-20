@@ -15,6 +15,8 @@ class AgentContext:
     input: StageInput  # inherited approved outputs + overrides + user inputs
     current_payload: dict[str, Any] = field(default_factory=dict)
     review_note: str = ""  # send-back or stale note the agent should address
+    parent_output_ids: list[str] = field(default_factory=list)  # approved upstream versions in use
+    notes: list[str] = field(default_factory=list)  # remarks the agent leaves for the run history
 
 
 class StageAgent(Protocol):
