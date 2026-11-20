@@ -128,6 +128,67 @@ def bridge_rows(inputs: dict[str, Any]) -> list[dict[str, Any]]:
     return [{"key": k, "item": label, "value": _num(b.get(k))} for k, label in BRIDGE_ROWS.items()]
 
 
+def bridge_item_rows(inp: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {
+            **i,
+            "include": "yes" if i.get("include", True) else "no",
+            "effect": "adds" if i.get("sign", "+") == "+" else "subtracts",
+        }
+        for i in (inp.get("bridge") or {}).get("items") or []
+        if isinstance(i, dict)
+    ]
+
+
+def items_from_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out = []
+    for r in rows:
+        if not r.get("key"):
+            continue
+        item = {k: v for k, v in r.items() if k not in ("effect",)}
+        item["include"] = r.get("include") != "no"
+        item["value"] = _num(r.get("value"))
+        out.append(item)
+    return out
+
+
+def dilution_view(inp: dict[str, Any]) -> Any:
+    d = (inp.get("bridge") or {}).get("dilution") or {}
+    if not d.get("items"):
+        return None
+    rows = [
+        html.Tr(
+            [
+                html.Td(i.get("label")),
+                html.Td(f"{i.get('value') or 0:,.2f}", className="erw-num"),
+                html.Td(f"{i.get('period', '')} · {i.get('source', '')}", className="erw-muted"),
+            ]
+        )
+        for i in d["items"]
+    ]
+    rows.append(
+        html.Tr(
+            [
+                html.Td("Diluted shares (treasury-stock method, millions)"),
+                html.Td(f"{d.get('diluted') or 0:,.2f}", className="erw-num"),
+                html.Td(""),
+            ],
+            className="erw-strong",
+        )
+    )
+    if d.get("sbc_dilution") is not None:
+        rows.append(
+            html.Tr(
+                [
+                    html.Td("Stock-based compensation / market value (yearly dilution if not bought back)"),
+                    html.Td(f"{d['sbc_dilution']:.2%}", className="erw-num"),
+                    html.Td(""),
+                ]
+            )
+        )
+    return dbc.Table(html.Tbody(rows), size="sm", className="erw-fin mt-2")
+
+
 def override_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
     ov = (payload.get("inputs") or {}).get("check_overrides") or {}
     rows = []
@@ -163,6 +224,8 @@ def form_values(payload: dict[str, Any], forecast: dict[str, Any]) -> dict[str, 
         "rates": rate_rows(inp),
         "bridge": bridge_rows(inp),
         "bridge_source": (inp.get("bridge") or {}).get("source", ""),
+        "bridge_items": bridge_item_rows(inp),
+        "bridge_store": {k: (inp.get("bridge") or {}).get(k) for k in ("dilution",)},
         "peers": [dict(p) for p in inp.get("peers") or []],
         "overrides": override_rows(payload),
         **target_form(inp),
@@ -206,6 +269,12 @@ def inputs_from_form(f: dict[str, Any], forecast: dict[str, Any] | None = None) 
     for r in f.get("bridge") or []:
         if r.get("key") in BRIDGE_ROWS:
             bridge[r["key"]] = _num(r.get("value"))
+    items = items_from_rows(f.get("bridge_items") or [])
+    if items:
+        bridge["items"] = items
+    store = f.get("bridge_store") or {}
+    if store.get("dilution"):
+        bridge["dilution"] = store["dilution"]
     inp["bridge"] = bridge
     inp["peers"] = [
         {
@@ -1118,6 +1187,34 @@ def work_area() -> html.Div:
                 "bi-diagram-2",
                 [
                     bridge_table,
+                    dcc.Store(id=f"{P}-bridge-store"),
+                    html.Label("Items from the filings (SEC XBRL)", className="erw-label mt-2"),
+                    dash_table.DataTable(
+                        id=f"{P}-bridge-items",
+                        columns=[
+                            {"name": "Item", "id": "label", "editable": False},
+                            {"name": "$M", "id": "value", "type": "numeric", "editable": True},
+                            {"name": "Equity", "id": "effect", "editable": False},
+                            {
+                                "name": "Include",
+                                "id": "include",
+                                "editable": True,
+                                "presentation": "dropdown",
+                            },
+                            {"name": "Balance at", "id": "period", "editable": False},
+                            {"name": "Source", "id": "source", "editable": False},
+                        ],
+                        dropdown={
+                            "include": {
+                                "options": [{"label": "yes", "value": "yes"}, {"label": "no", "value": "no"}]
+                            }
+                        },
+                        tooltip_data=[],
+                        data=[],
+                        editable=True,
+                        **TABLE_STYLE,
+                    ),
+                    html.Div(id=f"{P}-dilution"),
                     dbc.Input(
                         id=f"{P}-bridge-source",
                         placeholder="Source for the bridge items (filing, date)",
@@ -1125,7 +1222,10 @@ def work_area() -> html.Div:
                         className="mt-2",
                     ),
                 ],
-                "Pre-filled from the Stage 4 base-year balance sheet; update to the latest filing.",
+                "Cash, debt and shares are pre-filled from the Stage 4 base year. Run the agent to add the "
+                "other items from the latest filing (leases, minorities, investments, pensions, preferred) "
+                "and treasury-stock diluted shares; with items present, the investments, leases, "
+                "minorities and other totals above are their sums.",
             ),
             _section(
                 "Comparable companies (optional)",
@@ -1745,6 +1845,8 @@ FORM_IDS = [
     ("rates", "data"),
     ("bridge", "data"),
     ("bridge-source", "value"),
+    ("bridge-items", "data"),
+    ("bridge-store", "data"),
     ("peers", "data"),
     ("overrides", "data"),
     ("method-store", "data"),
@@ -1773,6 +1875,8 @@ FORM_KEYS = [
     "rates",
     "bridge",
     "bridge_source",
+    "bridge_items",
+    "bridge_store",
     "peers",
     "overrides",
     "method_store",
@@ -1809,6 +1913,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Output(f"{P}-pt-evidence", "children"),
         Output(f"{P}-industry-wrap", "style"),
         Output(f"{P}-sotp-wrap", "style"),
+        Output(f"{P}-dilution", "children"),
         Input(payload_id, "value"),
     )
     def _method(payload_text):  # type: ignore[no-untyped-def]
@@ -1821,6 +1926,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             target_evidence(payload),
             None if choice.get("industry_inputs") else hide,
             None if sotp else hide,
+            dilution_view(payload.get("inputs") or {}),
         )
 
     @app.callback(

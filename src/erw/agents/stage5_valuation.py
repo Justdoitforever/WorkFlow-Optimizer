@@ -47,6 +47,8 @@ DATE_RE = re.compile(r"(20\d\d-\d\d-\d\d)")
 RateQuote = tuple[float, str, str, str]
 RateFetcher = Callable[[date], "RateQuote | None"]
 SicFetcher = Callable[[dict[str, Any]], "tuple[str, str] | None"]
+# brief -> (CIK, SEC company facts) or None
+FactsFetcher = Callable[[dict[str, Any]], "tuple[str, dict[str, Any]] | None"]
 
 
 def _get(url: str, timeout: float) -> str | None:
@@ -146,9 +148,15 @@ class ValuationAgent:
     agent_id = "valuation-inputs"
     stage = StageId.VALUATION
 
-    def __init__(self, fetch_rate: RateFetcher | None = None, fetch_sic: SicFetcher | None = None) -> None:
+    def __init__(
+        self,
+        fetch_rate: RateFetcher | None = None,
+        fetch_sic: SicFetcher | None = None,
+        fetch_facts: FactsFetcher | None = None,
+    ) -> None:
         self.fetch_rate = fetch_rate or ten_year
         self.fetch_sic = fetch_sic or sec_sic
+        self.fetch_facts = fetch_facts or sec_facts
 
     def method_proposals(self, ctx: AgentContext, inputs: dict[str, Any]) -> list[Proposal]:
         return method_proposals(ctx, inputs, self.fetch_sic)
@@ -230,6 +238,7 @@ class ValuationAgent:
             )
 
         out += self.method_proposals(ctx, inputs)
+        out += bridge_proposals(ctx, inputs, self.fetch_facts)
 
         for c in (ctx.current_payload or {}).get("checks") or []:
             if isinstance(c, dict) and c.get("status") == "fail":
@@ -253,6 +262,86 @@ def sec_sic(brief: dict[str, Any]) -> tuple[str, str] | None:
         return None
     sic = str(sub.get("sic") or "")
     return (sic, str(sub.get("sicDescription") or "")) if sic else None
+
+
+def sec_facts(brief: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    """(CIK, SEC XBRL company facts) for the brief's company; None offline or when not found."""
+    from erw.ingest.sec import default_client
+
+    co = brief.get("company") or {}
+    try:
+        client = default_client()
+        cik = co.get("cik")
+        if not cik:
+            m = client.resolve(str(co.get("ticker") or ""))
+            cik = m.cik if m else ""
+        return (str(cik), client.companyfacts(str(cik))) if cik else None
+    except Exception:  # offline: the bridge keeps the Stage 4 totals
+        return None
+
+
+def bridge_proposals(
+    ctx: AgentContext, inputs: dict[str, Any], fetch_facts: FactsFetcher | None
+) -> list[Proposal]:
+    """Bridge items and treasury-stock diluted shares from the latest filing, each with its source."""
+    from erw.ingest import sec_bridge as sb
+
+    if fetch_facts is None:
+        return []
+    brief = ctx.input.inherited.get(StageId.BRIEF.key) or {}
+    got = fetch_facts(brief)
+    if not got:
+        ctx.notes.append("Equity bridge: SEC company facts not available; the Stage 4 totals stay.")
+        return []
+    cik, cf = got
+    items = sb.bridge_items(cf, cik)
+    sp = inputs.get("share_price")
+    price = val._num(sp)
+    dil = sb.dilution(cf, price, cik)
+    current = dict(inputs.get("bridge") or {})
+    old = {(i.get("key"), i.get("period"), i.get("value")) for i in current.get("items") or []}
+    new = {(i.get("key"), i.get("period"), i.get("value")) for i in items}
+    if new == old and not dil.get("diluted"):
+        return []
+    forecast = ctx.input.inherited.get(StageId.FORECAST.key) or {}
+    sbc = val._num(((forecast.get("schedules") or {}).get("base") or {}).get("sbc"))
+    if dil.get("diluted"):
+        dil["sbc_dilution"] = sb.sbc_dilution(sbc, price, dil["diluted"])
+    periods = sorted({str(i.get("period")) for i in items if i.get("period")})
+    proposed = {k: v for k, v in current.items() if k != "items"}
+    proposed["items"] = [{**i, "include": i.get("include", True)} for i in items]
+    if dil.get("diluted"):
+        proposed["diluted_shares"] = round(dil["diluted"], 3)
+        proposed["dilution"] = dil
+    proposed["source"] = (
+        "SEC XBRL company facts"
+        + (f", balance sheet at {periods[-1]}" if periods else "")
+        + "; cash and debt from the Stage 4 base year"
+    )
+    lines = [f"{i['label']} {i['value']:,.0f}M ({i['period']}, {i['form']})" for i in items]
+    if dil.get("diluted"):
+        lines.append(f"diluted shares {dil['diluted']:,.1f}M by the treasury-stock method")
+    return [
+        Proposal(
+            agent_id=ValuationAgent.agent_id,
+            target_path="inputs.bridge",
+            proposed_value=proposed,
+            rationale="Equity bridge from the latest filing: "
+            + "; ".join(lines or ["no extra items reported"])
+            + ". Operating leases are listed but not subtracted (US GAAP EBITDA is after lease cost).",
+            confidence=0.85,
+            claim_type=ClaimType.REPORTED_FACT,
+            evidence=[
+                Evidence(
+                    source_type="10-K" if i.get("form") == "10-K" else "url",
+                    ref=i["source"],
+                    page=i.get("url", ""),
+                    locator=str(i.get("period", "")),
+                )
+                for i in [*items, *dil.get("items", [])][:8]
+            ],
+        )
+    ]
 
 
 def method_proposals(

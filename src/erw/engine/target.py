@@ -218,19 +218,21 @@ def dividends_between(dps: list[float | None], ends: list[str | None], start: da
 
 
 # ------------------------------------------------------------------ bridge at the target date
-def other_bridge(inputs: dict[str, Any]) -> float:
-    """Bridge items other than cash and debt (which come from the model): + investments, - leases,
-    - minorities, - pension deficit, + other. Detailed items (``bridge.items``) win over the totals."""
+def bridge_net_debt(inputs: dict[str, Any]) -> float:
+    """Net debt from the bridge (debt - cash - marketable securities) when the model has no balance sheet."""
     b = inputs.get("bridge") or {}
-    items = [i for i in b.get("items") or [] if isinstance(i, dict)]
-    if items:
-        return sum(
-            (_n(i.get("value")) or 0.0) * (1 if i.get("sign", "+") == "+" else -1)
-            for i in items
-            if i.get("key") not in ("cash", "debt", "diluted_shares", "dilution")
-        )
+    return (_n(b.get("debt")) or 0.0) - (_n(b.get("cash")) or 0.0) - (_n(b.get("securities")) or 0.0)
+
+
+def other_bridge(inputs: dict[str, Any]) -> float:
+    """Bridge items other than cash, marketable securities and debt (net debt comes from the model, and
+    the model's cash includes securities): + investments, - leases, - minorities, + other (pensions,
+    preferred). Itemised lines from the filings are summed into these totals by
+    ``erw.engine.valuation.apply_bridge_items``."""
+    b = inputs.get("bridge") or {}
     return (
         (_n(b.get("investments")) or 0.0)
+        - (_n(b.get("securities")) or 0.0)
         - (_n(b.get("leases")) or 0.0)
         - (_n(b.get("minorities")) or 0.0)
         + (_n(b.get("other")) or 0.0)
@@ -297,8 +299,7 @@ def price_target(
         ev = multiple * fwd_t
         nd = at_date(s["net_debt"], ends, tdate)
         if nd is None:
-            b = inputs.get("bridge") or {}
-            nd = (_n(b.get("debt")) or 0.0) - (_n(b.get("cash")) or 0.0)
+            nd = bridge_net_debt(inputs)
         other = other_bridge(inputs)
         eq = ev - nd + other
         out.update(ev=ev, net_debt_at_target=nd, other_bridge=other, equity_value=eq, shares=shares)
@@ -409,8 +410,10 @@ def nav(
     if noi is None:
         return {"note": "No forward NOI."}
     gav = noi / cap_rate
-    nd = at_date(s["net_debt"], s["ends"], vd) or 0.0
-    sh = at_date(s["shares"], s["ends"], vd)
+    nd = at_date(s["net_debt"], s["ends"], vd)
+    if nd is None:
+        nd = bridge_net_debt(inputs)
+    sh = at_date(s["shares"], s["ends"], vd) or _n((inputs.get("bridge") or {}).get("diluted_shares"))
     eq = gav - nd + other_bridge(inputs)
     return {
         "noi": noi,
@@ -446,7 +449,7 @@ def sotp(
     nd = at_date(s.get("net_debt") or [], s.get("ends") or [], vd) if s else None
     b = inputs.get("bridge") or {}
     if nd is None:
-        nd = (_n(b.get("debt")) or 0.0) - (_n(b.get("cash")) or 0.0)
+        nd = bridge_net_debt(inputs)
     sh = (at_date(s["shares"], s["ends"], vd) if s else None) or _n(b.get("diluted_shares"))
     eq = ev - nd + other_bridge(inputs)
     return {"rows": rows, "ev": ev, "net_debt": nd, "equity": eq, "per_share": eq / sh if sh else None}

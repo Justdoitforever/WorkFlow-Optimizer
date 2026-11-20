@@ -200,6 +200,8 @@ def merge_inputs(
     ):
         if v is not None:
             out["bridge"][k] = v
+    if base.get("securities") is not None:
+        out["bridge"]["securities"] = base.get("securities")
     if base.get("cash") is not None:
         out["bridge"]["source"] = f"Stage 4 base year {base.get('label', '')} balance sheet".strip()
     _layer(out, {k: v for k, v in (forecast_inputs or {}).items() if k in DISCOUNT_KEYS})
@@ -211,7 +213,43 @@ def merge_inputs(
         out["override_keys"] = list(overrides)
     else:
         _layer(out, inputs)
+    apply_bridge_items(out["bridge"])
     return out
+
+
+# bridge item key -> the bridge total it feeds (erw.ingest.sec_bridge item keys)
+ITEM_TOTALS = {
+    "finance_leases": "leases",
+    "operating_leases": "leases",
+    "minorities": "minorities",
+    "equity_investments": "investments",
+    "pension": "other",
+    "preferred": "other",
+}
+
+
+def apply_bridge_items(bridge: dict[str, Any]) -> None:
+    """With itemised bridge lines from the filings (``bridge.items``), the totals the DCF uses are their
+    sums: included items only, + adds to equity and - subtracts. Marketable securities stay in
+    ``investments``. Items the analyst typed as totals without items are left alone."""
+    items = [i for i in bridge.get("items") or [] if isinstance(i, dict) and i.get("key") in ITEM_TOTALS]
+    if not items:
+        return
+    totals = {
+        "leases": 0.0,
+        "minorities": 0.0,
+        "investments": _num(bridge.get("securities")) or 0.0,
+        "other": 0.0,
+    }
+    for i in items:
+        if i.get("include") is False:
+            continue
+        v = _num(i.get("value")) or 0.0
+        signed = v if i.get("sign", "+") == "+" else -v
+        total = ITEM_TOTALS[i["key"]]
+        # leases and minorities are stored as positive amounts the bridge subtracts
+        totals[total] += -signed if total in ("leases", "minorities") else signed
+    bridge.update(totals)
 
 
 # ------------------------------------------------------------------ forecast adapter
