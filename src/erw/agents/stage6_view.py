@@ -9,8 +9,9 @@ from approved numbers, analyst judgment otherwise), so edit before accepting whe
   (``object_refs`` like ``stage5:out_...``).
 * ``catalysts[]``: external factors from Stage 2 (events you can watch).
 * ``risks[]``: open or accepted Stage 3 flags (high / medium) and negative external factors from Stage 2.
-* ``report_doc``: a Markdown skeleton (view, valuation table, facts, risks) with every number taken from
-  the approved Stage 3-5 outputs and a TODO where your judgment goes.
+* ``report_doc``: only while the report has no text and no editor sections, a Markdown skeleton under
+  "## " headings named like the Stage 6 editor's default sections (it splits them on first open), with
+  every number from the approved Stage 3-5 outputs and a TODO where your judgment goes.
 """
 
 from __future__ import annotations
@@ -115,24 +116,36 @@ def report_skeleton(inh: dict[str, Any], company: str) -> str:
     risk_lines = "\n".join(f"- {f.get('title', '')}" for f in flags[:6]) or "- TODO: risks"
     growth = v["rdcf_growth"]
     market = f"Reverse DCF first-year growth {growth:.1%}." if growth is not None else "TODO"
-    return f"""# {company}: TODO view at {_money(v["price"])}; value ~{_money(v["weighted"])}
-
-**View.** TODO: your rating or conviction and why. Probability-weighted value {_money(v["weighted"])} is
-{_pct(v["upside"])} from {_money(v["price"])}.
-
-| Case | Weight | Value per share |
-|---|---|---|
-{rows or "| base | - | n/a |"}
-
-**What the market prices in.** {market}
-
-**Facts.** {stage_summary(3, inh)[0]}
-
-**Risks.**
-{risk_lines}
-
-**Pre-mortem.** TODO: if this call is wrong in 12 months, why?
-"""
+    lines = [
+        f"# {company}: TODO view at {_money(v['price'])}; value ~{_money(v['weighted'])}",
+        "",
+        "## Summary & view",
+        "",
+        f"TODO: your rating or conviction and why. Probability-weighted value {_money(v['weighted'])} is "
+        f"{_pct(v['upside'])} from {_money(v['price'])}.",
+        "",
+        "## Valuation",
+        "",
+        "| Case | Weight | Value per share |",
+        "|---|---|---|",
+        rows or "| base | - | n/a |",
+        "",
+        f"What the market prices in: {market}",
+        "",
+        "## Earnings quality",
+        "",
+        stage_summary(3, inh)[0],
+        "",
+        "## Risks & thesis breaks",
+        "",
+        risk_lines,
+        "",
+        "## Pre-mortem",
+        "",
+        "TODO: if this call is wrong in 12 months, why?",
+        "",
+    ]
+    return "\n".join(lines)
 
 
 class ViewAgent:
@@ -228,7 +241,9 @@ class ViewAgent:
                     )
                 )
 
-        if not str(view.get("report_doc") or "").strip():
+        # only when the report is empty: once the Stage 6 editor has sections it rebuilds report_doc
+        # from them; the "## " headings match its default sections so it splits this cleanly
+        if not str(view.get("report_doc") or "").strip() and not view.get("sections"):
             out.append(
                 Proposal(
                     agent_id=AGENT,

@@ -278,3 +278,22 @@ def test_app_builds_with_new_panel(db_url, monkeypatch):
         assert f"stage-{kind}" in text
     assert "stage-decide" not in text and "Ask the agent" in text
     _factory.cache_clear()
+
+
+def test_stage6_report_skeleton_fits_the_editor():
+    from erw.agents.stage6_view import report_skeleton
+    from erw.services.report_doc import DEFAULT_SECTIONS, split_report_doc
+
+    val = {
+        "wacc_build": {"share_price": {"value": 100.0}},
+        "football_field": [{"case": "probability-weighted", "blended": 112.5}],
+    }
+    title, sections = split_report_doc(report_skeleton({"valuation": val}, "Costco"))
+    assert title.startswith("Costco") and sections
+    assert all(s["title"] in DEFAULT_SECTIONS for s in sections)
+    ctx = ctx_for(
+        StageId.VIEW,
+        {"brief": {}, "valuation": val},
+        {"sections": [{"id": "s1", "title": "Thesis", "body": "x"}]},
+    )
+    assert not any(p.target_path == "report_doc" for p in ViewAgent().propose(ctx))
