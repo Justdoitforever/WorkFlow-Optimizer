@@ -128,10 +128,29 @@ remap concept / `std_key`, reclassify to another statement section. Cell edit: n
 reason, original shown on hover and in an "Adjusted" marker. Non-GAAP adjustments table (adds back SBC,
 one-offs) feeding adjusted EBIT / EPS rows.
 
+## 8b. Analyst-imported data (Bloomberg and other exports) - built
+
+`erw.ingest.user_import` reads an .xlsx / .csv export (Bloomberg FA or BDH, FactSet, CapIQ, or a hand-made
+sheet): periods across one header row (FY 2024, Q1 2025, 1Q25, dates, an optional "12 Months Ending"
+row), line items down the first column, an optional field-code column (Bloomberg mnemonics), "In
+Millions / Thousands / Billions" for scale. Estimate columns are skipped. Indentation gives the parent.
+
+- Rows matching a standard line (by mnemonic or unambiguous label) update that line; outflows shown
+  negative are stored positive.
+- Every other row is a company line `user.<statement>.<name>`: the fact carries `line_label`,
+  `statement`, `parent`, `kind`, `style`, so it shows under its parent once accepted. Sheets named like
+  "Segments" / "KPIs" go to the new Segments & KPIs tab; counts and % values are kept as such.
+- One proposal per line (`user-import`, claim type `reported_fact`, evidence = file + cell). Values
+  already in the run are not proposed again; a different value is proposed with the old one kept as
+  `reported_value` and the reason in `adjustment`.
+- Stage 3 page: "Import financials" drop zone under the statements.
+- Payload: `lines` = analyst renames / moves / hides on top (engine `Layout`); approval is blocked
+  while an approved fact has a `reported_value` without an adjustment reason.
+
 ## 9. Build order (each step committed and pushed)
 
-1. Filing structure reader: index, pre/cal/lab linkbases, role picking (`erw.ingest.filing`). Fixtures for
-   NVDA, JPM, COST. No UI change.
+1. Filing structure reader: index, pre/cal/lab linkbases, role picking (`erw.ingest.filing`). Done.
+   Note: some face-statement lines are dimension members (COST net sales vs membership fees); step 5.
 2. `lines` in the payload + engine builds statements from lines (template fallback unchanged); checks
    from the calculation linkbase.
 3. Agent proposes lines + facts (incl. extension concepts) for the full history.

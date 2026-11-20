@@ -19,15 +19,16 @@ The payload JSON stays under "Advanced" and is what the review gate saves.
 
 from __future__ import annotations
 
+import base64
 import json
 from typing import Any
 
 import dash_bootstrap_components as dbc
 import plotly.graph_objects as go
-from dash import Input, Output, State, dcc, html
+from dash import Input, Output, State, dcc, html, no_update
 
 from app.components.charts import GRAPH_CONFIG, SERIES, style
-from app.components.stage_panel import pid
+from app.components.stage_panel import gate_view, pid, proposals_view
 from erw.domain.models import StageId
 from erw.engine import statements as S
 
@@ -78,8 +79,17 @@ def fmt(row: S.Row, value: float | None) -> str:
     return f"({text})" if shown < 0 else text
 
 
-def unit_of(key: str) -> str:
-    r = S.ROWS.get(key)
+def rowdef(statements: dict[str, S.Statement] | None, key: str) -> S.RowDef:
+    """Label and style of a line: the statements' own row (company lines, renames) or the template."""
+    for st in (statements or {}).values():
+        r = st.row(key)
+        if r is not None:
+            return S.RowDef(r.key, r.label, r.style, r.sign)
+    return S.ROWS.get(key) or S.RowDef(key, key)
+
+
+def unit_of(key: str, statements: dict[str, S.Statement] | None = None) -> str:
+    r = rowdef(statements, key) if statements else S.ROWS.get(key)
     if r is None:
         return "$ millions"
     return {"ratio": "%", "per_share": "$ per share", "shares": "millions of shares"}.get(
@@ -129,7 +139,10 @@ def statement_table(st: S.Statement) -> Any:
             [
                 html.I(className="bi bi-table"),
                 html.H5(f"No {st.title.lower()} data yet"),
-                html.Div("Run the agent and accept its proposals, or add facts under Advanced."),
+                html.Div(
+                    "Run the agent and accept its proposals, import a spreadsheet (e.g. a Bloomberg export) "
+                    "below, or add facts under Advanced."
+                ),
             ],
             className="erw-empty",
         )
@@ -145,7 +158,15 @@ def statement_table(st: S.Statement) -> Any:
     body = html.Tbody(
         [
             html.Tr(
-                [html.Td(r.label, className="erw-fin-label")] + [_cell(r, c) for c in st.columns],
+                [
+                    html.Td(
+                        r.label,
+                        className="erw-fin-label" + (" erw-fin-custom" if r.custom else ""),
+                        style={"paddingLeft": f"{0.5 + 1.1 * r.depth:.1f}rem"} if r.depth else None,
+                        title="Company line (imported or from the filing)" if r.custom else None,
+                    )
+                ]
+                + [_cell(r, c) for c in st.columns],
                 className=f"erw-fin-{r.style}",
             )
             for r in st.rows
@@ -423,44 +444,49 @@ def chart(
     """Figure plus notes (items left out and why)."""
     options = options or []
     notes: list[str] = []
-    items = [k for k in items if k in S.ROWS][:MAX_SERIES]
+    known = {r.key for st in statements.values() for r in st.rows} | set(S.ROWS)
+    items = [k for k in items if k in known][:MAX_SERIES]
+
+    def rd(k: str) -> S.RowDef:
+        return rowdef(statements, k)
+
     if mode == "absolute" and items:
-        base_unit = unit_of(items[0])
-        dropped = [k for k in items if unit_of(k) != base_unit]
+        base_unit = unit_of(items[0], statements)
+        dropped = [k for k in items if unit_of(k, statements) != base_unit]
         if dropped:
             notes.append(
                 "One axis per chart: "
-                + ", ".join(S.ROWS[k].label for k in dropped)
+                + ", ".join(rd(k).label for k in dropped)
                 + f" use a different unit than {base_unit}; pick them on their own."
             )
-        items = [k for k in items if unit_of(k) == base_unit]
+        items = [k for k in items if unit_of(k, statements) == base_unit]
         y_title = base_unit
     else:
         if mode in ("pct_revenue", "pct_assets", "indexed", "yoy", "pop"):
-            ratios = [k for k in items if S.ROWS[k].style == "ratio"]
+            ratios = [k for k in items if rd(k).style == "ratio"]
             if ratios and mode != "change":
                 notes.append(
-                    ", ".join(S.ROWS[k].label for k in ratios) + " are already ratios; shown as reported."
+                    ", ".join(rd(k).label for k in ratios) + " are already ratios; shown as reported."
                 )
-        y_title = MODE_UNITS.get(mode, unit_of(items[0]) if items else "")
+        y_title = MODE_UNITS.get(mode, unit_of(items[0], statements) if items else "")
         if mode == "change":
-            y_title = f"Change vs prior period ({unit_of(items[0]) if items else '$ millions'})"
+            y_title = f"Change vs prior period ({unit_of(items[0], statements) if items else '$ millions'})"
     fig = go.Figure()
     log = "log" in options and mode in ("absolute", "indexed")
     for key in items:
-        if S.ROWS[key].style == "ratio" and mode not in ("absolute", "change"):
+        if rd(key).style == "ratio" and mode not in ("absolute", "change"):
             labels, vals = S.transform(statements, key, "absolute", basis)
             vals = [v * 100 if v is not None else None for v in vals]
         else:
             labels, vals = S.transform(statements, key, mode, basis)
-            if S.ROWS[key].style == "ratio":
+            if rd(key).style == "ratio":
                 vals = [v * 100 if v is not None else None for v in vals]
         if log and any(v is not None and v <= 0 for v in vals):
-            notes.append(f"{S.ROWS[key].label} has zero or negative values; log scale skipped.")
+            notes.append(f"{rd(key).label} has zero or negative values; log scale skipped.")
             log = False
         color = color_of(key, items)
-        text = [_short(v, mode, key) for v in vals] if "values" in options else None
-        name = S.ROWS[key].label
+        text = [_short(v, mode, rd(key).style) for v in vals] if "values" in options else None
+        name = rd(key).label
         if kind == "bar":
             fig.add_bar(
                 x=labels,
@@ -505,10 +531,10 @@ def chart(
     return fig, notes
 
 
-def _short(v: float | None, mode: str, key: str) -> str:
+def _short(v: float | None, mode: str, style: str) -> str:
     if v is None:
         return ""
-    if mode in ("yoy", "pop", "pct_revenue", "pct_assets") or S.ROWS[key].style == "ratio":
+    if mode in ("yoy", "pop", "pct_revenue", "pct_assets") or style == "ratio":
         return f"{v:.0f}%"
     if mode == "indexed":
         return f"{v:.0f}"
@@ -528,7 +554,8 @@ def summary_table(statements: dict[str, S.Statement], items: list[str], basis: s
                 )
             )
             continue
-        r = S.ROWS[key]
+        d = rowdef(statements, key)
+        r = S.Row(d.key, d.label, d.style, d.sign)
         is_ratio = r.style == "ratio"
 
         def num(v: float | None, r: S.Row = r, is_ratio: bool = is_ratio) -> str:
@@ -712,12 +739,71 @@ def work_area() -> html.Div:
             tabs,
             status_legend,
             legend,
+            import_card(),
             html.Div(id=f"{P}-flags"),
             html.Div(id=f"{P}-extras", className="mt-3"),
             trend,
         ],
         className="erw-fin",
     )
+
+
+def import_card() -> html.Div:
+    """Bring in figures the filings don't have: segment revenue, KPIs, adjusted lines (e.g. a Bloomberg
+    FA export). Every line becomes a proposal in the agent panel."""
+    return html.Div(
+        [
+            html.Div(
+                [html.I(className="bi bi-file-earmark-spreadsheet"), "Import financials"],
+                className="erw-card-title",
+            ),
+            dcc.Upload(
+                id=f"{P}-import",
+                children=html.Div(
+                    [
+                        html.I(className="bi bi-file-earmark-arrow-up"),
+                        html.Span(
+                            " Drop an .xlsx or .csv export (Bloomberg, FactSet, CapIQ or your own), "
+                            "or click to choose"
+                        ),
+                    ]
+                ),
+                accept=".xlsx,.xlsm,.csv",
+                className="erw-drop",
+            ),
+            html.Div(id=f"{P}-import-msg", className="erw-hint mt-2"),
+            html.Small(
+                'One table per sheet: periods across the top (FY 2024, Q1 2025, dates or a "12 Months '
+                'Ending" row), line items down the first column, "In Millions" / "Thousands" '
+                "above the table. Lines that match a standard row update it; every other line becomes a "
+                "company line under its parent (indented rows), on its sheet's statement or on Segments & "
+                "KPIs. Estimate columns are skipped. Nothing changes until you accept the proposals; a "
+                "replaced value stays on the fact as the reported value.",
+                className="erw-hint d-block mt-1",
+            ),
+        ],
+        className="erw-card mt-3",
+    )
+
+
+def import_upload(contents: str, filename: str, facts: list[dict[str, Any]]) -> tuple[list[Any], list[str]]:
+    """Decode an upload and turn it into proposals (pure apart from parsing; tested)."""
+    from erw.ingest.user_import import import_proposals, read_file
+
+    data = base64.b64decode(contents.split(",", 1)[1])
+    tables = read_file(data, filename)
+    if not tables:
+        return [], [
+            f"No table found in {filename}: put periods (FY 2024, Q1 2025 or dates) across one header row "
+            "and line items down the first column."
+        ]
+    props, notes = import_proposals(tables, facts, filename)
+    lines = sum(len(t.lines) for t in tables)
+    head = (
+        f"{filename}: {len(tables)} table(s), {lines} line(s) read; "
+        f"{len(props)} proposal(s) added for review in the agent panel."
+    )
+    return props, [head, *notes]
 
 
 # ------------------------------------------------------------------ callbacks
@@ -740,12 +826,13 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     def _statements(payload_text, basis, proposed, items):  # type: ignore[no-untyped-def]
         data = parse(payload_text)
         facts = data.get("facts") or []
+        lines = data.get("lines") or []
         include = bool(proposed)
-        sts = S.build(facts, basis or "annual", include_proposed=include)
-        approved_annual = S.build(facts, "annual")  # tiles and snapshot use approved facts only
-        options = item_options(S.build(facts, "annual", include_proposed=True))
+        sts = S.build(facts, basis or "annual", include_proposed=include, lines=lines)
+        approved_annual = S.build(facts, "annual", lines=lines)  # tiles and snapshot: approved facts only
+        options = item_options(S.build(facts, "annual", include_proposed=True, lines=lines))
         return (
-            summary_tiles(data, approved_annual, S.build(facts, "quarterly")),
+            summary_tiles(data, approved_annual, S.build(facts, "quarterly", lines=lines)),
             snapshot_charts(approved_annual),
             flags_section(data),
             extras_section(data),
@@ -767,8 +854,12 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         State(f"{P}-proposed", "value"),
     )
     def _chart(payload_text, items, mode, basis, kind, opts, proposed):  # type: ignore[no-untyped-def]
+        data = parse(payload_text)
         sts = S.build(
-            parse(payload_text).get("facts") or [], basis or "annual", include_proposed=bool(proposed)
+            data.get("facts") or [],
+            basis or "annual",
+            include_proposed=bool(proposed),
+            lines=data.get("lines") or [],
         )
         items = list(items or [])
         notes: list[str] = []
@@ -785,3 +876,45 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             else None
         )
         return fig, summary_table(sts, items, basis or "annual"), note_div
+
+    @app.callback(
+        Output(f"{P}-import-msg", "children"),
+        Output(payload, "value", allow_duplicate=True),
+        Output(pid("proposals", STAGE), "children", allow_duplicate=True),
+        Output(pid("gate", STAGE), "children", allow_duplicate=True),
+        Input(f"{P}-import", "contents"),
+        State(f"{P}-import", "filename"),
+        State("research-run", "value"),
+        State(payload, "value"),
+        prevent_initial_call=True,
+    )
+    def _import(contents, filename, run_id, payload_text):  # type: ignore[no-untyped-def]
+        from app.services import workflow
+        from erw.services import WorkflowError
+
+        if not contents:
+            return no_update, no_update, no_update, no_update
+        if not run_id:
+            return "Start or select a run first.", no_update, no_update, no_update
+        data = parse(payload_text)
+        try:
+            props, notes = import_upload(contents, filename or "import.xlsx", data.get("facts") or [])
+        except Exception as exc:  # noqa: BLE001 - a bad file is shown to the analyst
+            return f"Could not read {filename}: {exc}", no_update, no_update, no_update
+        msg = html.Div([html.Div(n) for n in notes])
+        if not props:
+            return msg, no_update, no_update, no_update
+        wf = workflow()
+        try:
+            wf.update_draft(run_id, STAGE, data)  # keeps unsaved edits, opens a draft if needed
+            wf.add_proposals(run_id, STAGE, props)
+        except WorkflowError as exc:
+            return f"Could not add the proposals: {exc}", no_update, no_update, no_update
+        cur = wf.current(run_id, STAGE)
+        new_payload = cur.payload if cur else data
+        return (
+            msg,
+            json.dumps(new_payload, indent=2, default=str),
+            proposals_view(cur),
+            gate_view(STAGE, cur, new_payload),
+        )

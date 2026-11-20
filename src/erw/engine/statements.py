@@ -87,10 +87,12 @@ CASH_FLOW = [
     RowDef("dividends", "Dividends paid", sign=-1),
     RowDef("cff", "Cash from financing"),
 ]
+SEGMENTS: list[RowDef] = []  # company lines only: segment revenue, KPIs (store count, comps, CET1 ...)
 STATEMENTS: dict[str, tuple[str, list[RowDef]]] = {
     "income": ("Income statement", INCOME),
     "balance": ("Balance sheet", BALANCE),
     "cash_flow": ("Cash flow statement", CASH_FLOW),
+    "segments": ("Segments & KPIs", SEGMENTS),
 }
 ROWS: dict[str, RowDef] = {r.key: r for _, rows in STATEMENTS.values() for r in rows}
 STOCK_KEYS = {r.key for r in BALANCE}
@@ -244,6 +246,8 @@ class Row:
     style: str
     sign: int
     cells: dict[tuple[str, int, int], Cell] = field(default_factory=dict)
+    depth: int = 0  # indent under its parent line (company lines)
+    custom: bool = False  # a company / analyst line, not one of the standard template rows
 
     def value(self, col: Column) -> float | None:
         c = self.cells.get(col.key)
@@ -285,7 +289,107 @@ class _Fact:
     cell: Cell
 
 
-def _facts(facts: list[dict[str, Any]], include_proposed: bool) -> list[_Fact]:
+# ------------------------------------------------------------------------------------------- layout
+STYLES = {"item", "subtotal", "ratio", "per_share", "shares", "memo"}
+
+
+@dataclass
+class Layout:
+    """Which rows each statement shows, in what order: the standard template plus company lines.
+
+    Company lines come from two places. A fact can describe its own line (``line_label``,
+    ``statement``, ``parent``, ``style``, ``kind``), so an imported or filing line shows as soon as its
+    facts are accepted. The payload's ``lines`` list holds the analyst's changes on top: rename
+    (``label``), move (``statement`` / ``parent``), hide (``hidden``) or add a line, by ``line_id``
+    (a standard key such as ``revenue`` or a company line id such as ``user.data_center_revenue``).
+    """
+
+    defs: dict[str, RowDef] = field(default_factory=lambda: dict(ROWS))
+    order: dict[str, list[str]] = field(
+        default_factory=lambda: {k: [d.key for d in rows] for k, (_, rows) in STATEMENTS.items()}
+    )
+    stock_keys: set[str] = field(default_factory=lambda: set(STOCK_KEYS))
+    depth: dict[str, int] = field(default_factory=dict)
+    hidden: set[str] = field(default_factory=set)
+    custom: set[str] = field(default_factory=set)
+
+    def statement_of(self, key: str) -> str | None:
+        return next((s for s, keys in self.order.items() if key in keys), None)
+
+    def place(self, key: str, statement: str, parent: str = "") -> None:
+        """Put ``key`` on ``statement``: after the last line under ``parent`` if that line is on the same
+        statement, else at the end."""
+        if statement not in self.order:
+            statement = "segments"
+        for keys in self.order.values():
+            if key in keys:
+                keys.remove(key)
+        keys = self.order[statement]
+        parent = line_key(parent) if parent else ""
+        if parent and parent in keys:
+            i = keys.index(parent)
+            pd = self.depth.get(parent, 0)
+            j = i + 1
+            while j < len(keys) and self.depth.get(keys[j], 0) > pd:
+                j += 1
+            keys.insert(j, key)
+            self.depth[key] = pd + 1
+        else:
+            keys.append(key)
+            self.depth[key] = 0
+
+    def add(self, key: str, spec: dict[str, Any], fallback_label: str = "") -> None:
+        known = self.defs.get(key)
+        style = str(spec.get("style") or (known.style if known else "item"))
+        label = str(spec.get("label") or spec.get("line_label") or (known.label if known else fallback_label))
+        sign = int(spec.get("sign") or (known.sign if known else 1))
+        self.defs[key] = RowDef(key, label or key, style if style in STYLES else "item", sign)
+        statement = str(spec.get("statement") or self.statement_of(key) or "segments")
+        if known is None:
+            self.custom.add(key)
+        if spec.get("statement") or spec.get("parent") or known is None:
+            self.place(key, statement, str(spec.get("parent") or ""))
+        kind = spec.get("kind")
+        if kind == "stock" or (kind is None and known is None and statement == "balance"):
+            self.stock_keys.add(key)
+        elif kind == "flow":
+            self.stock_keys.discard(key)
+
+
+def line_key(line_id: str) -> str:
+    """Row key of a line id: standard keys and aliases resolve as for facts; company ids are kept."""
+    return item_key(line_id)
+
+
+def layout(
+    facts: list[dict[str, Any]] | None = None,
+    lines: list[dict[str, Any]] | None = None,
+    include_proposed: bool = False,
+) -> Layout:
+    lay = Layout()
+    for f in facts or []:
+        if f.get("status") == "rejected" or not (f.get("line_label") or f.get("statement")):
+            continue
+        key = item_key(str(f.get("line_item", "")))
+        if key in ROWS or key in lay.custom:
+            continue  # a standard row, or a company line already placed
+        lay.add(key, f, str(f.get("line_item", "")))
+    for ln in lines or []:
+        status = str(ln.get("status") or "approved")
+        if status == "rejected" or (status != "approved" and not include_proposed):
+            continue
+        key = line_key(str(ln.get("line_id") or ln.get("key") or ""))
+        if not key:
+            continue
+        lay.add(key, ln, key)
+        if ln.get("hidden"):
+            lay.hidden.add(key)
+        else:
+            lay.hidden.discard(key)
+    return lay
+
+
+def _facts(facts: list[dict[str, Any]], include_proposed: bool, lay: Layout | None = None) -> list[_Fact]:
     out = []
     for f in facts:
         status = str(f.get("status") or "approved")
@@ -293,7 +397,7 @@ def _facts(facts: list[dict[str, Any]], include_proposed: bool) -> list[_Fact]:
             continue  # include_proposed shows proposed and rejected facts too (shaded in the grid)
         parsed = parse_period(str(f.get("period", "")))
         key = item_key(str(f.get("line_item", "")))
-        if parsed is None or key not in ROWS and key not in ("net_income",):
+        if parsed is None or key not in (lay.defs if lay else ROWS) and key not in ("net_income",):
             continue
         if key == "eps_diluted" or f.get("unit") == "USD/shares":
             value = f.get("value")
@@ -307,8 +411,10 @@ def _facts(facts: list[dict[str, Any]], include_proposed: bool) -> list[_Fact]:
 
 
 def _put(rows: dict[str, Row], key: str, col: tuple[str, int, int], cell: Cell) -> None:
-    rdef = ROWS[key]
-    row = rows.setdefault(key, Row(key, rdef.label, rdef.style, rdef.sign))
+    row = rows.get(key)
+    if row is None:
+        rdef = ROWS[key]
+        row = rows.setdefault(key, Row(key, rdef.label, rdef.style, rdef.sign))
     if key in SUMMED and col in row.cells:
         prev = row.cells[col]
         row.cells[col] = Cell(prev.value + cell.value, f"{prev.source} | {cell.source}", prev.status)
@@ -346,35 +452,47 @@ def _column(p: Parsed, fy_ends: list[str]) -> Column | None:
     return None
 
 
-def already_present(current: list[dict[str, Any]], candidates: list[dict[str, Any]]) -> list[bool]:
-    """For each candidate fact, whether ``current`` already holds a value for the same line item in the
-    same statement column, whatever its wording (``"Total assets" / "FY26 end (2026-01-25)"`` and
-    ``"total_assets" / "at 2026-01-25"`` are the same cell). Rejected facts don't count."""
-    cur = [f for f in _facts(current, include_proposed=True) if f.cell.status != "rejected"]
-    cand = _facts(candidates, include_proposed=True)
+def existing_values(
+    current: list[dict[str, Any]], candidates: list[dict[str, Any]]
+) -> list[tuple[float, str] | None]:
+    """For each candidate fact, the (value in display units, source) that ``current`` already holds for
+    the same line item in the same statement column, whatever its wording (``"Total assets" / "FY26 end
+    (2026-01-25)"`` and ``"total_assets" / "at 2026-01-25"`` are the same cell), or None. Rejected facts
+    don't count; when several facts fill a cell the last one wins, as in the statements."""
+    lay = layout([*current, *candidates])
+    cur = [f for f in _facts(current, include_proposed=True, lay=lay) if f.cell.status != "rejected"]
+    cand = _facts(candidates, include_proposed=True, lay=lay)
     fy_ends = _fy_ends(cur + cand)
-    have = set()
+    have: dict[tuple[str, tuple[str, int, int]], tuple[float, str]] = {}
     for f in cur:
         col = _column(f.parsed, fy_ends)
         if col is not None:
-            have.add((f.key, f.parsed.kind == "I", col.key))
-    out = []
+            have[(f.key, col.key)] = (f.cell.value, f.cell.source)
+    out: list[tuple[float, str] | None] = []
     for c in candidates:
-        got = _facts([{**c, "status": "approved"}], include_proposed=True)
-        if not got:
-            out.append(False)
-            continue
-        col = _column(got[0].parsed, fy_ends)
-        out.append(col is not None and (got[0].key, got[0].parsed.kind == "I", col.key) in have)
+        got = _facts([{**c, "status": "approved"}], include_proposed=True, lay=lay)
+        col = _column(got[0].parsed, fy_ends) if got else None
+        out.append(have.get((got[0].key, col.key)) if got and col is not None else None)
     return out
 
 
+def already_present(current: list[dict[str, Any]], candidates: list[dict[str, Any]]) -> list[bool]:
+    """For each candidate fact, whether ``current`` already holds a value in the same cell (see
+    ``existing_values``)."""
+    return [v is not None for v in existing_values(current, candidates)]
+
+
 def build(
-    facts: list[dict[str, Any]], basis: str = "annual", include_proposed: bool = False
+    facts: list[dict[str, Any]],
+    basis: str = "annual",
+    include_proposed: bool = False,
+    lines: list[dict[str, Any]] | None = None,
 ) -> dict[str, Statement]:
     """Statements for ``basis`` = annual | quarterly | ltm (annual columns plus a trailing-12-month
-    column)."""
-    parsed = _facts(facts, include_proposed)
+    column). ``lines`` = the payload's line changes by the analyst (see ``Layout``)."""
+    shown = [f for f in facts if include_proposed or str(f.get("status") or "approved") == "approved"]
+    lay = layout(shown, lines, include_proposed)
+    parsed = _facts(facts, include_proposed, lay)
     fy_ends = _fy_ends(parsed)
 
     def col_for(p: Parsed) -> Column | None:
@@ -384,12 +502,17 @@ def build(
     quarterly: dict[tuple[str, int, int], Column] = {}
     rows_a: dict[str, Row] = {}
     rows_q: dict[str, Row] = {}
+    for key, d in lay.defs.items():  # labels, styles and indents as laid out (incl. company lines)
+        for rows_ in (rows_a, rows_q):
+            rows_[key] = Row(
+                key, d.label, d.style, d.sign, depth=lay.depth.get(key, 0), custom=key in lay.custom
+            )
     for f in parsed:
         col = col_for(f.parsed)
         if col is None:
             continue
         target_cols, target_rows = (annual, rows_a) if col.kind == "FY" else (quarterly, rows_q)
-        if f.parsed.kind == "I" and f.key not in STOCK_KEYS:
+        if f.parsed.kind == "I" and f.key not in lay.stock_keys:
             continue
         existing = target_cols.get(col.key)
         if existing is None or (not existing.end and col.end):
@@ -408,7 +531,7 @@ def build(
                 Cell(cell.value, cell.source, cell.status, ytd=cell.ytd),
             )
 
-    _derive_q4(annual, quarterly, rows_a, rows_q)
+    _derive_q4(annual, quarterly, rows_a, rows_q, lay.stock_keys)
     if basis == "quarterly":
         cols = sorted(quarterly.values(), key=lambda c: (c.fy, c.q))
         rows = rows_q
@@ -416,7 +539,7 @@ def build(
         cols = sorted(annual.values(), key=lambda c: c.fy)
         rows = rows_a
         if basis == "ltm":
-            ltm = _ltm(quarterly, rows_q)
+            ltm = _ltm(quarterly, rows_q, lay.stock_keys)
             if ltm is not None:
                 col, cells = ltm
                 cols.append(col)
@@ -425,8 +548,8 @@ def build(
     for col in cols:
         _derive(rows, col)
     out = {}
-    for skey, (title, defs) in STATEMENTS.items():
-        ordered = [rows[d.key] for d in defs if d.key in rows and rows[d.key].cells]
+    for skey, (title, _defs) in STATEMENTS.items():
+        ordered = [rows[k] for k in lay.order[skey] if k in rows and rows[k].cells and k not in lay.hidden]
         out[skey] = Statement(skey, title, cols, ordered)
     return out
 
@@ -439,6 +562,7 @@ def _derive_q4(
     quarterly: dict[tuple[str, int, int], Column],
     rows_a: dict[str, Row],
     rows_q: dict[str, Row],
+    stock_keys: set[str] = STOCK_KEYS,
 ) -> None:
     """10-Ks report the full year only: Q4 = fiscal year - Q1 - Q2 - Q3 (flows), year-end balance (stocks)."""
     for fy_col in annual.values():
@@ -452,7 +576,7 @@ def _derive_q4(
             full = row.cells.get(fy_col.key)
             if full is None:
                 continue
-            if key in STOCK_KEYS:
+            if key in stock_keys:
                 _put(rows_q, key, q4.key, full)
                 added = True
                 continue
@@ -474,7 +598,7 @@ def _derive_q4(
 
 
 def _ltm(
-    cols: dict[tuple[str, int, int], Column], rows: dict[str, Row]
+    cols: dict[tuple[str, int, int], Column], rows: dict[str, Row], stock_keys: set[str] = STOCK_KEYS
 ) -> tuple[Column, dict[str, Cell]] | None:
     """Trailing twelve months: sum of the last four quarters for flows, latest balance for stocks."""
     qs = sorted(cols.values(), key=lambda c: (c.fy, c.q))
@@ -490,7 +614,7 @@ def _ltm(
         return None  # the trailing twelve months are the fiscal year already shown
     cells: dict[str, Cell] = {}
     for key, row in rows.items():
-        if key in STOCK_KEYS:
+        if key in stock_keys:
             c = row.cells.get(latest.key)
             if c:
                 cells[key] = c
@@ -661,8 +785,10 @@ def summary(statements: dict[str, Statement], key: str, basis: str = "annual") -
     """First and last values, total change, CAGR and latest growth for one item."""
     cols, vals = series(statements, key)
     pts = [(c, v) for c, v in zip(cols, vals, strict=True) if v is not None]
+    row = next((r for st in statements.values() if (r := st.row(key)) is not None), None)
+    label = row.label if row else ROWS[key].label if key in ROWS else key
     if len(pts) < 2:
-        return {"key": key, "label": ROWS[key].label if key in ROWS else key, "points": len(pts)}
+        return {"key": key, "label": label, "points": len(pts)}
     (c0, v0), (c1, v1) = pts[0], pts[-1]
     if basis == "quarterly":
         years = ((c1.fy * 4 + c1.q) - (c0.fy * 4 + c0.q)) / 4
@@ -671,7 +797,7 @@ def summary(statements: dict[str, Statement], key: str, basis: str = "annual") -
     prev = pts[-2][1]
     return {
         "key": key,
-        "label": ROWS[key].label if key in ROWS else key,
+        "label": label,
         "points": len(pts),
         "from": c0.label,
         "to": c1.label,
