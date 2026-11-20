@@ -12,6 +12,7 @@ FLOWS: dict[str, tuple[str, ...]] = {
     "revenue": (
         "Revenues",
         "RevenueFromContractWithCustomerExcludingAssessedTax",
+        "RevenueFromContractWithCustomerIncludingAssessedTax",
         "SalesRevenueNet",
         "RevenuesNetOfInterestExpense",
     ),

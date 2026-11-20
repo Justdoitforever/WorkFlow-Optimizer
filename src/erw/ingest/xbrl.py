@@ -20,7 +20,14 @@ LINE_ITEMS: list[tuple[str, str, list[str], str, str]] = [
     (
         "revenue",
         "Revenue",
-        ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "SalesRevenueNet"],
+        [
+            "Revenues",
+            "RevenueFromContractWithCustomerExcludingAssessedTax",
+            # ASC 606 lets a company present revenue including the sales / excise taxes it collects; filers
+            # that do (freight carriers, some retailers and service firms) tag only this concept
+            "RevenueFromContractWithCustomerIncludingAssessedTax",
+            "SalesRevenueNet",
+        ],
         "flow",
         "USD",
     ),
