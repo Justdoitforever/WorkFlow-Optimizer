@@ -165,6 +165,12 @@ class Consensus:
     estimates: list[Estimate] = field(default_factory=list)
     guidance: list[Estimate] = field(default_factory=list)  # shown as context next to broker consensus
     source_label: str = ""
+    reference: list[Estimate] = field(default_factory=list)  # a data provider's consensus, as context
+
+    @property
+    def provider(self) -> bool:
+        """Headline is a professional provider's consensus (e.g. Capital IQ), not an unofficial one."""
+        return self.kind == "aggregator" and agg_rank(self.source_label) < 2
 
     @property
     def values(self) -> list[float]:
@@ -213,8 +219,25 @@ class Consensus:
                 locator=f"{self.metric} {e.period}".strip(),
                 quote=e.quote,
             )
-            for e in [*self.estimates, *self.guidance]
+            for e in [*self.estimates, *self.reference, *self.guidance]
         ]
+
+
+def agg_rank(name: str) -> int:
+    """Which aggregate to trust first: Capital IQ export 0, consensus quoted in a report 1, Yahoo 2."""
+    n = (name or "").lower()
+    if "capital iq" in n:
+        return 0
+    if "yahoo" in n:
+        return 2
+    return 1
+
+
+def _best_aggregate(ests: list[Estimate]) -> Estimate | None:
+    if not ests:
+        return None
+    best = min(agg_rank(e.broker) for e in ests)
+    return max((e for e in ests if agg_rank(e.broker) == best), key=lambda e: e.report_date or "")
 
 
 # ------------------------------------------------------------------ row helpers
@@ -239,8 +262,8 @@ def _estimate(row: dict[str, Any], value: float, as_of: date, derived: str = "")
         period=str(row.get("period") or ""),
         derived=derived,
         n_analysts=int(row["n_analysts"]) if _f(row.get("n_analysts")) else None,
-        lo=_f(row.get("low")),
-        hi=_f(row.get("high")),
+        lo=None if derived else _f(row.get("low")),
+        hi=None if derived else _f(row.get("high")),
     )
 
 
@@ -417,13 +440,16 @@ def consensus(
     y1_base = base_revenue if (periods and year == fy_year(periods[0])) else None
     brokers = _collect(rows, "broker", metric, year, y1_base, as_of)
     guidance = _collect(rows, "guidance", metric, year, y1_base, as_of)
+    ref = _best_aggregate(_collect(rows, "aggregator", metric, year, y1_base, as_of))
+    refs = [ref] if ref else []
     if brokers:
-        return Consensus(key, metric, "consensus", period, brokers, guidance, "Uploaded broker reports")
+        return Consensus(key, metric, "consensus", period, brokers, guidance, "Uploaded broker reports", refs)
+    if ref and agg_rank(ref.broker) < 2:  # a provider's consensus (Capital IQ) outranks guidance
+        return Consensus(key, metric, "aggregator", period, refs, guidance, ref.broker)
     if guidance:
-        return Consensus(key, metric, "guidance", period, guidance, [], "Company guidance")
-    agg = _collect(rows, "aggregator", metric, year, y1_base, as_of)
-    if agg:
-        return Consensus(key, metric, "aggregator", period, agg, [], agg[0].broker)
+        return Consensus(key, metric, "guidance", period, guidance, [], "Company guidance", refs)
+    if ref:
+        return Consensus(key, metric, "aggregator", period, refs, [], ref.broker)
     return Consensus(key, metric, "none", period)
 
 
@@ -477,7 +503,7 @@ def headline(c: Consensus, scale: float = 100.0, unit: str = "%") -> str:
     """Chip text: "Street 10.5%" / "Guide 10.0%" / "Street -"."""
     if c.kind == "none" or c.median is None:
         return "Street -"
-    tag = {"guidance": "Guide", "aggregator": "Street*"}.get(c.kind, "Street")
+    tag = {"guidance": "Guide", "aggregator": "Street" if c.provider else "Street*"}.get(c.kind, "Street")
     return f"{tag} {fmt(c.median, scale, unit)}"
 
 
@@ -493,10 +519,19 @@ def why(c: Consensus, scale: float = 100.0, unit: str = "%") -> str:
         )
         lead += ". Guidance, not consensus: no broker estimates for this input yet."
     elif c.kind == "aggregator":
-        lead = f"{c.source_label}{per}: {f(c.median)} average of {c.n} analysts" + (
-            f", range {f(c.low)} to {f(c.high)}" if c.low != c.high else ""
+        e = c.estimates[0]
+        lead = f"{c.source_label}{per}: {f(c.median)}" + (f" from {c.n} estimates" if c.n > 1 else "")
+        lead += f", range {f(c.low)} to {f(c.high)}" if c.low != c.high else ""
+        lead += f", as of {e.report_date}" if e.report_date else ""
+        lead += (
+            ". The export does not name the brokers or their reasons: upload their reports for that."
+            if c.provider
+            else ". Unofficial aggregate; brokers and their reasons are not named."
         )
-        lead += ". Unofficial aggregate; brokers and their reasons are not named."
+        for g in c.guidance[:1]:
+            lead += f" Company guidance {f(g.value)} ({g.doc_title or g.broker}" + (
+                f" p.{g.page})." if g.page else ")."
+            )
     else:
         each = ", ".join(f"{short_name(e.broker)} {f(e.value)}" for e in c.estimates)
         stat = "median" if c.n > 2 else "mean" if c.n == 2 else "single estimate"
@@ -506,6 +541,10 @@ def why(c: Consensus, scale: float = 100.0, unit: str = "%") -> str:
             lead += f" Company guidance {f(g.value)} ({g.doc_title or g.broker}" + (
                 f" p.{g.page})." if g.page else ")."
             )
+    if c.kind in ("consensus", "guidance"):
+        for r in c.reference[:1]:
+            lead += f" {r.broker}: {f(r.value)}" + (f" ({r.n_analysts} estimates" if r.n_analysts else " (")
+            lead += (", " if r.n_analysts else "") + f"as of {r.report_date})." if r.report_date else ")."
     reasons = [
         f"{short_name(e.broker)}: “{(e.rationale or e.quote).strip()[:140]}”"
         for e in c.estimates
@@ -531,9 +570,13 @@ def sources(c: Consensus) -> list[dict[str, Any]]:
             "page": e.page,
             "doc": e.doc_title,
             "derived": e.derived,
-            "kind": "guidance" if e in c.guidance or c.kind == "guidance" else c.kind,
+            "kind": "guidance"
+            if e in c.guidance or (c.kind == "guidance" and e not in c.reference)
+            else "aggregator"
+            if e in c.reference
+            else c.kind,
         }
-        for e in [*c.estimates, *c.guidance]
+        for e in [*c.estimates, *c.reference, *c.guidance]
     ]
 
 
@@ -583,12 +626,13 @@ def targets(views: list[dict[str, Any]], as_of: date | None = None) -> TargetsVi
     return TargetsView([v for v in views or [] if isinstance(v, dict)], as_of or date.today())
 
 
-def position(value: float | None, low: float | None, high: float | None) -> str:
-    """Where the analyst's value sits against the brokers' range."""
+def position(value: float | None, low: float | None, high: float | None, brokers: bool = True) -> str:
+    """Where the analyst's value sits against the brokers' (or an aggregate's) target range."""
     if value is None or low is None or high is None:
         return ""
+    who = "broker" if brokers else "Street"
     if value < low:
-        return "below every broker target"
+        return f"below every {who} target"
     if value > high:
-        return "above every broker target"
-    return "inside the brokers' range"
+        return f"above every {who} target"
+    return "inside the brokers' range" if brokers else "inside the Street range"

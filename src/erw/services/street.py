@@ -8,12 +8,13 @@ absence is not an error, so the Street chips keep working with whatever is avail
 from __future__ import annotations
 
 import importlib
+import json
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from erw.ingest import street_yahoo
+from erw.ingest import street_ciq, street_yahoo
 
 # Where the uploaded-documents extractor publishes ``broker_estimates(ticker, run_id) -> (rows, views)``
 # (or a dict with "estimates" and "views"). First module found wins.
@@ -71,18 +72,71 @@ def uploaded(ticker: str, run_id: str | None) -> tuple[list[dict[str, Any]], lis
     return [], []
 
 
+# ------------------------------------------------------------------ Capital IQ exports (per company)
+def street_dir() -> Path:
+    """Where imported consensus snapshots live: ``data/street`` next to the cache (outside git)."""
+    from erw.config import settings
+
+    return settings().cache_dir.parent / "street"
+
+
+def _ciq_file(ticker: str, base: Path | None = None) -> Path:
+    return (base or street_dir()) / f"ciq_{ticker.strip().upper()}.json"
+
+
+def import_ciq(ticker: str, data: bytes, filename: str, base: Path | None = None) -> dict[str, Any]:
+    """Parse a Capital IQ export and keep it as this company's consensus snapshot (replaces the last one).
+
+    Raises ValueError when the file holds no recognisable consensus table."""
+    if not ticker:
+        raise ValueError("This run has no ticker.")
+    parsed = street_ciq.parse(data, filename)
+    if not parsed["rows"] and not parsed["views"]:
+        raise ValueError(
+            "No consensus table found: expected a header row of fiscal years (FY2026, FY Nov-2026 ...) "
+            "and rows such as Revenue, EBIT Margin %, EPS, Target Price with Mean / Median / High / Low."
+        )
+    parsed["ticker"] = ticker.strip().upper()
+    path = _ciq_file(ticker, base)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(parsed, indent=1, default=str), encoding="utf-8")
+    clear_memo()
+    return parsed
+
+
+def load_ciq(ticker: str, base: Path | None = None) -> dict[str, Any] | None:
+    path = _ciq_file(ticker, base)
+    if not ticker or not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def remove_ciq(ticker: str, base: Path | None = None) -> bool:
+    path = _ciq_file(ticker, base)
+    if path.is_file():
+        path.unlink()
+        clear_memo()
+        return True
+    return False
+
+
 def load(
     ticker: str,
     run_id: str | None = None,
     cache_dir: Path | None = None,
     use_yahoo: bool = True,
     yahoo_fetch: Any = None,
+    street_base: Path | None = None,
 ) -> StreetData:
     """Everything the Street chips need for one company (memoised for a minute per run)."""
     ticker = (ticker or "").strip().upper()
     memo_key = (ticker, run_id or "")
     hit = _MEMO.get(memo_key)
-    if hit and time.time() - hit[0] < MEMO_SECONDS and yahoo_fetch is None:
+    if hit and time.time() - hit[0] < MEMO_SECONDS and yahoo_fetch is None and street_base is None:
         return hit[1]
     data = StreetData()
     if not ticker:
@@ -92,6 +146,11 @@ def load(
         data.rows += rows
         data.views += views
         data.sources.append(f"{len({r.get('doc_id') for r in [*rows, *views]})} uploaded report(s)")
+    ciq = load_ciq(ticker, street_base)
+    if ciq:
+        data.rows += list(ciq.get("rows") or [])
+        data.views += list(ciq.get("views") or [])
+        data.sources.append(f"Capital IQ export ({ciq.get('filename')}, as of {ciq.get('as_of')})")
     if use_yahoo and street_yahoo.enabled():
         if cache_dir is None:
             from erw.config import settings

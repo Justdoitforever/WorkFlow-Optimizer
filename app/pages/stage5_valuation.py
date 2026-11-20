@@ -1161,6 +1161,7 @@ def rates_panel() -> html.Div:
                 "in the table under Valuation inputs, then press Calculate valuation.",
                 className="erw-hint d-block mb-2",
             ),
+            street_chip.ciq_import(P),
             html.Div(
                 [html.Span("Street WACC", className="erw-label me-2"), street_chip.chip(P, "wacc")],
                 className="erw-in-head mb-1",
@@ -1481,11 +1482,14 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Output(f"{P}-street-targets", "children"),
         Input(f"{P}-rates", "data"),
         Input(payload_id, "value"),
+        Input(f"{P}-street-ver", "data"),
         State("research-run", "value"),
     )
-    def _street(rows, payload_text, run_id):  # type: ignore[no-untyped-def]
+    def _street(rows, payload_text, _ver, run_id):  # type: ignore[no-untyped-def]
         data = street_chip.for_run(run_id)
         chips, classes, bodies = street_chip.in_layout_order(
             STREET_KEYS, street_views(rows or [], data.rows, None, data.views), ctx.outputs_list[0]
         )
         return chips, classes, bodies, street_targets(load(payload_text), data.views)
+
+    street_chip.register_import(app, P)

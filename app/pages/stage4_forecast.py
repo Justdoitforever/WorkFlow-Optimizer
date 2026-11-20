@@ -329,6 +329,7 @@ def inputs_panel() -> html.Div:
                 "years in the grid below.",
                 className="erw-hint d-block mb-2",
             ),
+            street_chip.ciq_import(P),
             html.Div(id=f"{P}-wacc", className="erw-in-readout"),
             html.Div(id=f"{P}-warn"),
             html.Div(groups, className="erw-in-groups"),
@@ -532,8 +533,11 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Output({"type": f"{P}-street-body", "key": ALL}, "children"),
         Input(payload_id, "value"),
         Input(f"{P}-case", "value"),
+        Input(f"{P}-street-ver", "data"),
         State("research-run", "value"),
     )
-    def _street(payload_text, case, run_id):  # type: ignore[no-untyped-def]
+    def _street(payload_text, case, _ver, run_id):  # type: ignore[no-untyped-def]
         views = street_views(_load(payload_text), case or "base", street_chip.for_run(run_id).rows)
         return street_chip.in_layout_order(STREET_KEYS, views, ctx.outputs_list[0])
+
+    street_chip.register_import(app, P)

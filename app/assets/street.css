@@ -24,3 +24,5 @@
 .erw-street-src { padding-left: 16px; margin-bottom: 6px; font-size: 12px; }
 .erw-street-src li { margin-bottom: 3px; }
 .erw-street-stale { color: var(--erw-stale); font-weight: 600; }
+.erw-street-import { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 4px 0 10px; }
+.erw-street-import .erw-street-chip i { color: var(--erw-primary); }

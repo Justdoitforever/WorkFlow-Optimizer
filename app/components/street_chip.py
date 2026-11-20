@@ -9,10 +9,11 @@ Ids (``prefix`` is the page's, e.g. ``fc`` or ``val``)::
 
 from __future__ import annotations
 
+import base64
 from typing import Any
 
 import dash_bootstrap_components as dbc
-from dash import html
+from dash import Input, Output, State, dcc, html
 
 from erw.engine import consensus as cons
 from erw.services import street
@@ -36,6 +37,8 @@ KIND_NOTE = {
     "guidance": "Company guidance, not consensus (claim type: guidance).",
     "aggregator": "Unofficial aggregate (claim type: consensus); cached for a day. Upload broker reports "
     "for named estimates and their reasons.",
+    "provider": "Data provider consensus from your Capital IQ export (claim type: consensus); it stays on "
+    "this computer. Re-import to refresh it.",
 }
 
 
@@ -109,6 +112,8 @@ def render(
         if c.kind == "none" or c.median is None
         else "erw-street-off"
         if off
+        else "erw-street-consensus"
+        if c.provider
         else f"erw-street-{c.kind}"
     )
     icon = "bi bi-exclamation-triangle" if off else "bi bi-people"
@@ -123,17 +128,13 @@ def render(
         ]
         return children, cls, body
     f = lambda v: cons.fmt(v, scale, unit)  # noqa: E731
+    span = ("Range", f"{f(c.low)} to {f(c.high)}") if c.low != c.high else None
     pairs = (
-        [("Average", f(c.median)), ("Range", f"{f(c.low)} to {f(c.high)}"), ("Analysts", str(c.n))]
+        [("Consensus" if c.provider else "Average", f(c.median)), span, ("Analysts", str(c.n))]
         if c.kind == "aggregator"
-        else [
-            ("Median", f(c.median)),
-            ("Mean", f(c.mean)),
-            ("Range", f"{f(c.low)} to {f(c.high)}"),
-            ("Count", str(c.n)),
-        ]
+        else [("Median", f(c.median)), ("Mean", f(c.mean)), span, ("Count", str(c.n))]
     )
-    stats = [html.Span([html.Span(f"{k} ", className="erw-muted"), v]) for k, v in pairs]
+    stats = [html.Span([html.Span(f"{p[0]} ", className="erw-muted"), p[1]]) for p in pairs if p]
     body = [html.Div(stats, className="erw-street-stats")]
     g = cons.gap(c, user_shown, scale)
     if g is not None:
@@ -149,7 +150,9 @@ def render(
     body.append(html.P(cons.why(c, scale, unit), className="erw-street-why"))
     body.append(html.Div("Sources", className="erw-label"))
     body.append(html.Ul([_src_line(s, scale, unit) for s in cons.sources(c)], className="erw-street-src"))
-    body.append(html.Small(KIND_NOTE.get(c.kind, ""), className="erw-muted d-block"))
+    body.append(
+        html.Small(KIND_NOTE.get("provider" if c.provider else c.kind, ""), className="erw-muted d-block")
+    )
     return children, cls, body
 
 
@@ -161,7 +164,10 @@ def targets_panel(tv: cons.TargetsView, user_value: float | None, price: float |
     """Stage 5: brokers' price targets, ratings and valuation methods next to the analyst's own value."""
     latest = tv.latest
     brokers = [v for v in latest if v.get("source_kind", "broker") != "aggregator"]
-    agg = [v for v in latest if v.get("source_kind") == "aggregator"]
+    agg = sorted(
+        (v for v in latest if v.get("source_kind") == "aggregator"),
+        key=lambda v: cons.agg_rank(str(v.get("broker"))),
+    )
     title = html.Div([html.I(className="bi bi-people"), "Street price targets"], className="erw-form-title")
     if not latest:
         return html.Div(
@@ -201,7 +207,8 @@ def targets_panel(tv: cons.TargetsView, user_value: float | None, price: float |
                     html.Td(
                         (v.get("valuation_method") or "-")
                         if v.get("source_kind") != "aggregator"
-                        else f"mean of {v.get('n_analysts') or '?'} analysts; "
+                        else f"{'median' if cons.agg_rank(str(v.get('broker'))) < 2 else 'mean'} of "
+                        f"{v.get('n_analysts') or '?'} analysts; "
                         f"range {_money(v.get('low'))} to {_money(v.get('high'))}"
                     ),
                     html.Td(
@@ -242,7 +249,7 @@ def targets_panel(tv: cons.TargetsView, user_value: float | None, price: float |
         (
             "Your value",
             _money(user_value),
-            cons.position(user_value, lo, hi)
+            cons.position(user_value, lo, hi, bool(brokers))
             + (f"; {user_value / s['median'] - 1:+.0%} vs median" if user_value and s["median"] else ""),
         ),
         (
@@ -251,7 +258,7 @@ def targets_panel(tv: cons.TargetsView, user_value: float | None, price: float |
             f"median target {s['median'] / price - 1:+.0%}" if price and s["median"] else "",
         ),
     ]
-    ratings = ", ".join(f"{k} {n}" for k, n in s["ratings"].items())
+    ratings = ", ".join(f"{k} {n}" for k, n in s["ratings"].items()) if brokers else ""
     return html.Div(
         [
             title,
@@ -283,3 +290,75 @@ def targets_panel(tv: cons.TargetsView, user_value: float | None, price: float |
         ],
         className="erw-in-panel mb-3 erw-street-panel",
     )
+
+
+# ------------------------------------------------------------------ Capital IQ import (one per page)
+def ciq_import(prefix: str) -> html.Div:
+    """Upload button for a Capital IQ consensus export, its status line, and a version store that the
+    page's chip callback listens to."""
+    return html.Div(
+        [
+            dcc.Upload(
+                html.Span(
+                    [html.I(className="bi bi-upload"), "Import Capital IQ consensus"],
+                    className="erw-street-chip",
+                    title="Excel or CSV export of Capital IQ's consensus estimates (Mean, Median, High, Low, "
+                    "# of Estimates by fiscal year). Only the numbers are kept, on this computer.",
+                ),
+                id=f"{prefix}-ciq-upload",
+                accept=".xlsx,.xlsm,.csv",
+                multiple=False,
+            ),
+            html.Small(id=f"{prefix}-ciq-status", className="erw-muted"),
+            dcc.Store(id=f"{prefix}-street-ver", data=0),
+        ],
+        className="erw-street-import",
+    )
+
+
+def _run_ticker(run_id: str | None) -> str:
+    if not run_id:
+        return ""
+    try:
+        from app.services import runs
+
+        return runs().get(run_id).ticker or ""
+    except Exception:
+        return ""
+
+
+def ciq_status(snapshot: dict[str, Any] | None) -> str:
+    if not snapshot:
+        return "No Capital IQ export for this company yet."
+    s = snapshot.get("summary") or {}
+    periods = s.get("periods") or []
+    span = f"{periods[0]}-{periods[-1]}" if len(periods) > 1 else "".join(periods)
+    return (
+        f"Capital IQ consensus as of {snapshot.get('as_of')} ({snapshot.get('filename')}): "
+        f"{len(s.get('metrics') or [])} metrics, {span}"
+        + (", price target" if s.get("price_target") else "")
+        + "."
+    )
+
+
+def register_import(app, prefix: str) -> None:  # type: ignore[no-untyped-def]
+    @app.callback(
+        Output(f"{prefix}-street-ver", "data"),
+        Output(f"{prefix}-ciq-status", "children"),
+        Input(f"{prefix}-ciq-upload", "contents"),
+        Input("research-run", "value"),
+        State(f"{prefix}-ciq-upload", "filename"),
+        State(f"{prefix}-street-ver", "data"),
+    )
+    def _import(contents, run_id, filename, ver):  # type: ignore[no-untyped-def]
+        from dash import ctx, no_update
+
+        ticker = _run_ticker(run_id)
+        if ctx.triggered_id != f"{prefix}-ciq-upload" or not contents:
+            return no_update, ciq_status(street.load_ciq(ticker)) if ticker else ""
+        try:
+            data = base64.b64decode(contents.split(",", 1)[1])
+            snap = street.import_ciq(ticker, data, filename or "export.xlsx")
+        except Exception as e:  # a bad file is reported, never raised into the page
+            return no_update, f"Could not import {filename}: {e}"
+        return (ver or 0) + 1, ciq_status(snap)
