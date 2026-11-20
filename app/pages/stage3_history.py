@@ -779,22 +779,32 @@ def import_card() -> html.Div:
                     [
                         html.I(className="bi bi-file-earmark-arrow-up"),
                         html.Span(
-                            " Drop an .xlsx or .csv export (Bloomberg, FactSet, CapIQ or your own), "
-                            "or click to choose"
+                            " Drop an .xlsx or .csv export (Bloomberg, FactSet, CapIQ or your own) or a "
+                            "research PDF (broker report, call transcript), or click to choose"
                         ),
                     ]
                 ),
-                accept=".xlsx,.xlsm,.csv",
+                accept=".xlsx,.xlsm,.csv,.pdf",
                 className="erw-drop",
+            ),
+            dbc.Button(
+                [html.I(className="bi bi-journal-text me-1"), "Use the run's research documents"],
+                id=f"{P}-import-docs",
+                size="sm",
+                color="secondary",
+                outline=True,
+                className="mt-2",
             ),
             html.Div(id=f"{P}-import-msg", className="erw-hint mt-2"),
             html.Small(
-                'One table per sheet: periods across the top (FY 2024, Q1 2025, dates or a "12 Months '
-                'Ending" row), line items down the first column, "In Millions" / "Thousands" '
-                "above the table. Lines that match a standard row update it; every other line becomes a "
-                "company line under its parent (indented rows), on its sheet's statement or on Segments & "
-                "KPIs. Estimate columns are skipped. Nothing changes until you accept the proposals; a "
-                "replaced value stays on the fact as the reported value.",
+                'Spreadsheets: one table per sheet, periods across the top (FY 2024, Q1 2025, dates or a "12 '
+                'Months Ending" row), line items down the first column; a Bloomberg model sheet is read '
+                "section by section with its segment breakdowns. PDFs: the reported (actual) figures in the "
+                "report's tables and the KPIs stated on a call; estimates go to the Street consensus "
+                "instead, and the PDF is kept with the run's research documents. Everything is reconciled "
+                "with the filings first: figures that agree are skipped, figures that differ are proposed "
+                "with the filed value kept, and lines the filing already has are filled rather than copied. "
+                "Nothing changes until you accept the proposals.",
                 className="erw-hint d-block mt-1",
             ),
         ],
@@ -989,18 +999,59 @@ def apply_edit(
 
 
 def import_upload(
-    contents: str, filename: str, facts: list[dict[str, Any]], lines: list[dict[str, Any]] | None = None
+    contents: str,
+    filename: str,
+    facts: list[dict[str, Any]],
+    lines: list[dict[str, Any]] | None = None,
+    run_id: str | None = None,
 ) -> tuple[list[Any], list[str]]:
-    """Decode an upload and turn it into proposals (pure apart from parsing; tested)."""
-    from erw.ingest.user_import import import_proposals, read_file
+    """Decode an upload and turn it into proposals (pure apart from parsing and, for a PDF with a run,
+    keeping it with the run's research documents; tested)."""
+    from erw.ingest import pdf_history
+    from erw.ingest.user_import import read_file
 
     data = base64.b64decode(contents.split(",", 1)[1])
-    tables = read_file(data, filename)
+    pdf = filename.lower().endswith(".pdf") or data[:5] == b"%PDF-"
+    if pdf and run_id:
+        from erw.services.research_docs import add_document
+
+        tables = pdf_history.from_documents([add_document(run_id, filename, data, stage=3)])
+    else:
+        tables = read_file(data, filename)
     if not tables:
+        if pdf:
+            return [], [
+                f"No reported figures found in {filename}: only actual (A / reported) columns and KPIs "
+                "stated on a call are used for history; its estimates are in the Street consensus."
+            ]
         return [], [
             f"No table found in {filename}: put periods (FY 2024, Q1 2025 or dates) across one header row "
             "and line items down the first column."
         ]
+    return import_tables(tables, filename, facts, lines)
+
+
+def import_documents(
+    run_id: str, facts: list[dict[str, Any]], lines: list[dict[str, Any]] | None = None
+) -> tuple[list[Any], list[str]]:
+    """Proposals from the reported figures in the run's stored research documents."""
+    from erw.ingest import pdf_history
+    from erw.services.research_docs import documents
+
+    records = documents(run_id, with_text=False)
+    tables = pdf_history.from_documents(records)
+    if not tables:
+        return [], [
+            f"{len(records)} research document(s) on this run; none has reported (actual) figures to use."
+        ]
+    return import_tables(tables, f"{len(tables)} research document(s)", facts, lines)
+
+
+def import_tables(
+    tables: list[Any], filename: str, facts: list[dict[str, Any]], lines: list[dict[str, Any]] | None = None
+) -> tuple[list[Any], list[str]]:
+    from erw.ingest.user_import import import_proposals
+
     props, notes = import_proposals(tables, facts, filename, current_lines=lines)
     lines = sum(len(t.lines) for t in tables)
     head = (
@@ -1087,24 +1138,28 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Output(pid("proposals", STAGE), "children", allow_duplicate=True),
         Output(pid("gate", STAGE), "children", allow_duplicate=True),
         Input(f"{P}-import", "contents"),
+        Input(f"{P}-import-docs", "n_clicks"),
         State(f"{P}-import", "filename"),
         State("research-run", "value"),
         State(payload, "value"),
         prevent_initial_call=True,
     )
-    def _import(contents, filename, run_id, payload_text):  # type: ignore[no-untyped-def]
+    def _import(contents, docs_clicks, filename, run_id, payload_text):  # type: ignore[no-untyped-def]
         from app.services import workflow
         from erw.services import WorkflowError
 
-        if not contents:
+        from_docs = ctx.triggered_id == f"{P}-import-docs"
+        if (from_docs and not docs_clicks) or (not from_docs and not contents):
             return no_update, no_update, no_update, no_update
         if not run_id:
             return "Start or select a run first.", no_update, no_update, no_update
         data = parse(payload_text)
+        facts, lines = data.get("facts") or [], data.get("lines") or []
         try:
-            props, notes = import_upload(
-                contents, filename or "import.xlsx", data.get("facts") or [], data.get("lines") or []
-            )
+            if from_docs:
+                props, notes = import_documents(run_id, facts, lines)
+            else:
+                props, notes = import_upload(contents, filename or "import.xlsx", facts, lines, run_id)
         except Exception as exc:  # noqa: BLE001 - a bad file is shown to the analyst
             return f"Could not read {filename}: {exc}", no_update, no_update, no_update
         msg = html.Div([html.Div(n) for n in notes])

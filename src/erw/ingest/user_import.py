@@ -488,9 +488,17 @@ def _col_name(j: int) -> str:
     return s
 
 
+def _where(cell: str) -> str:
+    return cell if cell.startswith("page ") or not cell else f"cell {cell}"
+
+
 def read_file(data: bytes, filename: str) -> list[Table]:
-    """Every table in an uploaded .xlsx / .xlsm / .csv file."""
+    """Every table in an uploaded .xlsx / .xlsm / .csv file, or the reported figures in a research PDF."""
     name = filename.lower()
+    if name.endswith(".pdf") or data[:5] == b"%PDF-":
+        from erw.ingest import pdf_history
+
+        return pdf_history.read(data, filename)
     if name.endswith(".csv") or name.endswith(".txt"):
         text = data.decode("utf-8-sig", errors="replace")
         rows = [list(r) for r in csv.reader(io.StringIO(text))]
@@ -573,7 +581,7 @@ def fact_rows(table: Table, filename: str) -> list[tuple[Line, list[dict[str, An
                 "value": value,
                 "unit": unit,
                 "scale": scale,
-                "source": f"Imported from {table.source}, cell {line.cells.get(k, '')} ({p.label})",
+                "source": f"Imported from {table.source}, {_where(line.cells.get(k, ''))} ({p.label})",
                 "status": "approved",
             }
             if not line.standard:
@@ -728,6 +736,8 @@ def import_proposals(
         for f in current_facts
         if re.match(r"^FY \d{4}-\d{2}-\d{2}\.\.\d{4}-\d{2}-\d{2}$", str(f.get("period", "")))
     }
+    # a report's "FY2025" is the filed fiscal year that ends in 2025
+    filed_years.update({f"FY{end[:4]}": period for end, period in filed_years.items()})
     for table in tables:
         _apply_matches(table, matched, current_lines)
         notes += [f"{table.source}: {n}" for n in table.notes]
@@ -742,7 +752,7 @@ def import_proposals(
             # the run's own wording of a fiscal year with the same end ("FY 2022-12-03..2023-12-01")
             rows = [
                 {**r, "period": filed_years.get(r["period"].rsplit("..", 1)[-1], r["period"])}
-                if r["period"].startswith("FY ")
+                if r["period"].startswith("FY")
                 else r
                 for r in rows
             ]

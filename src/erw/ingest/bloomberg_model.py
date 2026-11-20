@@ -501,7 +501,7 @@ def _segment_lines(
 
     def name_of(g: list[_Member], i: int) -> str:
         if g is leftover:
-            return "other segment figures"
+            return "segment (partial)"
         if titles.count(titles[i]) == 1:
             return titles[i].lower()
         names = [m.name for m in g]
@@ -567,6 +567,8 @@ def _segment_lines(
             tot = total.get(ms)
             if tot and g is not leftover:
                 checks.append(_group_check(heading, [m for m in g if ms in m.values], ms, tot, periods))
+            elif tot:
+                checks.append(_coverage(heading, [m for m in g if ms in m.values], ms, tot, periods))
     return lines, layout, checks
 
 
@@ -582,6 +584,16 @@ def _group_check(
             f"{_years(periods, [y])} ({sum(m.values[ms][y] for m in g) / tot[y]:.1%})" for y in sorted(bad)
         )
     return text
+
+
+def _coverage(heading: str, g: list[_Member], ms: str, tot: dict[int, float], periods: list[U.Period]) -> str:
+    """What share of the total a partial breakdown covers, in its latest complete period."""
+    full = [y for y in tot if g and all(y in m.values[ms] for m in g)]
+    if not full:
+        return f"{heading}: not a full breakdown (the lines don't share a period with the total)"
+    y = max(full, key=lambda k: (periods[k].fy, periods[k].q or 5))
+    share = sum(m.values[ms][y] for m in g) / tot[y]
+    return f"{heading}: the {len(g)} lines are {share:.1%} of the reported total in {_years(periods, [y])}"
 
 
 def _child_check(p: _Member, kids: list[_Member], ms: str, periods: list[U.Period]) -> list[str]:
