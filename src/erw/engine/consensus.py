@@ -539,8 +539,8 @@ def why(c: Consensus, scale: float = 100.0, unit: str = "%") -> str:
             )
     else:
         each = ", ".join(f"{short_name(e.broker)} {f(e.value)}" for e in c.estimates)
-        stat = "median" if c.n > 2 else "mean" if c.n == 2 else "single estimate"
-        lead = f"Street at {f(c.median)}{per} ({stat} of {c.n}: {each}"
+        stat = f"median of {c.n}: " if c.n > 2 else "mean of 2: " if c.n == 2 else "one broker only: "
+        lead = f"Street at {f(c.median)}{per} ({stat}{each}"
         lead += f"; range {f(c.low)} to {f(c.high)})." if c.n > 1 else ")."
         for g in c.guidance[:1]:
             lead += f" Company guidance {f(g.value)} ({g.doc_title or g.broker}" + (

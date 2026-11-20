@@ -215,3 +215,8 @@ def test_stage5_rates_from_broker_views():
     assert cons.consensus("wacc", rows, None, 5, AS_OF).median == pytest.approx(0.095)
     x = cons.consensus("exit_multiple", rows, None, 5, AS_OF)
     assert x.median == 24.0 and x.estimates[0].quote == "24x EV/FCF"
+
+
+def test_single_broker_wording():
+    c = cons.consensus("growth_y1", BROKERS[:1], PERIODS, 4, AS_OF)
+    assert "(one broker only: DB 10.0%)" in cons.why(c)
