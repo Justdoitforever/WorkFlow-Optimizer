@@ -233,6 +233,9 @@ def add_document(
         "statements": [asdict(s) for s in ex.statements],
         "points": ex.points,
         "notes": ex.notes,
+        "industry": ex.industry,
+        "unmatched": ex.unmatched,
+        "checks": ex.checks,
     }
     if read.unreadable_pages:
         rec["notes"].append(
@@ -669,6 +672,48 @@ def guidance(run_id: str | None, base: Path | None = None) -> list[dict[str, Any
     return sorted(out, key=lambda r: r.get("report_date", ""), reverse=True)
 
 
+def unmatched_rows(run_id: str | None, base: Path | None = None) -> list[dict[str, Any]]:
+    """Table rows the reader did not use as lines, per document (shown on each document)."""
+    out = []
+    for rec in own_documents(run_id, base, with_text=False):
+        for u in rec.get("unmatched") or []:
+            out.append({**_source(rec), "broker": rec.get("broker", ""), **u})
+    return out
+
+
+def breakdown_checks(run_id: str | None, base: Path | None = None) -> list[dict[str, Any]]:
+    """Whether each document's segment breakdowns add up to their total (or the share they cover)."""
+    out = []
+    for rec in own_documents(run_id, base, with_text=False):
+        for c in rec.get("checks") or []:
+            out.append({**_source(rec), "broker": rec.get("broker", ""), **c})
+    return out
+
+
+def filing_matches(
+    run_id: str | None, facts: list[dict[str, Any]], base: Path | None = None
+) -> list[dict[str, Any]]:
+    """Layer 1: document lines that are the company's own filing lines (Stage 3 ``facts``), by label or by
+    figures, with every shared fiscal year compared (``reconciles``: the reported actuals agree with
+    the filing within 0.5%). See :mod:`erw.ingest.line_match`."""
+    from erw.ingest import line_match as lm
+
+    lines = lm.filing_lines(facts)
+    if not lines:
+        return []
+    out = []
+    for rec in own_documents(run_id, base, with_text=False):
+        items = [
+            *rec.get("values", []),
+            *[s for s in rec.get("statements", []) if s.get("kind") == "reported"],
+        ]
+        with rx.using(identity_of(rec)):
+            found = lm.match(items, lines)
+        for m in found:
+            out.append({**_source(rec), "broker": rec.get("broker", ""), **m.to_dict()})
+    return out
+
+
 def latest_per_broker(recs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     best: dict[str, dict[str, Any]] = {}
     for rec in recs:
@@ -724,6 +769,7 @@ def forecast_lines(
                     "basis": v["basis"],
                     "label": v["label"],
                     "unit": v["unit"],
+                    "layer": v.get("layer", ""),
                     "brokers": {},
                     "sources": [],
                 },
@@ -974,7 +1020,9 @@ __all__ = [
     "broker_views",
     "doc_weight",
     "documents",
+    "breakdown_checks",
     "excluded_measures",
+    "filing_matches",
     "identity_of",
     "forecast_lines",
     "guidance",
@@ -985,6 +1033,7 @@ __all__ = [
     "set_include",
     "status",
     "summary",
+    "unmatched_rows",
     "used",
     "user_docs",
 ]

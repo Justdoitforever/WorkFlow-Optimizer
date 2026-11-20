@@ -98,3 +98,25 @@ a note in the run history, never a failed agent run.
 - Subject detection needs a "Name (TICKER)" in the title block or the company's name in the title; a note
   with neither is judged by how often it names the company.
 - US equities only for now: currencies other than USD are read in targets but not converted.
+
+## Recognising what applies (any company, any industry)
+
+The reader is told who the company is (`erw.ingest.company_identity`: registrant name, former names,
+tickers and SIC from EDGAR submissions, short names derived from them, and the company's own segment /
+product members from Stage 3). The company's names are stripped before any line is named, so "Total
+Acme ARR" and "Total ARR" are one line. Lines are then recognised in three layers, most specific first;
+each stored value carries `layer`:
+
+1. **filing**: a label naming one of the company's members is that segment; `research_docs.filing_matches`
+   maps document lines to the company's Stage 3 lines by label or by figures (every shared fiscal year
+   within 0.5%) and reports whether reported actuals reconcile (`erw.ingest.line_match`);
+2. **template**: the industry template chosen by SIC (`src/erw/ingest/kpi_templates.json`: banks,
+   insurance, REITs, oil & gas, retail, software, semiconductors; key, wordings, unit, stock / flow /
+   rate, and the total a segment breaks down). Add an industry by adding a template, not code;
+3. **standard / vocabulary / generic**: standard lines, known measures of any industry
+   (`kpi_vocab`, which also takes in the templates' measures), then any other labelled row with its unit
+   read from the label. Rows that are not lines are kept in `rec["unmatched"]` with the reason and listed
+   in the document's notes.
+
+Breakdowns are checked per table, period and column (`rec["checks"]`): segments add up to their total,
+or the note says what share of the total they cover.

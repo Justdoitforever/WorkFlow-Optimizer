@@ -29,13 +29,14 @@ from datetime import date
 from statistics import median
 from typing import Any
 
+from erw.ingest import kpi_templates as kt
 from erw.ingest.company_identity import CompanyIdentity, from_names
 from erw.ingest.kpi_vocab import FAMILIES, canonical, family_of
 from erw.ingest.pdf_pages import Page, Row, Word
 
 QUOTE_CHARS = 200
 # bump when line keys change, so stored documents get their keys renamed (research_docs._refresh)
-EXTRACT_VERSION = 2
+EXTRACT_VERSION = 3
 
 # ------------------------------------------------------------------------------------------ brokers
 BROKERS: dict[str, tuple[str, ...]] = {
@@ -430,6 +431,37 @@ def drop_company(text: str) -> str:
     return ident.without_names(text) if ident else text
 
 
+def current_template() -> kt.Template | None:
+    """The industry template of the run's company (by its SEC SIC code), None when no template covers
+    it or the company is not known."""
+    ident = _IDENTITY.get()
+    return kt.template_for_sic(ident.sic) if ident and ident.sic else None
+
+
+def template_measure_for(metric: str) -> kt.Measure | None:
+    """The template measure behind a line key: the company's own industry first, then any industry."""
+    tpl = current_template()
+    return (tpl.measure(metric) if tpl else None) or kt.measure_for_key(metric)
+
+
+def layer_of(metric: str, label: str = "") -> str:
+    """Which layer recognised a line: ``filing`` (the company's own segment / product), ``template`` (its
+    industry template), ``standard`` (a line every company has: revenue, EPS, margins...), ``vocabulary``
+    (a known measure of some industry), ``generic`` (any other labelled row)."""
+    base = re.sub(r"_growth$", "", metric)
+    if base.startswith("seg."):
+        if label and member_of(re.sub(r"\s+growth$", "", label, flags=re.I)):
+            return "filing"
+        tpl = current_template()
+        return "template" if tpl and tpl.measure(base) else "generic"
+    tpl = current_template()
+    if tpl and tpl.measure(base):
+        return "template"
+    if not base.startswith(("kpi.", "fin.")):
+        return "standard"
+    return "vocabulary" if family_of(base) else "generic"
+
+
 def member_of(label: str) -> str:
     """The company's own segment / product member a label names ("Data Center revenue" -> "Data
     Center"), when the label is that member plus filler words only; "" otherwise."""
@@ -445,8 +477,17 @@ def member_of(label: str) -> str:
     return ""
 
 
+# a unit in brackets after a label: "(%)", "($m)", "(US$bn)", "(000s)", "(#)", "(bps)", "(mboe/d)", "(x)"
+UNIT_NOTE = re.compile(
+    r"\s*\((?:%|#|x|bps|(?:us)?[$€£]?\s?(?:m|mn|mm|bn|b|k|000s?|millions?|billions?|thousands?)?|"
+    r"[a-z]{1,5}/d|in [^)]{1,20})\)",
+    re.I,
+)
+
+
 def metric_of(label: str) -> tuple[str, str]:
     """(canonical metric, basis) for a printed line label; ("", "") when it is not a forecastable line."""
+    label = UNIT_NOTE.sub(" ", label)  # "Paid members (mn)" is the paid-members line
     t = norm(drop_company(label))  # names before lower-casing: tickers are matched in capitals
     # OCR reads "AI" as "Al" ("Al-first", "Al assistant")
     t = re.sub(
@@ -504,6 +545,10 @@ def metric_of(label: str) -> tuple[str, str]:
     for pat, metric in head:
         if re.search(pat, t2):
             return ("multiple." + slug(t2) if metric == "multiple" else metric), basis
+    tpl = current_template()
+    tm = tpl.match(t2) if tpl else None
+    if tm:  # the industry template: "Paid members" for a retailer, "Combined ratio" for an insurer
+        return tm.key, basis
     known = _known_measure(t2)
     if known:
         return known, basis
@@ -594,6 +639,7 @@ class Value:
     high: float | None = None
     estimate: bool = True
     quote: str = ""
+    layer: str = ""  # filing | template | standard | vocabulary | generic (see layer_of)
 
 
 def _cells(words: list[Word], gap: float = 1.0) -> list[Word]:
@@ -665,11 +711,119 @@ def _unit(metric: str, n: Num, label: str, scale: float) -> tuple[str, float]:
         return "usd_m", abs(n.value) * scale
     if metric == "eps" or "per share" in label.lower():
         return "usd", n.value
-    if metric.startswith("kpi.") and re.search(r"\bmau|users|customers|subscribers", label, re.I):
-        return "count", n.value
     if metric == "diluted_shares":
         return "count", n.value
+    measure = template_measure_for(metric)
+    generic = metric.startswith(("kpi.", "fin.", "line."))
+    unit = measure.unit if measure else unit_from_label(label) if generic else ""
+    if unit == "pct":
+        v = n.value
+        return "pct", v / 100 if not n.pct and abs(v) > 1.5 else v
+    if unit in ("count", "usd", "x"):
+        return unit, n.value
     return "usd_m", n.value * scale
+
+
+COUNT_WORDS = re.compile(
+    r"\b(?:users?|subscribers?|members(?:hips)?|customers?|clients?|accounts?|seats|stores?|warehouses|"
+    r"restaurants|locations|clubs|units|employees|headcount|fte|policies|vehicles|deliveries|shipments|"
+    r"wafers|barrels|boe|mboe|kboe|bcf|mmcf|tons|passengers|rooms|beds|square (?:feet|footage)|sq\.? ?ft|"
+    r"count|number of)\b|\(#\)|\((?:000s?|k|mn|m)\)\s*$",
+    re.I,
+)
+
+
+def unit_from_label(label: str) -> str:
+    """The unit a line's label states (generic reader): pct for "%", margins, ratios, rates, yields and
+    "bps"; usd for per-share / per-unit amounts and "($)"; x for multiples; count for users, stores,
+    employees, volumes and "(#)"; otherwise money (usd_m)."""
+    t = label.lower()
+    if re.search(r"\(x\)|\bmultiple\b|\btimes\b", t):
+        return "x"
+    if re.search(
+        r"%|\bbps\b|\bmargin\b|\bratio\b|\brate\b|\byield\b|\bshare of\b|\bpenetration\b|\bmix\b", t
+    ):
+        return "pct"
+    if re.search(
+        r"per (?:share|unit|boe|bbl|barrel|mcf|member|user|customer|store|sq)|\(\$\)|/sh\b|\bprice\b", t
+    ):
+        return "usd"
+    if COUNT_WORDS.search(t):
+        return "count"
+    return "usd_m"
+
+
+def _unmatched_reason(label: str) -> str:
+    t = norm(label)
+    if len(t.split()) > 7:
+        return "more than seven words: read as a sentence, not a line"
+    if re.match(
+        r"^(?:price|share price|market cap|enterprise value|ev\b|rating|target|upside|downside|52)", t
+    ):
+        return "market data or the broker's call, not a company line"
+    if re.match(r"^(?:total|other|memo|of which|change|chg|y/y|q/q|yoy|qoq)\b|^[^a-z]*$", t):
+        return "a subtotal or heading with no name of its own"
+    return "not recognised as a company line"
+
+
+BREAKDOWN_TOLERANCE = 0.01
+
+
+def breakdown_checks(values: list[Value]) -> list[dict[str, Any]]:
+    """Does each breakdown in a table add up to its total? Segment lines (``seg.*``) against revenue, or
+    against the total their template names (e.g. an oil major's upstream / downstream earnings against
+    net income), per period and column role. Each check says the share of the total the parts cover."""
+    out: list[dict[str, Any]] = []
+    groups: dict[tuple[int, str, str, str], list[Value]] = {}
+    for v in values:
+        if v.unit == "usd_m" and not v.metric.endswith("_growth"):
+            groups.setdefault((v.page, v.table, v.period, v.role), []).append(v)
+    for (page, _table, period, role), vals in groups.items():
+        parts_by_total: dict[str, dict[str, float]] = {}
+        for v in vals:
+            if not v.metric.startswith("seg.") or v.metric == "seg.total":
+                continue
+            m = template_measure_for(v.metric)
+            of = m.breakdown_of if m and m.breakdown_of else "revenue"
+            parts_by_total.setdefault(of, {}).setdefault(v.metric, v.value)
+        for total_metric, parts in parts_by_total.items():
+            total = next((v.value for v in vals if v.metric == total_metric and v.basis == ""), None)
+            if total is None:
+                total = next((v.value for v in vals if v.metric == total_metric), None)
+            if total is None or not total or len(parts) < 2:
+                continue
+            s = sum(parts.values())
+            share = s / total
+            status = (
+                "adds_up" if abs(share - 1) <= BREAKDOWN_TOLERANCE else "partial" if share < 1 else "over"
+            )
+            out.append(
+                {
+                    "page": page,
+                    "period": period,
+                    "role": role,
+                    "total_metric": total_metric,
+                    "total": total,
+                    "parts": sorted(parts),
+                    "sum": round(s, 6),
+                    "share": round(share, 4),
+                    "status": status,
+                }
+            )
+    return out
+
+
+def _check_note(c: dict[str, Any]) -> str:
+    what = f"{len(c['parts'])} segment lines vs {c['total_metric'].replace('_', ' ')}"
+    when = f"{c['period']} {c['role']}".strip()
+    if c["status"] == "adds_up":
+        return f"{what} ({when}, page {c['page']}): add up."
+    if c["status"] == "partial":
+        return (
+            f"{what} ({when}, page {c['page']}): cover {c['share']:.0%} of the total; the rest is not "
+            "broken down (other / corporate)."
+        )
+    return f"{what} ({when}, page {c['page']}): add up to {c['share']:.0%} of the total; check the lines."
 
 
 def _overlap(a: Word | Column, b: Word | Column) -> float:
@@ -709,8 +863,10 @@ def _data_columns(rows: list[Row], start: int, min_x: float) -> list[Column]:
     return [Column(x0, x1, None, "") for x0, x1, n in merged if n >= 2]
 
 
-def read_tables(page: Page, broker: str = "") -> list[Value]:
-    """Every number in every period table on the page, with its line, period and column role."""
+def read_tables(page: Page, broker: str = "", unmatched: list[dict[str, Any]] | None = None) -> list[Value]:
+    """Every number in every period table on the page, with its line, period and column role. Rows with
+    numbers that are not a line (a heading, a price, more than seven words) go to ``unmatched`` with the
+    reason, when a list is given."""
     rows = page.rows
     own_tags = OWN_TAGS.get(broker, ())
     out: list[Value] = []
@@ -902,6 +1058,23 @@ def read_tables(page: Page, broker: str = "") -> list[Value]:
                 growth_row = tv.metric.endswith("_growth")
                 key = canonical(re.sub(r"\s+growth$", "", tv.label, flags=re.I))
                 tv.metric = (key + ("_growth" if growth_row else "")) if key else ""
+        if unmatched is not None:
+            left: dict[str, dict[str, Any]] = {}
+            for tv in table_vals:
+                if tv.metric:
+                    continue
+                row = left.setdefault(
+                    tv.label,
+                    {
+                        "page": page.no,
+                        "table": title,
+                        "label": tv.label,
+                        "values": {},
+                        "reason": _unmatched_reason(tv.label),
+                    },
+                )
+                row["values"][f"{tv.period_label} {tv.role}".strip()] = tv.value
+            unmatched += left.values()
         out += [tv for tv in table_vals if tv.metric]
         i = max(k, i + 1)
     return out
@@ -945,6 +1118,7 @@ class Statement:
     high: float | None
     page: int
     quote: str
+    layer: str = ""
 
 
 @dataclass
@@ -963,6 +1137,13 @@ class Extraction:
         default_factory=list
     )  # {kind: risk|positive|negative|thesis, text, page}
     notes: list[str] = field(default_factory=list)
+    industry: str = ""  # the KPI template used (kpi_templates id), "" = generic reader only
+    # table rows with numbers that are not a line (headings, prices, ratings...): {page, table, label,
+    # values, reason}, listed on the document so nothing is dropped silently
+    unmatched: list[dict[str, Any]] = field(default_factory=list)
+    # does each breakdown add up to its total? {period, role, total_metric, total, parts, sum, share,
+    # status: adds_up | partial | over, page}
+    checks: list[dict[str, Any]] = field(default_factory=list)
 
 
 DISCLOSURE_HEAD = re.compile(
@@ -1644,7 +1825,7 @@ def _extract(
     if ex.doc_type in ("earnings_call", "conference_transcript"):
         ex.statements = transcript_statements(body) if ex.doc_type == "earnings_call" else []
         ex.points = _points(body, company_re, False)
-        return ex
+        return _finish(ex)
     ex.broker = find_broker(pages)
     top = " ".join(r.text for r in pages[0].rows[:8])
     share = sum(bool(company_re.search(p.text)) for p in body) / max(len(body), 1)
@@ -1675,10 +1856,33 @@ def _extract(
     for p in body:
         if ex.scope == "sector" and not company_re.search(p.text):
             continue
-        ex.values += read_tables(p, ex.broker)
+        ex.values += read_tables(p, ex.broker, ex.unmatched)
     ex.points = _points(body, company_re, ex.scope == "sector")
     if ex.scope == "sector":
         ex.notes.append("Sector note: only pages and sentences that name the company were used.")
+    return _finish(ex)
+
+
+def _finish(ex: Extraction) -> Extraction:
+    """Tag each line with the layer that recognised it, check breakdowns, and say what was not used."""
+    tpl = current_template()
+    ex.industry = tpl.id if tpl else ""
+    for v in ex.values:
+        v.layer = layer_of(v.metric, v.label)
+    for s in ex.statements:
+        s.layer = layer_of(s.metric, s.label)
+    ex.checks = breakdown_checks(ex.values)
+    seen: set[tuple[str, str, str]] = set()
+    for c in ex.checks:
+        key = (c["total_metric"], c["status"], f"{c['share']:.2f}")
+        if key in seen:
+            continue
+        seen.add(key)
+        ex.notes.append(_check_note(c))
+    if ex.unmatched:
+        names = ", ".join(f"'{u['label']}' (p. {u['page']})" for u in ex.unmatched[:8])
+        more = f" and {len(ex.unmatched) - 8} more" if len(ex.unmatched) > 8 else ""
+        ex.notes.append(f"{len(ex.unmatched)} table row(s) not used as lines: {names}{more}.")
     return ex
 
 

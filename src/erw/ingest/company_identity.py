@@ -114,7 +114,8 @@ class CompanyIdentity:
     def _variants(self) -> list[str]:
         out: dict[str, str] = {}
         for n in (self.name, *self.former_names, *self.extra_names):
-            for v in (clean_name(n), *short_names(n)):
+            raw = re.sub(r"\s*/[a-z]{2,4}/?\s*$", "", n.strip(), flags=re.I).rstrip(" .,")
+            for v in (raw, clean_name(n), *short_names(n)):
                 if len(v) >= 2:
                     out.setdefault(v.lower(), v)
         return sorted(out.values(), key=lambda s: (-len(s), s.lower()))

@@ -19,10 +19,11 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 
 ANY = "any"
 # bump when the naming rules change: stored documents are re-keyed from their printed labels on read
-RULES_VERSION = 2
+RULES_VERSION = 3
 
 
 @dataclass(frozen=True)
@@ -135,6 +136,7 @@ STAGE2_INDUSTRY_NAMES = {
     "oil_gas_ep": "Oil & gas",
     "pharma_biotech": "Pharma & biotech",
     "autos": "Autos",
+    "insurance": "Insurance",
     "generic": "General",
 }
 
@@ -146,15 +148,52 @@ def _norm(label: str) -> str:
     return re.sub(r"\s+", " ", t).strip()
 
 
+@lru_cache(maxsize=1)
+def all_families() -> tuple[Family, ...]:
+    """``FAMILIES`` plus the industry templates' measures (:mod:`erw.ingest.kpi_templates`): a template
+    measure with a key here adds its industry to the family; a new key becomes a family of its own
+    (matched on its distinctive wordings only, so "members" alone does not make an insurer's KPI)."""
+    from erw.ingest import kpi_templates as kt
+
+    extra: dict[str, set[str]] = {}
+    new: dict[str, Family] = {}
+    keys = {f.key for f in FAMILIES}
+    for m in kt.all_measures():
+        if not m.key.startswith(("kpi.", "fin.")):
+            continue  # segments always apply
+        if m.key in keys:
+            extra.setdefault(m.key, set()).add(m.industry)
+            continue
+        words = m.distinctive()
+        if m.key in new:
+            old = new[m.key]
+            new[m.key] = Family(
+                old.key, old.label, old.pattern, tuple(dict.fromkeys((*old.industries, m.industry)))
+            )
+            continue
+        if not words:
+            continue
+        alts = "|".join(sorted((re.escape(w) for w in words), key=len, reverse=True))
+        new[m.key] = Family(m.key, m.label, rf"(?<![\w-])(?:{alts})(?![\w-])", (m.industry,))
+    merged = tuple(
+        Family(f.key, f.label, f.pattern, tuple(dict.fromkeys((*f.industries, *sorted(extra[f.key])))))
+        if f.key in extra and ANY not in f.industries
+        else f
+        for f in FAMILIES
+    )
+    return merged + tuple(new.values())
+
+
 def family_of(label_or_key: str) -> Family | None:
     """The family a printed label or a ``kpi.`` / ``fin.`` key belongs to."""
     t = label_or_key
     if t.startswith(("kpi.", "fin.", "seg.")):
-        if any(f.key == t for f in FAMILIES):
-            return next(f for f in FAMILIES if f.key == t)
+        known = next((f for f in all_families() if f.key == t), None)
+        if known:
+            return known
         t = t.split(".", 1)[1].replace("_", " ")
     n = _norm(t)
-    for f in FAMILIES:
+    for f in all_families():
         if re.search(f.pattern, n):
             return f
     return None
@@ -195,7 +234,12 @@ def industry_of(business: dict | None) -> str:
     if sic:
         from erw.agents.stage2_packs import pack_for_sic
 
-        return pack_for_sic(sic.split()[0]).pack_id
+        pack_id = pack_for_sic(sic.split()[0]).pack_id
+        if pack_id == "generic":  # no Stage 2 pack, but a KPI template (e.g. insurers)
+            from erw.ingest.kpi_templates import industry_for_sic
+
+            return industry_for_sic(sic.split()[0]) or pack_id
+        return pack_id
     return ""
 
 
