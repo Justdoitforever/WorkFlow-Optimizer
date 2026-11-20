@@ -23,6 +23,7 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
+from erw.engine import driver_tree
 from erw.engine import valuation as val
 from erw.engine.forecast import CASES, default_value, required_drivers
 
@@ -274,7 +275,7 @@ DRIVER_KEYS = (
     "buyback_price",
     "dilution_pct",
 )
-TREE_METHOD = "Driver tree"  # rows a driver tree compiles (erw.engine.driver_tree); sliders leave them
+TREE_METHOD = driver_tree.TREE_METHOD  # rows a driver tree compiles; sliders leave them
 
 
 def spec_of(key: str) -> InputSpec:

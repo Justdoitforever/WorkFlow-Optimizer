@@ -382,3 +382,14 @@ def test_composite_and_street_keys_still_work(adbe):
     assert r["opex_pct"] == pytest.approx(0.60)
     assert r["rd_pct"] + r["sga_pct"] + r["other_opex_pct"] == pytest.approx(0.60)
     assert {"opex_pct", "payout_pct", "gross_margin"} <= set(page.STREET_KEYS)
+
+
+def test_margin_slider_locked_when_a_tree_sets_it(adbe):
+    owned = [
+        dict(a, method="Driver tree: mix margin") if a["driver"] == "gross_margin" else a
+        for a in adbe["assumptions"]
+    ]
+    tree = {**adbe, "assumptions": owned}
+    assert disc.write(tree, "base", "gross_margin", 0.5)["assumptions"] == owned
+    assert page.slider_props(tree, "base")["disabled"][page.KEYS.index("gross_margin")] is True
+    assert page.slider_props(adbe, "base")["disabled"][page.KEYS.index("gross_margin")] is False
