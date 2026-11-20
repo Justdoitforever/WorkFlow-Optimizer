@@ -16,7 +16,8 @@ from typing import Any
 from dash import MATCH, Input, Output, State, html
 
 from app.components.stage_panel import CLAIM_LABEL, pid
-from erw.domain.models import ClaimType, StageId
+from erw.domain.models import ClaimType, Framing, StageId
+from erw.domain.stages.stage6_templates import framing_of, template_for
 from erw.domain.stages.stage6_view import norm_question
 from erw.services import scorecard as sc
 
@@ -176,9 +177,71 @@ def questions_block(brief: dict[str, Any], view: dict[str, Any]) -> html.Div | N
 
 # ------------------------------------------------------------------ card at the top of each stage
 def plan_card(stage: int, inherited: dict[str, Any]) -> Any:
-    """Key questions this stage must answer (Stage 6: all of them), from the approved brief."""
+    """Top of a stage: the brief's key questions for it (Stage 6: all of them, plus the report template
+    the brief's framing selects)."""
     if stage <= 1:
         return None
+    questions = _questions_card(stage, inherited)
+    if stage == StageId.VIEW:
+        return html.Div([template_card(inherited), questions])
+    return questions
+
+
+def template_card(inherited: dict[str, Any]) -> html.Div:
+    """The Stage 6 report template for the brief's framing: reader, rating choices, required fields and
+    the sections with what to write in each (erw.domain.stages.stage6_templates)."""
+    t = template_for(framing_of(inherited))
+    other = "sell-side" if t.framing == Framing.BUY_SIDE else "buy-side"
+    required = [f.label + (f" ({f.min_items}+)" if f.min_items > 1 else "") for f in t.fields if f.required]
+    return html.Div(
+        [
+            html.Div(
+                [html.I(className="bi bi-layout-text-sidebar-reverse"), f"Report template: {t.name}"],
+                className="erw-card-title mb-1",
+            ),
+            html.Div(
+                [html.B("For: "), t.reader, html.Span(" · ", className="erw-muted"), t.purpose],
+                className="erw-muted mb-2",
+            ),
+            html.Div(
+                [
+                    html.Span(
+                        [html.B(t.rating_label), ": ", " / ".join(t.rating_options)], className="erw-chip"
+                    ),
+                    html.Span([html.B("Also required"), ": ", "; ".join(required)], className="erw-chip"),
+                ],
+                className="erw-chips mb-2",
+            ),
+            html.Details(
+                [
+                    html.Summary(f"Sections and what to write ({len(t.sections)})"),
+                    html.Ol(
+                        [
+                            html.Li(
+                                [
+                                    html.B(s.title),
+                                    html.Span(" required", className="erw-req") if s.required else None,
+                                    html.Div(s.guidance, className="erw-muted"),
+                                ]
+                            )
+                            for s in t.sections
+                        ],
+                        className="erw-template-sections",
+                    ),
+                ],
+                className="erw-history",
+            ),
+            html.Small(
+                f"Picked by the brief's framing (Stage 1); switch it there for the {other} template.",
+                className="erw-hint d-block mt-2",
+            ),
+        ],
+        className="erw-card erw-plan-card",
+    )
+
+
+def _questions_card(stage: int, inherited: dict[str, Any]) -> Any:
+    """Key questions this stage must answer (Stage 6: all of them), from the approved brief."""
     brief = inherited.get(StageId.BRIEF.key) or {}
     qs = key_questions(brief)
     mine = qs if stage == StageId.VIEW else [q for q in qs if int(q.get("stage") or 0) == stage]
