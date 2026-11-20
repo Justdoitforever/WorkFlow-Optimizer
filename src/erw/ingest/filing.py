@@ -344,7 +344,34 @@ def instance_facts(instance_xml: bytes, concepts: set[str] | None = None) -> lis
                 concept, value, units.get(el.get("unitRef", ""), ""), start, end, dims, el.get("decimals", "")
             )
         )
-    return out
+    return most_precise(out)
+
+
+def precision(decimals: str) -> float:
+    """XBRL ``decimals`` as a number to compare: ``INF`` (exact) first, then the highest; missing last."""
+    text = (decimals or "").strip().upper()
+    if text == "INF":
+        return float("inf")
+    try:
+        return float(int(text))
+    except ValueError:
+        return float("-inf")
+
+
+def most_precise(facts: list[InstanceFact]) -> list[InstanceFact]:
+    """One fact per concept, unit, period and dimensions: the most precise one.
+
+    A filing can tag the same amount twice: exactly in a statement (``10,979`` million, decimals -6) and
+    rounded in a note (``$11.0 billion``, decimals -8). Without this the later, rounded fact could win.
+    Ties keep the first in document order; the result keeps document order."""
+    best: dict[tuple[str, str, str, str, tuple[tuple[str, str], ...]], int] = {}
+    for i, f in enumerate(facts):
+        key = (f.concept, f.unit, f.start, f.end, f.dims)
+        j = best.get(key)
+        if j is None or precision(f.decimals) > precision(facts[j].decimals):
+            best[key] = i
+    keep = set(best.values())
+    return [f for i, f in enumerate(facts) if i in keep]
 
 
 # ------------------------------------------------------------------------------------------- fetching

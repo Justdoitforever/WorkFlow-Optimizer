@@ -126,3 +126,34 @@ def test_latest_filings():
     }
     assert latest_filings(sub, ("10-K",)) == [("a2", "10-K")]
     assert latest_filings(sub, ("10-K", "10-Q"), n=3) == [("a4", "10-Q"), ("a2", "10-K"), ("a1", "10-K")]
+
+
+def test_duplicate_facts_keep_the_most_precise():
+    """NVDA FY2026 10-K: deferred tax assets at 2025-01-26 tagged on the balance sheet (10,979m, decimals -6)
+    and in a tax-note footnote ("$11.0 billion", decimals -8). The exact balance-sheet figure must win."""
+    from erw.ingest.filing import instance_facts, precision
+
+    xml = b"""<?xml version="1.0"?>
+<xbrl xmlns="http://www.xbrl.org/2003/instance" xmlns:us-gaap="http://fasb.org/us-gaap/2025"
+      xmlns:iso4217="http://www.xbrl.org/2003/iso4217" xmlns:xbrldi="http://xbrl.org/2006/xbrldi">
+  <context id="c1"><entity/><period><instant>2025-01-26</instant></period></context>
+  <context id="c2"><entity/><period><instant>2026-01-25</instant></period></context>
+  <unit id="usd"><measure>iso4217:USD</measure></unit>
+  <us-gaap:DeferredIncomeTaxAssetsNet contextRef="c1" unitRef="usd" decimals="-6">10979000000</us-gaap:DeferredIncomeTaxAssetsNet>
+  <us-gaap:DeferredIncomeTaxAssetsNet contextRef="c2" unitRef="usd" decimals="-6">13258000000</us-gaap:DeferredIncomeTaxAssetsNet>
+  <us-gaap:DeferredIncomeTaxAssetsNet contextRef="c2" unitRef="usd" decimals="-8">13300000000</us-gaap:DeferredIncomeTaxAssetsNet>
+  <us-gaap:DeferredIncomeTaxAssetsNet contextRef="c1" unitRef="usd" decimals="-8">11000000000</us-gaap:DeferredIncomeTaxAssetsNet>
+  <us-gaap:Goodwill contextRef="c1" unitRef="usd" decimals="-8">5200000000</us-gaap:Goodwill>
+  <us-gaap:Goodwill contextRef="c1" unitRef="usd" decimals="INF">5188000000</us-gaap:Goodwill>
+  <us-gaap:Cash contextRef="c1" unitRef="usd" decimals="-6">1</us-gaap:Cash>
+  <us-gaap:Cash contextRef="c1" unitRef="usd" decimals="-6">2</us-gaap:Cash>
+</xbrl>"""  # noqa: E501
+    facts = instance_facts(xml)
+    got = [(f.concept.split(":")[1], f.end, f.value) for f in facts]
+    assert got == [
+        ("DeferredIncomeTaxAssetsNet", "2025-01-26", 10979000000.0),
+        ("DeferredIncomeTaxAssetsNet", "2026-01-25", 13258000000.0),
+        ("Goodwill", "2025-01-26", 5188000000.0),
+        ("Cash", "2025-01-26", 1.0),  # same precision: the first in document order
+    ]
+    assert precision("INF") > precision("2") > precision("-6") > precision("-8") > precision("")
