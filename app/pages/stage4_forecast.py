@@ -26,7 +26,7 @@ from typing import Any
 import dash_bootstrap_components as dbc
 from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html, no_update
 
-from app.components import driver_tree, street_chip
+from app.components import driver_rank, driver_tree, street_chip
 from app.components.stage_panel import pid
 from erw.domain.models import StageId
 from erw.engine import consensus as cons
@@ -993,6 +993,7 @@ def work_area() -> html.Div:
             html.Div(id=f"{P}-checks", className="erw-fc-checks mb-3"),
             settings_bar(),
             inputs_panel(),
+            driver_rank.section(),
             driver_tree.section(),
             html.Div("Assumptions, year by year", className="erw-form-title mt-3"),
             html.Div(
@@ -1188,3 +1189,4 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
 
     street_chip.register_import(app, P)
     driver_tree.register_callbacks(app, payload_id, f"{P}-case")
+    driver_rank.register_callbacks(app, payload_id)
