@@ -174,11 +174,11 @@ def test_transcript_guidance_and_reported_kpis():
     st = {(s.kind, s.metric, s.period): s for s in ex.statements}
     rev = st[("guidance", "revenue", "Q4 FY2026")]
     assert (rev.low, rev.high, rev.unit) == (6800, 6850, "usd_m")
-    assert st[("guidance", "seg.widget_professionals_consumer", "Q4 FY2026")].high == 1950
+    assert st[("guidance", "seg.professionals_consumer", "Q4 FY2026")].high == 1950
     assert st[("guidance", "eps", "Q4 FY2026")].value == 6.325
     assert st[("reported", "kpi.arr", "Q3 FY2026")].value == 27500
     assert st[("reported", "kpi.rpo", "Q3 FY2026")].value == 22160
-    assert st[("reported", "seg.widget_professionals_consumer", "Q3 FY2026")].value == 1910
+    assert st[("reported", "seg.professionals_consumer", "Q3 FY2026")].value == 1910
 
 
 def test_banners_and_contacts_are_dropped():

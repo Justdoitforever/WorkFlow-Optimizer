@@ -21,11 +21,13 @@ nothing longer is kept.
 from __future__ import annotations
 
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import date
 from statistics import median
 from typing import Any
 
+from erw.ingest.kpi_vocab import canonical, family_of
 from erw.ingest.pdf_pages import Page, Row, Word
 
 QUOTE_CHARS = 200
@@ -58,6 +60,7 @@ BROKERS: dict[str, tuple[str, ...]] = {
     "Baird": ("robert w. baird", "baird equity research"),
     "William Blair": ("william blair",),
     "Macquarie": ("macquarie",),
+    "Daiwa": ("daiwa capital markets", "daiwa securities", "daiwa"),
     "HSBC": ("hsbc global research", "hsbc securities"),
     "Bernstein SocGen": ("societe generale",),
 }
@@ -95,7 +98,10 @@ RATINGS = {
     "sell": "sell",
     "underperform": "sell",
     "reduce": "sell",
+    "op": "buy",
+    "mp": "hold",
 }
+CUR = r"(?:US\$|NT\$|HK\$|S\$|A\$|C\$|R\$|\$|€|£|¥|(?:USD|TWD|NTD|HKD|EUR|GBP|JPY|CNY|RMB|KRW|INR)\s?)"
 RATING_WORDS = (
     r"overweight|underweight|equal[- ]weight|neutral|outperform|underperform|market perform|sector perform|"
     r"peer perform|in-line|strong buy|buy|hold|sell|accumulate|reduce|OW|UW|EW"
@@ -355,8 +361,31 @@ def segment_slug(label: str) -> str:
     t = re.sub(r"\bpros\b", "professionals", t)
     t = re.sub(r"\bprofessional\b", "professionals", t)
     t = re.sub(r"\bconsumers\b", "consumer", t)
-    t = re.sub(r"\b(subscription|revenues?|total|adobe|and|the|for|of|segment|customer group)\b", " ", t)
+    t = re.sub(
+        r"\b(subscription|revenues?|total|and|the|for|of|segment|customer group)\b", " ", drop_company(t)
+    )
     return slug(t)
+
+
+# the run's company name, dropped from labels ("Total Acme ARR" -> "ARR"); set by extract()
+_COMPANY_WORDS: ContextVar[re.Pattern[str] | None] = ContextVar("company_words", default=None)
+
+
+def drop_company(text: str) -> str:
+    pat = _COMPANY_WORDS.get()
+    return pat.sub(" ", text).strip() if pat else text
+
+
+def _company_words(company: str) -> re.Pattern[str] | None:
+    words = [w for w in re.findall(r"[A-Za-z][\w&-]+", company or "") if len(w) >= 3]
+    words = [
+        w
+        for w in words
+        if w.lower() not in ("inc", "corp", "corporation", "the", "company", "holdings", "ltd")
+    ]
+    if not words:
+        return None
+    return re.compile(r"\b(?:" + "|".join(re.escape(w) for w in words) + r")(?:'s|’s)?\b", re.I)
 
 
 def metric_of(label: str) -> tuple[str, str]:
@@ -395,7 +424,7 @@ def metric_of(label: str) -> tuple[str, str]:
         (r"ebitda", "ebitda"),
         (r"^(?:oi|o1|01|operating income|ebit|operating profit)\b", "operating_income"),
         (r"\beps\b|earnings per share", "eps"),
-        (r"net (?:income|earnings)|^profit after tax", "net_income"),
+        (r"net (?:income|earnings|profit)|^profit after tax", "net_income"),
         (r"^(?:fcf|ufcf|fcff|free cash flow|equity fcf|unlevered fcf)", "fcf"),
         (r"operating cash flow|cash ?flow from operations|^cfo\b", "cfo"),
         (r"^capex|capital expenditure", "capex"),
@@ -411,7 +440,7 @@ def metric_of(label: str) -> tuple[str, str]:
     for pat, metric in rules:
         if re.search(pat, t2):
             if metric == "kpi":
-                return "kpi." + slug(re.sub(r"\btotal\b|\bending\b|\badobe\b", " ", t2)), basis
+                return "kpi." + slug(re.sub(r"\btotal\b|\bending\b", " ", drop_company(t2))), basis
             if metric == "seg":
                 seg = segment_slug(t2)
                 return ("seg.total" if seg == "line" else "seg." + seg), basis
@@ -783,7 +812,12 @@ def read_tables(page: Page, broker: str = "") -> list[Value]:
                     growth_row = tv.metric.endswith("_growth")
                     seg = segment_slug(re.sub(r"\s+growth$", "", tv.label))
                     tv.metric = f"seg.{seg}" + ("_growth" if growth_row else "")
-        out += [tv for tv in table_vals if not tv.metric.startswith("line.")]
+        for tv in table_vals:
+            if tv.metric.startswith("line."):
+                growth_row = tv.metric.endswith("_growth")
+                key = canonical(re.sub(r"\s+growth$", "", tv.label, flags=re.I))
+                tv.metric = (key + ("_growth" if growth_row else "")) if key else ""
+        out += [tv for tv in table_vals if tv.metric]
         i = max(k, i + 1)
     return out
 
@@ -806,6 +840,9 @@ class View:
     page: int | None = None
     quote: str = ""  # the valuation sentence
     rating_quote: str = ""
+    prior_rating: str = ""
+    rating_action: str = ""  # initiate | upgrade | downgrade | reiterate | ""
+    pt_action: str = ""  # raise | cut | maintain | ""
 
 
 @dataclass
@@ -921,6 +958,60 @@ def _company_re(company: str, ticker: str) -> re.Pattern[str]:
     return re.compile(r"\b(?:" + "|".join(names or ["$^"]) + r")\b", re.I)
 
 
+# short rating codes some brokers use ("Upgrade to OP from N")
+RATING_CODES = {
+    "op": "Outperform",
+    "n": "Neutral",
+    "up": "Underperform",
+    "ow": "Overweight",
+    "uw": "Underweight",
+    "ew": "Equal Weight",
+    "mp": "Market Perform",
+}  # noqa: E501
+_RC = RATING_WORDS + r"|OP|N|UP|MP"
+
+
+def _rating_name(word: str) -> str:
+    w = word.strip()
+    return (
+        RATING_CODES.get(w.lower(), w)
+        if (w.isupper() and len(w) <= 2) or w.lower() in ("op", "up", "mp")
+        else w
+    )
+
+
+def _rating_action(v: View, texts: list[tuple[int, str]]) -> None:
+    """Upgrade / downgrade / initiation, the rating before ("to Buy from Neutral") and the rating after."""
+    for n, s in texts:
+        m = re.search(
+            rf"\b(upgrad|downgrad)\w*\s+(?:\w+\s+){{0,4}}?to\s+({_RC})\b(?:\s*(?:\(|,)?\s*from\s+({_RC})\b)?",
+            s,
+            re.I,
+        )  # noqa: E501
+        m2 = m or re.search(
+            rf"\b(upgrad|downgrad)\w*\s+(?:\w+\s+){{0,4}}?from\s+({_RC})\s+to\s+({_RC})\b", s, re.I
+        )  # noqa: E501
+        if m2:
+            up = m2.group(1).lower().startswith("up")
+            new, old = (m2.group(2), m2.group(3)) if m else (m2.group(3), m2.group(2))
+            v.rating_action = "upgrade" if up else "downgrade"
+            if new and _rating_name(new).lower() in RATINGS:
+                v.rating = _rating_name(new)
+                v.rating_quote, v.page = quote(s), v.page or n
+            if old and _rating_name(old).lower() in RATINGS:
+                v.prior_rating = _rating_name(old)
+            return
+    for _n, s in texts:
+        if re.search(r"\binitiat\w*\s+(?:coverage\s+)?(?:on\s+\S+\s+)?(?:at|with)\b", s, re.I):
+            v.rating_action = "initiate"
+            return
+        if re.search(
+            r"\b(?:reiterat|maintain)\w*\s+(?:our\s+|the\s+|an?\s+)?(?:" + RATING_WORDS + r")\b", s, re.I
+        ):
+            v.rating_action = "reiterate"
+            return
+
+
 def _view(pages: list[Page], company_re: re.Pattern[str], sector: bool) -> View:
     v = View()
     page_sents = [(p.no, s) for p in pages for s in sentences(p.text)]
@@ -967,16 +1058,17 @@ def _view(pages: list[Page], company_re: re.Pattern[str], sector: bool) -> View:
                 if m and m.group(1).lower() in RATINGS and m.group(1)[0].isupper() and len(m.group(1)) > 3:
                     v.rating, v.rating_quote, v.page = m.group(1), quote(r.text), pages[0].no
                     break
+    _rating_action(v, [*scoped_rows, *scoped])
     v.rating_norm = RATINGS.get(v.rating.lower(), "") if v.rating else ""
     if v.rating.upper() in ("OW", "UW", "EW"):
         v.rating = {"OW": "Overweight", "UW": "Underweight", "EW": "Equal Weight"}[v.rating.upper()]
 
-    # price target and prior
+    # price target and prior (any currency: "$315", "NT$4,500", "TWD 2,280")
     pt_pats = [
-        r"(?:12m |12-month )?(?:price target|target price|\bpt\b)(?:\s*\(usd\))?\s*(?:to|of|is|at|:)?\s*(?:US)?\$\s?(\d[\d,]*(?:\.\d+)?)",  # noqa: E501
+        rf"(?:12m |12-month |12-mth )?(?:price target|target price|\bpt\b|\btp\b)(?:\s*\((?:usd|twd|eur|gbp)\))?\s*(?:to|of|is|at|:)?\s*{CUR}\s?(\d[\d,]*(?:\.\d+)?)",  # noqa: E501
         r"(?:price target|target price)\s*\((?:usd|us\$|\$)\)\s*(\d[\d,]*(?:\.\d+)?)",
         r"(?:dec|jun|mar|sep)-\d{2} (?:price target|pt) of \$\s?(\d[\d,]*(?:\.\d+)?)",
-        r"\$\s?(\d[\d,]*(?:\.\d+)?)\s+(?:price target|target price|pt)\b",
+        rf"{CUR}\s?(\d[\d,]*(?:\.\d+)?)\s+(?:price target|target price|pt|tp)\b",
     ]
     for pat in pt_pats:
         for n, s in [*scoped_rows, *scoped]:
@@ -987,7 +1079,7 @@ def _view(pages: list[Page], company_re: re.Pattern[str], sector: bool) -> View:
                     v.price_target = val
                     v.page = v.page or n
                     pm = re.search(
-                        r"(?:from|was|prior(?: dec-\d{2})?(?: pt)?(?: of)?)\s*[:(]?\s*(?:US)?\$\s?(\d[\d,]*(?:\.\d+)?)",  # noqa: E501
+                        rf"(?:from|was|prior(?: dec-\d{{2}})?(?: pt| tp)?(?: of)?)\s*[:(]?\s*{CUR}\s?(\d[\d,]*(?:\.\d+)?)",  # noqa: E501
                         s[max(0, m.start() - 20) :],
                         re.I,
                     )
@@ -999,7 +1091,11 @@ def _view(pages: list[Page], company_re: re.Pattern[str], sector: bool) -> View:
     if v.price_target and v.prior_price_target is None:
         pt_txt = f"{v.price_target:g}"
         for _n, t in [*scoped_rows, *scoped]:
-            pm = re.search(rf"\$\s?{pt_txt}(?:\.00)?\s*\(?(?:from|was)\s*(?:US)?\$\s?(\d[\d,]*(?:\.\d+)?)", t)
+            pm = re.search(
+                rf"{CUR}\s?{pt_txt}(?:\.00)?\s*(?:tp|pt)?\s*\(?(?:from|was)\s*{CUR}\s?(\d[\d,]*(?:\.\d+)?)",
+                t,
+                re.I,
+            )
             if pm:
                 v.prior_price_target = float(pm.group(1).replace(",", ""))
                 break
@@ -1009,6 +1105,15 @@ def _view(pages: list[Page], company_re: re.Pattern[str], sector: bool) -> View:
             if pm:
                 v.prior_price_target = float(pm.group(1).replace(",", ""))
                 break
+
+    if v.price_target and v.prior_price_target:
+        v.pt_action = (
+            "raise"
+            if v.price_target > v.prior_price_target
+            else "cut"
+            if v.price_target < v.prior_price_target
+            else "maintain"
+        )
 
     # valuation method
     val_sents = [
@@ -1166,7 +1271,7 @@ KPI_AFTER = re.compile(
     re.I,
 )
 FILLER = re.compile(
-    r"^(?:(?:with|now|our|and|the|of|in|for|a|an|its|total adobe|adobe's|adobe|q[1-4]|achieved|record|"
+    r"^(?:(?:with|now|our|and|the|of|in|for|a|an|its|total|q[1-4]|achieved|record|"
     r"financial|highlights|included|including|exiting|ending|we|had|also|across)\s+)+",
     re.I,
 )
@@ -1192,7 +1297,7 @@ def _reported_kpis(s: str, period: str, page: int) -> list[Statement]:
             )
         )
     for m in KPI_BEFORE.finditer(s):
-        label = FILLER.sub("", m.group(1).strip(" ,")).strip()
+        label = FILLER.sub("", drop_company(m.group(1)).strip(" ,")).strip()
         if re.search(r"\b(?:growth|growing|target|guide)\b", label, re.I) or len(label) < 3:
             continue
         metric, basis = metric_of(label)
@@ -1212,6 +1317,91 @@ def _reported_kpis(s: str, period: str, page: int) -> list[Statement]:
                 page,
                 quote(s),
             )
+        )
+    found = {st.metric for st in out}
+    for st in _general_kpis(s, period, page):
+        if st.metric not in found:
+            found.add(st.metric)
+            out.append(st)
+    return out
+
+
+# any measure the company states: "<measure> was / reached / of <number>", "<measure> grew N%"
+KPI_LEVEL = re.compile(
+    r"(?P<label>(?:[A-Za-z][\w&/'’-]*\s+){0,5}?[A-Za-z][\w&/'’-]*)\s+(?:was|were|of|reached|totaled|totalled|"
+    r"came in at|grew to|increased to|rose to|ended (?:the (?:quarter|year) )?at|stood at|hit)\s+"
+    r"(?:a record\s+|approximately\s+|about\s+|roughly\s+|nearly\s+|over\s+|more than\s+|almost\s+)?"
+    r"(?P<cur>\$)?\s?(?P<num>\d[\d,]*(?:\.\d+)?)\s*(?P<scale>%|percent\b|billion\b|million\b|thousand\b|bn\b|mn\b|"
+    r"bps\b|basis points\b)?",
+    re.I,
+)
+KPI_GROWTH = re.compile(
+    r"(?P<label>(?:[A-Za-z][\w&/'’-]*\s+){0,5}?[A-Za-z][\w&/'’-]*)\s+(?P<dir>grew|increased|rose|was up|were up|"  # noqa: E501
+    r"declined|decreased|fell|was down|were down)\s+(?:by\s+)?(?:approximately\s+|about\s+|roughly\s+|nearly\s+)?"  # noqa: E501
+    r"(?P<num>\d+(?:\.\d+)?)\s?%",
+    re.I,
+)
+# phrases that are not a measure ("we", "this quarter", "the year")
+LABEL_STOP = re.compile(
+    r"\b(?:we|i|you|they|it|this|that|these|those|which|who|guidance|outlook|quarter|year|today|call|growth|"
+    r"increase|decline|period|percent|basis|total|number|amount|level|rate|times|approximately|fiscal|q[1-4]|"
+    r"fy\d*|first|second|third|fourth|half)$",
+    re.I,
+)
+LABEL_PRONOUN = re.compile(r"\b(?:we|i|you|they|it|he|she|which|who)\b", re.I)
+
+
+def _general_kpis(s: str, period: str, page: int) -> list[Statement]:
+    out: list[Statement] = []
+    for m in [*KPI_GROWTH.finditer(s), *KPI_LEVEL.finditer(s)]:
+        label = FILLER.sub("", drop_company(m.group("label")).strip(" ,")).strip()
+        label = re.sub(r"^(?:and|but|while|with|as|so|also|where|in|for|of)\s+", "", label, flags=re.I)
+        # "year-over-year increase in AI-first ARR of 30%" is AI-first ARR growth
+        gm = re.match(
+            r"(?:year[- ]over[- ]year |yoy |y/y |sequential )?(?:increase|growth|decrease|decline|change) in (.+)",  # noqa: E501
+            label,
+            re.I,
+        )
+        as_growth = bool(gm)
+        if gm:
+            label = gm.group(1)
+        if len(label) < 3 or LABEL_STOP.search(label) or LABEL_PRONOUN.search(label):
+            continue
+        std, basis = metric_of(label)
+        if std and not std.startswith(("kpi.", "seg.")):
+            continue  # a standard line (revenue, EPS, margins): read from tables and guidance instead
+        key = canonical(label)
+        if not key.startswith("kpi.") and not (key.startswith("fin.") and family_of(key)):
+            continue  # an industry line (deposits, loans) is kept; a generic one (buybacks) is not
+        num = float(m.group("num").replace(",", ""))
+        if m.groupdict().get("dir"):
+            down = re.search(r"declin|decreas|fell|down", m.group("dir"), re.I)
+            val, unit = num / 100 * (-1 if down else 1), "pct"
+            key += "_growth"
+        else:
+            scale = (m.group("scale") or "").lower()
+            if as_growth and scale not in ("%", "percent"):
+                continue  # "increase in X of $..." is a change, not a level
+            if scale in ("%", "percent"):
+                val, unit = num / 100, "pct"
+                if as_growth:
+                    key += "_growth"
+            elif scale in ("bps", "basis points"):
+                val, unit = num / 10000, "pct"
+            elif m.group("cur"):
+                if scale:
+                    val, unit = _money(m.group("num").replace(",", ""), scale), "usd_m"
+                else:
+                    val, unit = num, "usd"
+            elif scale in ("billion", "bn", "million", "mn", "thousand"):
+                val = num * {"billion": 1e9, "bn": 1e9, "million": 1e6, "mn": 1e6, "thousand": 1e3}[scale]
+                unit = "count"
+            elif "," in m.group("num") and num >= 1000:
+                val, unit = num, "count"  # "435,000 vehicles"
+            else:
+                continue  # a bare small number ("of 3") or a year
+        out.append(
+            Statement("reported", key, basis, label, period, round(val, 6), unit, None, None, page, quote(s))
         )
     return out
 
@@ -1238,12 +1428,7 @@ def transcript_statements(pages: list[Page]) -> list[Statement]:
                 yy = _yy(pm.group(3)) if pm.group(3) else fy
                 period = f"Q{qn} FY{yy}" if qn else f"FY{yy}"
                 kind = "guidance"
-            elif (
-                not fwd
-                and q
-                and re.search(r"\$\s?\d", s)
-                and re.search(r"\barr\b|\brpo\b|subscription revenue|revenue|\bmau\b", low)
-            ):
+            elif not fwd and q and re.search(r"\d", s) and not re.search(r"\bwill\b|\bnext year\b", low):
                 period, kind = f"Q{q} FY{fy}", "reported"
             else:
                 continue
@@ -1323,6 +1508,14 @@ def transcript_statements(pages: list[Page]) -> list[Statement]:
 
 # ------------------------------------------------------------------------------------------ entry point
 def extract(pages: list[Page], filename: str = "", company: str = "", ticker: str = "") -> Extraction:
+    token = _COMPANY_WORDS.set(_company_words(company))
+    try:
+        return _extract(pages, filename, company, ticker)
+    finally:
+        _COMPANY_WORDS.reset(token)
+
+
+def _extract(pages: list[Page], filename: str, company: str, ticker: str) -> Extraction:
     ex = Extraction()
     if not pages:
         return ex

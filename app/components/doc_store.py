@@ -3,7 +3,9 @@
 Drop broker reports, earnings-call transcripts or conference material (.pdf / .txt) once, at any stage:
 each file is read once (OCR for scanned pages), classified and stored for the run
 (:mod:`erw.services.research_docs`), and every stage's agent reads it on its next run. The list shows what
-each file gave (broker, date, rating and target, forecast lines, guidance, KPIs).
+each file gave (note type, broker, date, rating and target, forecast lines, guidance, KPIs), whether it is
+used, context only (about a related company) or left out, and why; "Include" / "Exclude" overrides that.
+A second copy of a file already in the run is linked to it, not stored again.
 """
 
 from __future__ import annotations
@@ -11,7 +13,7 @@ from __future__ import annotations
 import base64
 from typing import Any
 
-from dash import MATCH, Input, Output, State, dcc, html, no_update
+from dash import ALL, MATCH, Input, Output, State, callback_context, dcc, html, no_update
 
 from app.components.stage_panel import pid
 
@@ -72,7 +74,10 @@ def add_files(run_id: str, stage: int, contents: list[str], filenames: list[str]
             out.append(f"{name}: could not read it ({exc}).")
             continue
         if rec.get("duplicate"):
-            out.append(f"{name}: already in this run.")
+            same = "the same file" if rec.get("similarity", 1) >= 0.999 else "the same report"
+            out.append(
+                f"{name}: {same} as {rec.get('filename', 'a file')} already in this run; linked to it."
+            )
         else:
             out.append(f"{name}: {docs.summary(rec)}.")
     from erw.services import street
@@ -81,7 +86,7 @@ def add_files(run_id: str, stage: int, contents: list[str], filenames: list[str]
     return " ".join(out) + " Run the agent at each stage to use them."
 
 
-def doc_items(run_id: str | None) -> list[Any]:
+def doc_items(run_id: str | None, stage: Any = 0) -> list[Any]:
     from erw.services import research_docs as docs
 
     recs = docs.documents(run_id, with_text=False)
@@ -89,17 +94,52 @@ def doc_items(run_id: str | None) -> list[Any]:
         return [html.Li("None yet.", className="erw-muted")]
     items = []
     for rec in recs:
-        notes = rec.get("notes") or []
+        notes = list(rec.get("notes") or [])
+        state, why = docs.status(rec)
+        badge = {"used": "Used", "related": "Context only", "excluded": "Not used"}[state]
+        aliases = [a.get("filename", "") for a in rec.get("aliases") or []]
+        if aliases:
+            notes.append("Also uploaded as " + ", ".join(aliases) + " (stored once).")
+        override = rec.get("include")
+        btn_label = "Exclude" if state == "used" else "Include"
+        if override is not None:
+            btn_label = "Undo"
         items.append(
             html.Li(
                 [
                     html.Strong(rec.get("filename", "")),
                     html.Span(" - " + docs.summary(rec)),
+                    html.Span(
+                        f" [{badge}" + (f": {why}" if why else "") + "]",
+                        className="erw-muted" if state != "used" else "erw-hint",
+                    ),
+                    html.Button(
+                        btn_label,
+                        id={"type": "erw-doc-include", "stage": stage, "doc": rec["doc_id"]},
+                        n_clicks=0,
+                        className="btn btn-link btn-sm py-0",
+                        title="Override whether this document's numbers are used for the run's company",
+                    ),
                     *([html.Div("; ".join(notes), className="erw-hint")] if notes else []),
                 ]
             )
         )
     return items
+
+
+def toggle_include(run_id: str, doc_id: str) -> None:
+    """Exclude a used document, include one the rules left out, or hand an override back to the rules."""
+    from erw.services import research_docs as docs
+    from erw.services import street
+
+    rec = next((r for r in docs.documents(run_id, with_text=False) if r["doc_id"] == doc_id), None)
+    if rec is None:
+        return
+    if rec.get("include") is not None:
+        docs.set_include(run_id, doc_id, None)
+    else:
+        docs.set_include(run_id, doc_id, docs.status(rec)[0] != "used")
+    street.clear_memo()
 
 
 def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
@@ -124,6 +164,21 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Output(pid("doc-list", MATCH), "children"),
         Input(pid("doc-tick", MATCH), "data"),
         Input("research-run", "value"),
+        State(pid("doc-list", MATCH), "id"),
     )
-    def _list(_tick, run_id):  # type: ignore[no-untyped-def]
-        return doc_items(run_id)
+    def _list(_tick, run_id, cid):  # type: ignore[no-untyped-def]
+        return doc_items(run_id, (cid or {}).get("stage", 0))
+
+    @app.callback(
+        Output(pid("doc-tick", MATCH), "data", allow_duplicate=True),
+        Input({"type": "erw-doc-include", "stage": MATCH, "doc": ALL}, "n_clicks"),
+        State(pid("doc-tick", MATCH), "data"),
+        State("research-run", "value"),
+        prevent_initial_call=True,
+    )
+    def _include(clicks, tick, run_id):  # type: ignore[no-untyped-def]
+        trig = callback_context.triggered_id
+        if not run_id or not isinstance(trig, dict) or not any(clicks or []):
+            return no_update  # a re-drawn list (buttons at 0 clicks), not a click
+        toggle_include(run_id, str(trig.get("doc", "")))
+        return (tick or 0) + 1

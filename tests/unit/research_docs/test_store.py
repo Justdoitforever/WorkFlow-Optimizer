@@ -52,7 +52,7 @@ def test_store_parses_once_and_classifies(store):
     assert recs[0]["report_date"] == "2026-09-12"
     again = docs.add_document("run_t", "copy.txt", BROKER_NOTE.encode(), company="Widget Corp", ticker="WDGT")
     assert again["duplicate"] and len(docs.documents("run_t")) == 2
-    assert "PT $120" in docs.summary(recs[0])
+    assert "PT 120 (from 110)" in docs.summary(recs[0])
     assert docs.user_docs("run_t")[0].doc_type == "analyst_report"
     assert docs.documents("other_run") == []
 

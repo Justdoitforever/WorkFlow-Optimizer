@@ -1,6 +1,8 @@
 # Uploaded research documents (broker reports, call transcripts, conference material)
 
-Status: built 2026-11-20. One store per run, filled once at any stage, read by every stage's agent.
+Status: built 2026-11-20; document profiles, duplicates, broker history and industry fit added the same
+day. One store per run, filled once at any stage, read by every stage's agent. Works for any company and
+industry (see "Design principles" in `AGENTS.md`).
 
 ## Pipeline
 
@@ -9,31 +11,71 @@ Status: built 2026-11-20. One store per run, filled once at any stage, read by e
    as images) go through OCR: the Windows built-in engine (`winocr`, ~0.5 s a page), or RapidOCR if
    installed. Licence banners ("provided for the exclusive use of ...") and analyst e-mails / phone numbers
    are dropped before anything is stored.
-3. **Extract** (`erw.ingest.research_extract`, rules only, no AI service):
+3. **Duplicates**: the same file (content hash) or the same report saved again (near-identical text: a
+   bottom-k signature of 5-word shingles, similarity >= 0.9) is stored once; the second file name is linked
+   to it and shown in the list ("Also uploaded as ...").
+4. **Extract** (`erw.ingest.research_extract`, rules only, no AI service):
    - type: broker report (company or sector note), earnings call, conference transcript, industry report;
      broker, report date, company scope;
    - tables: period header (`FY26E`, `4Q26E`, `11/26E`, `2027E`, `CY28E`) + column roles from sub-headings
      (broker's own estimate, old estimate, consensus, guidance, actual, change). Columns are found from
-     where the numbers sit, so a sub-heading OCR dropped means that column is skipped, not mislabelled;
-   - view: rating, price target and prior, method, multiple and basis year, WACC, terminal growth, risks;
-   - transcripts: company guidance by period (ranges kept as low/high) and reported KPIs (ARR, RPO,
-     customer-group subscription revenue).
-4. **Store** (`erw.services.research_docs`): one JSON per document in `data/documents/<run_id>/`
+     where the numbers sit, so a sub-heading OCR dropped means that column is skipped, not mislabelled.
+     Standard lines get standard keys (`revenue`, `eps`, margins, ...); every other labelled row is kept as
+     `kpi.<name>` (operating measure) or `fin.<name>` (financial-statement line), named after its label;
+   - view: rating (and the rating before, for an upgrade / downgrade), price target and prior (any
+     currency, "PT" or "TP"), method, multiple and basis year, WACC, terminal growth, risks;
+   - transcripts: company guidance by period (ranges kept as low/high) and any measure the company states
+     ("comparable sales grew 4.2%", "net interest margin was 3.12%", "paid memberships reached 301.6
+     million").
+5. **Profile** (`erw.ingest.doc_profile`), worked out again from the stored text when the rules change:
+   - note type: initiation, rating change, earnings preview / review, company update, read-through,
+     conference / meeting takeaways, industry deep-dive, earnings-call / conference transcript, company
+     presentation; a weight = type weight x recency (halves every 180 days);
+   - subject: the company(ies) in the title block (name and ticker) and how the document relates to the
+     run's company: **used** (about it, or a sector note covering it), **context only** (about a supplier,
+     customer, group company or peer that mentions it: Stage 2 reads it, its numbers are never read as
+     the company's) or **not used** (doesn't mention it). The reason is shown; "Include" / "Exclude" in
+     the list overrides it.
+6. **Store** (`erw.services.research_docs`): one JSON per document in `data/documents/<run_id>/`
    (git-ignored): page text, extracted values with page numbers, quotes of at most ~200 characters. The
    original file is not copied.
+
+## Industry fit (`erw.ingest.kpi_vocab`)
+
+KPI families give common names one key (comps = same-store sales = comparable sales) and say which
+industries a measure belongs to (the Stage 2 industry packs, chosen from the SEC SIC code). A measure
+applies when it is an any-industry measure (RPO, backlog, headcount), belongs to the run's industry, or
+the company reports it itself (its call or deck, or its filings in Stage 3). A measure that belongs to
+other industries is left out with the reason ("ARR is a Software & SaaS measure; the company is in Banks
+and does not report it"). A measure no family knows is kept when a broker forecasts it or the company
+states it at least twice. Add a family when a new industry's measures show up under several names.
 
 ## Who reads it
 
 | Stage | Agent (`erw.agents.doc_agents`) | Proposes | Claim type |
 |---|---|---|---|
-| 2 | `stage2_research` | drivers, KPIs, talking points from the documents' text | analyst_judgment |
-| 3 | `doc-extract` | KPI / segment lines not in XBRL (ARR, net new ARR, AI-first ARR, RPO) as `facts[]` on Segments & KPIs, same shape as the spreadsheet import; skips segments the filing already gives | reported_fact |
-| 4 | `doc-street` | `street_estimates[]`: each forecast line with every broker's numbers by year, against your base case; `guidance_track[]` | consensus / guidance |
-| 5 | `doc-valuation` | `street_views[]`: rating, PT (vs your share price), method, multiple, WACC, terminal growth | consensus |
+| 2 | `stage2_research` | drivers, KPIs, talking points from the documents' text (related-company notes labelled "context only") | analyst_judgment |
+| 3 | `doc-extract` | KPI / segment lines not in XBRL, for the company's industry, as `facts[]` on Segments & KPIs, same shape as the spreadsheet import; skips segments the filing already gives | reported_fact |
+| 4 | `doc-street` | `street_estimates[]`: each forecast line with every broker's numbers by year, against your base case, sources with note type and weight; `guidance_track[]` | consensus / guidance |
+| 5 | `doc-valuation` | `street_views[]`: each broker's latest rating, PT (vs your share price), upgrade / downgrade, history, staleness, method, multiple, WACC, terminal growth | consensus |
 | 4/5 chips | `erw.services.street` | `broker_estimates(ticker, run_id)` feeds the Street consensus chips | consensus |
 
-Extra agents run after each stage's main agent (`erw.agents.base.register_extra`); a reader error is a
-note in the run history, never a failed agent run.
+Each agent leaves run-history notes for uploads not used (and why) and measures left out for industry
+fit. Extra agents run after each stage's main agent (`erw.agents.base.register_extra`); a reader error is
+a note in the run history, never a failed agent run.
+
+## Data shape for other sessions
+
+- `broker_estimates(ticker, run_id) -> (rows, views)`: rows and views as agreed with the Street chips
+  (see `erw.engine.consensus`), plus `note_type` and `weight` on each; views also carry `prior_rating`,
+  `rating_action`, `pt_action`, `age_days`, `stale`, `stale_reason` and `history` (`[{report_date,
+  rating, price_target, doc_id}]`). Only documents about the run's company are read.
+- `forecast_lines(run_id, industry=..., reported=...)`: `{metric, basis, label, unit, brokers: {broker:
+  {period: value}}, sources: [{broker, doc_id, doc_title, report_date, page, quote, note_type, weight}]}`.
+  Metrics: the standard keys, `kpi.*`, `seg.*`, and `fin.*` lines two or more brokers forecast.
+- `broker_history(run_id)`: `{broker: [{report_date, rating, prior_rating, rating_action, price_target,
+  prior_price_target, pt_action, prior_inferred, note_type, weight, ...}]}`, oldest first.
+- `relevance(run_id, industry)` / `excluded_measures(...)`: which measures apply, and why not.
 
 ## Known limits
 
@@ -41,3 +83,6 @@ note in the run history, never a failed agent run.
   "~" read as "N" or "-". The proposal says when a value was not readable.
 - Charts are not read. Multi-company sector notes are read only on pages / sentences naming the company.
 - Fiscal vs calendar years: `CY` periods are kept but not mapped to fiscal years.
+- Subject detection needs a "Name (TICKER)" in the title block or the company's name in the title; a note
+  with neither is judged by how often it names the company.
+- US equities only for now: currencies other than USD are read in targets but not converted.

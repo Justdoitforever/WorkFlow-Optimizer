@@ -15,7 +15,17 @@ Readers:
   company guidance (Stage 4);
 * :func:`broker_views`: each broker's rating, price target and valuation method (Stage 5);
 * :func:`broker_estimates`: the same, in the shared shape :mod:`erw.engine.consensus` uses for the Street
-  chips (found by :mod:`erw.services.street`).
+  chips (found by :mod:`erw.services.street`);
+* :func:`broker_history`: each broker's rating and price target over time (changes, staleness).
+
+Every document also gets a profile (:mod:`erw.ingest.doc_profile`): note type and weight, the company it
+is about, and whether it is the run company's own evidence (``used``), a related company's (``related``:
+context only, its numbers are never read as the company's) or not about it (``excluded``, reason shown).
+The analyst can include or exclude any document (:func:`set_include`). The same report uploaded under a
+second file name (identical, or near-identical text) is stored once; the second name is linked to it.
+
+Industry fit (:mod:`erw.ingest.kpi_vocab`): KPI and line-item readers take the run's industry (the Stage 2
+industry pack) and leave out measures that belong to other industries unless the company reports them.
 """
 
 from __future__ import annotations
@@ -24,10 +34,12 @@ import hashlib
 import json
 import re
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+from erw.ingest import doc_profile as dp
+from erw.ingest import kpi_vocab as kv
 from erw.ingest import research_extract as rx
 from erw.ingest.pdf_pages import PdfRead, read_pdf, read_text
 
@@ -130,9 +142,18 @@ def add_document(
     path = folder / f"{doc_id}.json"
     if path.exists():
         old = json.loads(path.read_text(encoding="utf-8"))
-        old["duplicate"] = True
-        return old
+        _link_alias(path, old, filename, sha, 1.0)
+        return {**old, "duplicate": True, "duplicate_of": doc_id, "similarity": 1.0}
     read, ex = parse(data, filename, company, ticker)
+    texts = [p.text for p in read.pages]
+    sig = dp.text_sig(texts)
+    for other in documents(run_id, base):
+        sim = dp.sig_similarity(sig, other.get("text_sig") or dp.text_sig(other.get("text") or []))
+        if sim >= dp.NEAR_DUPLICATE:  # the same report saved again (another file name, re-printed PDF)
+            opath = folder / f"{other['doc_id']}.json"
+            _link_alias(opath, json.loads(opath.read_text(encoding="utf-8")), filename, sha, sim)
+            other.pop("text", None)
+            return {**other, "duplicate": True, "duplicate_of": other["doc_id"], "similarity": round(sim, 3)}
     if not ex.broker and ex.doc_type in ("broker_report", "industry_report", "other"):
         ex.broker = broker_from_filename(filename)
         if ex.broker and ex.doc_type == "other":
@@ -157,7 +178,10 @@ def add_document(
         "ocr_pages": read.ocr_pages,
         "unreadable_pages": read.unreadable_pages,
         "content_pages": ex.content_pages,
-        "text": [p.text for p in read.pages],
+        "text": texts,
+        "text_sig": sig,
+        "aliases": [],
+        "include": None,  # the analyst's override: True / False, None = decided by the profile
         "values": [asdict(v) for v in ex.values],
         "view": asdict(ex.view),
         "statements": [asdict(s) for s in ex.statements],
@@ -168,8 +192,46 @@ def add_document(
         rec["notes"].append(
             f"{len(read.unreadable_pages)} page(s) are images and no OCR engine is installed; they were not read."  # noqa: E501
         )
+    rec["profile"] = _profile(rec)
     path.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
     return rec
+
+
+def _profile(rec: dict[str, Any]) -> dict[str, Any]:
+    return dp.profile(
+        rec.get("text") or [],
+        rec.get("doc_type", ""),
+        rec.get("company", ""),
+        rec.get("ticker", ""),
+        rec.get("scope", ""),
+    ).to_dict()
+
+
+def _link_alias(path: Path, rec: dict[str, Any], filename: str, sha: str, similarity: float) -> None:
+    """Record a second file name for a stored document (shown in the list; nothing is parsed twice)."""
+    names = {rec.get("filename")} | {a.get("filename") for a in rec.get("aliases", [])}
+    if filename in names:
+        return
+    rec.setdefault("aliases", []).append(
+        {
+            "filename": filename,
+            "sha256": sha,
+            "similarity": round(similarity, 3),
+            "added_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        }
+    )
+    path.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+
+
+def set_include(run_id: str, doc_id: str, include: bool | None, base: Path | None = None) -> bool:
+    """The analyst includes (True) or excludes (False) a document, or hands it back to the rules (None)."""
+    path = _dir(run_id, base) / f"{re.sub(r'[^A-Za-z0-9_]', '', doc_id)}.json"
+    if not path.exists():
+        return False
+    rec = json.loads(path.read_text(encoding="utf-8"))
+    rec["include"] = include
+    path.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+    return True
 
 
 def _next_seq(folder: Path) -> int:
@@ -205,10 +267,62 @@ def documents(run_id: str | None, base: Path | None = None, with_text: bool = Tr
             rec = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
+        prof = rec.get("profile") or {}
+        key = f"{rec.get('company', '')}|{rec.get('ticker', '')}".lower()
+        if (
+            prof.get("version") != dp.PROFILE_VERSION
+            or prof.get("company_key") != key
+            or "text_sig" not in rec
+        ):
+            # stored before this rule set (or the rules changed): profile it again from the stored text
+            rec["profile"] = _profile(rec)
+            rec.setdefault("text_sig", dp.text_sig(rec.get("text") or []))
+            rec.setdefault("aliases", [])
+            rec.setdefault("include", None)
+            try:
+                path.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+            except OSError:
+                pass
         if not with_text:
             rec.pop("text", None)
+            rec.pop("text_sig", None)
         out.append(rec)
     return sorted(out, key=lambda r: (r.get("added_at", ""), r.get("seq", 0)))
+
+
+def status(rec: dict[str, Any]) -> tuple[str, str]:
+    """(used | related | excluded, why) for a document."""
+    prof = rec.get("profile") or {}
+    rel, why = prof.get("relation", "own"), prof.get("relation_reason", "")
+    if rec.get("include") is True:
+        return "used", "included by you" + (f" ({why})" if why and rel != "own" else "")
+    if rec.get("include") is False:
+        return "excluded", "excluded by you"
+    if rel == "own":
+        return "used", why
+    if rel == "related":
+        return "related", why
+    return "excluded", why or "not about this company"
+
+
+def used(rec: dict[str, Any]) -> bool:
+    """The run company's own evidence: its numbers, rating and targets are read."""
+    return status(rec)[0] == "used"
+
+
+def own_documents(
+    run_id: str | None, base: Path | None = None, with_text: bool = True
+) -> list[dict[str, Any]]:
+    return [r for r in documents(run_id, base, with_text) if used(r)]
+
+
+def doc_weight(rec: dict[str, Any], today: date | None = None) -> float:
+    """How much a document's numbers count: note type x recency (see :mod:`erw.ingest.doc_profile`)."""
+    return dp.weight((rec.get("profile") or {}).get("note_type", "other"), rec.get("report_date", ""), today)
+
+
+def note_label(rec: dict[str, Any]) -> str:
+    return dp.NOTE_TYPES.get((rec.get("profile") or {}).get("note_type", ""), "")
 
 
 def _runs_for_ticker(ticker: str, base: Path | None = None) -> list[str]:
@@ -229,15 +343,17 @@ def _runs_for_ticker(ticker: str, base: Path | None = None) -> list[str]:
 
 def summary(rec: dict[str, Any]) -> str:
     """One line on what a document gave."""
-    kind = DOC_TYPE_LABEL.get(rec.get("doc_type", ""), "Document")
+    kind = note_label(rec) or DOC_TYPE_LABEL.get(rec.get("doc_type", ""), "Document")
     who = f" by {rec['broker']}" if rec.get("broker") else ""
     when = f", {rec['report_date']}" if rec.get("report_date") else ""
     bits = []
     v = rec.get("view") or {}
     if v.get("rating"):
-        bits.append(v["rating"])
+        was = f" (from {v['prior_rating']})" if v.get("prior_rating") else ""
+        bits.append(v["rating"] + was)
     if v.get("price_target"):
-        bits.append(f"PT ${v['price_target']:,.0f}")
+        was = f" (from {v['prior_price_target']:,.0f})" if v.get("prior_price_target") else ""
+        bits.append(f"PT {v['price_target']:,.0f}{was}")
     own = [x for x in rec.get("values", []) if x.get("role") == "own"]
     if own:
         bits.append(f"{len({x['metric'] for x in own})} forecast lines")
@@ -261,12 +377,17 @@ def user_docs(run_id: str | None, base: Path | None = None) -> list[Any]:
 
     out = []
     for rec in documents(run_id, base):
+        state, why = status(rec)
+        if state == "excluded":
+            continue
         pages = rec.get("text") or []
         keep = set(rec.get("content_pages") or range(1, len(pages) + 1))
         text = "\n\n".join(t for n, t in enumerate(pages, 1) if n in keep)
         title = rec.get("filename", "document")
         if rec.get("broker"):
             title = f"{rec['broker']} ({rec.get('report_date') or 'undated'}): {title}"
+        if state == "related":
+            title = f"Related company, context only ({why}): {title}"
         out.append(
             UserDoc(
                 rec["doc_id"],
@@ -292,14 +413,73 @@ def _is_company_doc(rec: dict[str, Any]) -> bool:
     return rec.get("doc_type") in ("earnings_call", "company_presentation")
 
 
-def reported_kpis(run_id: str | None, base: Path | None = None) -> list[dict[str, Any]]:
+def relevance(
+    run_id: str | None, industry: str = "", base: Path | None = None, reported: set[str] | None = None
+) -> dict[str, kv.Decision]:
+    """For every ``kpi.`` / ``fin.`` measure in the run's own documents: does it apply to this company?
+
+    ``industry``: the Stage 2 industry pack id ("" when unknown); ``reported``: measures the company's own
+    filings give (Stage 3 facts). A measure the company states itself counts as reported when it is a known
+    measure, or when it comes up at least twice (one passing mention is not enough)."""
+    recs = own_documents(run_id, base, with_text=False)
+    said: dict[str, int] = {}
+    brokers: dict[str, set[str]] = {}
+    for rec in recs:
+        if _is_company_doc(rec):  # the company's own words (a broker's "actual" column is not)
+            for st in rec.get("statements", []):
+                m = re.sub(r"_growth$", "", st["metric"])
+                said[m] = said.get(m, 0) + 1
+        for v in rec.get("values", []):
+            m = re.sub(r"_growth$", "", v["metric"])
+            if v["role"] == "own":
+                brokers.setdefault(m, set()).add(rec.get("broker") or rec["doc_id"])
+            elif v["role"] == "actual":
+                said.setdefault(m, 0)
+    out: dict[str, kv.Decision] = {}
+    for m in {*said, *brokers}:
+        if not m.startswith(("kpi.", "fin.")):
+            continue
+        known = kv.family_of(m) is not None
+        company = m in (reported or set()) or said.get(m, 0) >= (1 if known else 2)
+        out[m] = kv.applies(m, industry, company_reports=company, brokers=len(brokers.get(m, set())))
+    return out
+
+
+def _fits(metric: str, rel: dict[str, kv.Decision] | None) -> bool:
+    if rel is None or not metric.startswith(("kpi.", "fin.")):
+        return True
+    d = rel.get(re.sub(r"_growth$", "", metric))
+    return d is None or d.applies
+
+
+def excluded_measures(
+    run_id: str | None, industry: str = "", base: Path | None = None, reported: set[str] | None = None
+) -> list[dict[str, str]]:
+    """Measures found in the documents but left out, with the reason (shown in the agent's notes)."""
+    return [
+        {"metric": m, "reason": d.reason}
+        for m, d in sorted(relevance(run_id, industry, base, reported).items())
+        if not d.applies
+    ]
+
+
+def reported_kpis(
+    run_id: str | None,
+    base: Path | None = None,
+    industry: str | None = None,
+    reported: set[str] | None = None,
+) -> list[dict[str, Any]]:
     """Segment and KPI values reported by the company (``seg.*`` / ``kpi.*``): from earnings calls first,
-    then the "actual" columns of broker tables. One row per metric and period (company source wins)."""
+    then the "actual" columns of broker tables. One row per metric and period (company source wins).
+    With ``industry`` (a pack id, "" = unknown), measures that do not apply to the company are left out."""
     rows: dict[tuple[str, str], dict[str, Any]] = {}
-    recs = documents(run_id, base, with_text=False)
+    rel = relevance(run_id, industry, base, reported) if industry is not None else None
+    recs = [r for r in own_documents(run_id, base, with_text=False)]
     for rec in sorted(recs, key=lambda r: not _is_company_doc(r)):
         for s in rec.get("statements", []):
-            if s["kind"] != "reported" or not s["metric"].startswith(("seg.", "kpi.")):
+            if s["kind"] != "reported" or not s["metric"].startswith(("seg.", "kpi.", "fin.")):
+                continue
+            if not _fits(s["metric"], rel):
                 continue
             rows.setdefault(
                 (s["metric"], s["period"]),
@@ -320,6 +500,7 @@ def reported_kpis(run_id: str | None, base: Path | None = None) -> list[dict[str
                 v["role"] != "actual"
                 or not v["metric"].startswith(("seg.", "kpi."))
                 or v["metric"].endswith("_growth")
+                or not _fits(v["metric"], rel)
             ):
                 continue
             rows.setdefault(
@@ -342,7 +523,7 @@ def reported_kpis(run_id: str | None, base: Path | None = None) -> list[dict[str
 def guidance(run_id: str | None, base: Path | None = None) -> list[dict[str, Any]]:
     """Company guidance: from transcripts, and guidance columns quoted in broker tables (newest first)."""
     out = []
-    for rec in documents(run_id, base, with_text=False):
+    for rec in own_documents(run_id, base, with_text=False):
         for s in rec.get("statements", []):
             if s["kind"] == "guidance":
                 out.append(
@@ -404,15 +585,23 @@ def latest_per_broker(recs: list[dict[str, Any]]) -> list[dict[str, Any]]:
 KEY_GROWTH = {"revenue_growth", "eps_growth", "fcf_growth"}  # other growth rows repeat their dollar lines
 
 
-def forecast_lines(run_id: str | None, base: Path | None = None) -> list[dict[str, Any]]:
+def forecast_lines(
+    run_id: str | None,
+    base: Path | None = None,
+    industry: str | None = None,
+    reported: set[str] | None = None,
+) -> list[dict[str, Any]]:
     """Which lines the brokers forecast, and each broker's numbers by year (latest report per broker).
 
     One entry per metric: ``{metric, label, unit, basis, brokers: {broker: {period: value}}, sources:
-    [{broker, doc_id, doc_title, report_date, page, quote}]}``, most-covered lines first."""
+    [{broker, doc_id, doc_title, report_date, page, quote, note_type, weight}]}``, most-covered lines
+    first. ``fin.*`` lines (financial-statement lines with no standard name) are kept when two or more
+    brokers forecast them. With ``industry``, measures that do not apply to the company are left out."""
+    rel = relevance(run_id, industry, base, reported) if industry is not None else None
     recs = latest_per_broker(
         [
             r
-            for r in documents(run_id, base, with_text=False)
+            for r in own_documents(run_id, base, with_text=False)
             if r.get("doc_type") == "broker_report"
             and any(v.get("role") == "own" for v in r.get("values", []))
         ]
@@ -429,6 +618,8 @@ def forecast_lines(run_id: str | None, base: Path | None = None) -> list[dict[st
                 and not v["metric"].startswith("kpi.")
             ):
                 continue
+            if not _fits(v["metric"], rel):
+                continue
             key = v["metric"] + (f"|{v['basis']}" if v["basis"] else "")
             line = lines.setdefault(
                 key,
@@ -444,14 +635,115 @@ def forecast_lines(run_id: str | None, base: Path | None = None) -> list[dict[st
             line["brokers"].setdefault(broker, {}).setdefault(v["period"], v["value"])
             if not any(s["broker"] == broker for s in line["sources"]):
                 line["sources"].append(
-                    {"broker": broker, **_source(rec), "page": v["page"], "quote": v["quote"]}
+                    {
+                        "broker": broker,
+                        **_source(rec),
+                        "page": v["page"],
+                        "quote": v["quote"],
+                        "note_type": (rec.get("profile") or {}).get("note_type", ""),
+                        "weight": doc_weight(rec),
+                    }
                 )
-    return sorted(lines.values(), key=lambda line: (-len(line["brokers"]), line["metric"]))
+    keep = [
+        line
+        for line in lines.values()
+        if not line["metric"].startswith("fin.") or len(line["brokers"]) >= 2 or kv.family_of(line["metric"])
+    ]
+    return sorted(keep, key=lambda line: (-len(line["brokers"]), line["metric"]))
 
 
-def broker_views(run_id: str | None, base: Path | None = None) -> list[dict[str, Any]]:
+def broker_history(
+    run_id: str | None, base: Path | None = None, today: date | None = None
+) -> dict[str, list[dict[str, Any]]]:
+    """Each broker's rating and price target over time, oldest first.
+
+    Entry: ``{report_date, rating, rating_norm, prior_rating, rating_action (initiate | upgrade | downgrade
+    | reiterate), price_target, prior_price_target, pt_action (raise | cut | maintain), prior_inferred,
+    note_type, weight, doc_id, doc_title, page, quote}``. A prior rating or target the note does not state
+    is taken from the broker's previous note (``prior_inferred``)."""
+    hist: dict[str, list[dict[str, Any]]] = {}
+    for rec in own_documents(run_id, base, with_text=False):
+        v = rec.get("view") or {}
+        if rec.get("doc_type") != "broker_report" or not (v.get("rating") or v.get("price_target")):
+            continue
+        hist.setdefault(rec.get("broker") or rec.get("filename", ""), []).append(
+            {
+                **_source(rec),
+                "rating": v.get("rating", ""),
+                "rating_norm": v.get("rating_norm", ""),
+                "prior_rating": v.get("prior_rating", ""),
+                "rating_action": v.get("rating_action", ""),
+                "price_target": v.get("price_target"),
+                "prior_price_target": v.get("prior_price_target"),
+                "pt_action": v.get("pt_action", ""),
+                "prior_inferred": False,
+                "note_type": (rec.get("profile") or {}).get("note_type", ""),
+                "weight": doc_weight(rec, today),
+                "page": v.get("page"),
+                "quote": v.get("rating_quote") or v.get("quote", ""),
+            }
+        )
+    for entries in hist.values():
+        entries.sort(key=lambda e: e.get("report_date", ""))
+        for prev, cur in zip(entries, entries[1:], strict=False):
+            if cur["prior_price_target"] is None and prev["price_target"] is not None:
+                cur["prior_price_target"], cur["prior_inferred"] = prev["price_target"], True
+            if not cur["prior_rating"] and prev["rating"]:
+                cur["prior_rating"], cur["prior_inferred"] = prev["rating"], True
+            if cur["price_target"] and cur["prior_price_target"] and not cur["pt_action"]:
+                a, b = cur["price_target"], cur["prior_price_target"]
+                cur["pt_action"] = "raise" if a > b else "cut" if a < b else "maintain"
+            if not cur["rating_action"] and cur["rating_norm"] and prev["rating_norm"]:
+                order = {"sell": 0, "hold": 1, "buy": 2}
+                d = order.get(cur["rating_norm"], 1) - order.get(prev["rating_norm"], 1)
+                cur["rating_action"] = "upgrade" if d > 0 else "downgrade" if d < 0 else "reiterate"
+    return hist
+
+
+def _staleness(rec: dict[str, Any], last_call: str, today: date | None) -> tuple[int | None, bool, str]:
+    age = dp.age_days(rec.get("report_date", ""), today)
+    if last_call and rec.get("report_date") and rec["report_date"] < last_call:
+        return age, True, f"written before the latest earnings call ({last_call})"
+    if age is not None and age > dp.STALE_DAYS:
+        return age, True, f"{age} days old"
+    return age, False, ""
+
+
+def _last_call(recs: list[dict[str, Any]]) -> str:
+    return max((r.get("report_date", "") for r in recs if r.get("doc_type") == "earnings_call"), default="")
+
+
+def _view_extras(
+    rec: dict[str, Any], hist: dict[str, list[dict[str, Any]]], last_call: str, today: date | None
+) -> dict[str, Any]:
+    age, stale, why = _staleness(rec, last_call, today)
+    broker = rec.get("broker") or rec.get("filename", "")
+    entry = next((e for e in hist.get(broker, []) if e["doc_id"] == rec["doc_id"]), {})
+    return {
+        "note_type": (rec.get("profile") or {}).get("note_type", ""),
+        "weight": doc_weight(rec, today),
+        "age_days": age,
+        "stale": stale,
+        "stale_reason": why,
+        "prior_rating": entry.get("prior_rating", ""),
+        "rating_action": entry.get("rating_action", ""),
+        "pt_action": entry.get("pt_action", ""),
+        "history": [
+            {k: e[k] for k in ("report_date", "rating", "price_target", "doc_id")}
+            for e in hist.get(broker, [])
+        ],
+    }
+
+
+def broker_views(
+    run_id: str | None, base: Path | None = None, today: date | None = None
+) -> list[dict[str, Any]]:
+    """Each broker report's call (newest first), with its history, weight and staleness."""
+    recs = own_documents(run_id, base, with_text=False)
+    hist = broker_history(run_id, base, today)
+    last_call = _last_call(recs)
     out = []
-    for rec in documents(run_id, base, with_text=False):
+    for rec in recs:
         v = rec.get("view") or {}
         if rec.get("doc_type") != "broker_report" or not (v.get("rating") or v.get("price_target")):
             continue
@@ -460,6 +752,7 @@ def broker_views(run_id: str | None, base: Path | None = None) -> list[dict[str,
                 **_source(rec),
                 "broker": rec.get("broker", ""),
                 **v,
+                **_view_extras(rec, hist, last_call, today),
                 "risks": [p for p in rec.get("points", []) if p["kind"] in ("risk", "upside")][:4],
             }
         )
@@ -483,10 +776,17 @@ def broker_estimates(
     views: list[dict[str, Any]] = []
     seen: set[tuple[str, ...]] = set()
     for rid in run_ids:
-        for rec in documents(rid, base, with_text=False):
+        recs = own_documents(rid, base, with_text=False)
+        hist = broker_history(rid, base)
+        last_call = _last_call(recs)
+        for rec in recs:
             if ticker and rec.get("ticker") and rec["ticker"] != ticker.upper():
                 continue
             src = _source(rec)
+            extra = {
+                "note_type": (rec.get("profile") or {}).get("note_type", ""),
+                "weight": doc_weight(rec),
+            }
             broker = rec.get("broker") or rec.get("filename", "")
             for v in rec.get("values", []):
                 kind = ROLE_KIND.get(v["role"])
@@ -516,6 +816,7 @@ def broker_estimates(
                         "low": v.get("low"),
                         "high": v.get("high"),
                         "rationale": "",
+                        **extra,
                     }
                 )
             for s in rec.get("statements", []):
@@ -540,6 +841,7 @@ def broker_estimates(
                         "low": s["low"],
                         "high": s["high"],
                         "rationale": "",
+                        **extra,
                     }
                 )
             v = rec.get("view") or {}
@@ -563,6 +865,7 @@ def broker_estimates(
                         "terminal_growth": v.get("terminal_growth"),
                         "exit_multiple": v.get("exit_multiple"),
                         "rationale": rationale,
+                        **_view_extras(rec, hist, last_call, None),
                     }
                 )
     return rows, views
@@ -571,12 +874,20 @@ def broker_estimates(
 __all__ = [
     "add_document",
     "broker_estimates",
+    "broker_history",
     "broker_views",
+    "doc_weight",
     "documents",
+    "excluded_measures",
     "forecast_lines",
     "guidance",
+    "own_documents",
+    "relevance",
     "remove_document",
     "reported_kpis",
+    "set_include",
+    "status",
     "summary",
+    "used",
     "user_docs",
 ]

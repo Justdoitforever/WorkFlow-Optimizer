@@ -3,6 +3,24 @@
 Several Claude sessions work on this repo at the same time. These rules keep them out of each other's
 way and keep http://127.0.0.1:8050 showing exactly what is on `origin/main`.
 
+## Design principles (every change)
+
+The owner's rule: *"make sure that all future changes keep in mind that a goal of the workflow is
+flexibility and general usability. I want the workflow to work across any industry and company that I
+choose to research, I want applicable information to be recognized and non applicable information to be
+excluded."*
+
+- **Any company, any industry.** Nothing may be written for one company or one sector only (no ticker,
+  company name or sector-specific list in the logic). Industry-specific knowledge goes in a table keyed by
+  industry (the Stage 2 industry packs in `erw/agents/stage2_packs.py`, chosen by SEC SIC code; the KPI
+  families in `erw/ingest/kpi_vocab.py`), always with a generic fallback for companies no table covers.
+- **Recognize what applies, exclude what doesn't, and say why.** A KPI, line item, driver or document is
+  proposed only when it fits the run's company and industry (no ARR for a bank, no loan book for a
+  software company; a note about another company is context, not the company's own numbers). Anything
+  left out is listed with the reason, and the analyst can override it.
+- **US equities for now.** Build for SEC filers (EDGAR, XBRL, US GAAP, USD). Non-US documents may be used
+  to test general logic (duplicates, classification, company matching), but don't add non-US data sources.
+
 ## Every session works in its own git worktree
 
 - Start each session with the app's **worktree** option (or `git worktree add --detach <dir> origin/main`).

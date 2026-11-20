@@ -3,10 +3,16 @@
 They run after each stage's main agent (registered with :func:`erw.agents.base.register_extra`) and only
 propose; nothing enters a payload until the analyst accepts it in the agent panel.
 
-* **Stage 3** (:class:`DocKpiAgent`): segment and KPI lines the company reports outside its XBRL (ending
-  ARR, net new ARR, AI-first ARR, RPO, customer-group subscription revenue, MAU) as Stage 3 facts on the
-  Segments & KPIs tab, in the same fact shape as the spreadsheet import. Values come from earnings-call
-  transcripts first, then the "actual" columns of broker tables. Claim type ``reported_fact``.
+* **Stage 3** (:class:`DocKpiAgent`): segment and KPI lines the company reports outside its XBRL (any
+  industry: ARR for software, comparable sales for a retailer, net interest margin for a bank, deliveries
+  for a carmaker...) as Stage 3 facts on the Segments & KPIs tab, in the same fact shape as the spreadsheet
+  import. Values come from earnings-call transcripts first, then the "actual" columns of broker tables.
+  Measures that belong to other industries are left out unless the company reports them (the run
+  history notes say which, and why). Claim type ``reported_fact``.
+
+Only documents about the run's company are read for numbers; documents about a related company are
+context for Stage 2, and documents about neither are left out (the upload list shows why, and the analyst
+can include them).
 * **Stage 4** (:class:`StreetForecastAgent`): which lines the brokers forecast and each broker's numbers by
   year, one proposal per line into ``street_estimates[]`` (claim type ``consensus``), set against your own
   growth and margin inputs; and company guidance into ``guidance_track[]`` (claim type ``guidance``).
@@ -21,6 +27,7 @@ from typing import Any
 
 from erw.agents.base import AgentContext, register_extra
 from erw.domain.models import ClaimType, Evidence, Proposal, StageId
+from erw.ingest import kpi_vocab as kv
 from erw.ingest.research_extract import segment_slug
 from erw.services import research_docs as docs
 
@@ -73,6 +80,35 @@ def _label(metric: str, label: str) -> str:
     return names.get(metric, label or metric)
 
 
+def _industry(ctx: AgentContext) -> str:
+    """The run's industry pack id from Stage 2 ("" when Stage 2 has not set one)."""
+    try:
+        return kv.industry_of(ctx.input.effective().get("business") or {})
+    except Exception:  # noqa: BLE001 - an unreadable Stage 2 payload means "industry unknown"
+        return ""
+
+
+def _filed_measures(facts: list[dict[str, Any]]) -> set[str]:
+    """Measures the company's own filings already give (Stage 3 facts), as kpi./fin. keys."""
+    out = set()
+    for f in facts:
+        key = kv.canonical(str(f.get("line_label") or ""))
+        if key:
+            out.add(key)
+    return out
+
+
+def _doc_notes(ctx: AgentContext, industry: str, reported: set[str] | None = None) -> None:
+    """Run-history notes: documents not used, and measures left out for industry fit."""
+    for rec in docs.documents(ctx.run_id, with_text=False):
+        state, why = docs.status(rec)
+        if state != "used":
+            what = "context only" if state == "related" else "not used"
+            ctx.notes.append(f"Upload {rec.get('filename', '')}: {what} ({why}).")
+    for m in docs.excluded_measures(ctx.run_id, industry, reported=reported)[:12]:
+        ctx.notes.append(f"Left out {m['metric']}: {m['reason']}.")
+
+
 # ------------------------------------------------------------------ Stage 3
 class DocKpiAgent:
     agent_id = "doc-extract"
@@ -82,10 +118,14 @@ class DocKpiAgent:
         from erw.ingest.user_import import Line, Table, import_proposals
         from erw.ingest.user_import import Period as UPeriod
 
-        rows = docs.reported_kpis(ctx.run_id)
+        current = list((ctx.current_payload or {}).get("facts") or [])
+        industry = _industry(ctx)
+        filed = _filed_measures(current)
+        rows = docs.reported_kpis(ctx.run_id, industry=industry, reported=filed)
+        if docs.documents(ctx.run_id, with_text=False):
+            _doc_notes(ctx, industry, filed)
         if not rows:
             return []
-        current = list((ctx.current_payload or {}).get("facts") or [])
         have_segments = {
             segment_slug(str(f.get("line_label") or ""))
             for f in current
@@ -171,8 +211,13 @@ class StreetForecastAgent:
     stage = StageId.FORECAST
 
     def propose(self, ctx: AgentContext) -> list[Proposal]:
-        lines = docs.forecast_lines(ctx.run_id)
+        industry = _industry(ctx)
+        hist = (ctx.input.effective().get("history") or {}).get("facts") or []
+        filed = _filed_measures(list(hist))
+        lines = docs.forecast_lines(ctx.run_id, industry=industry, reported=filed)
         guide = docs.guidance(ctx.run_id)
+        if docs.documents(ctx.run_id, with_text=False):
+            _doc_notes(ctx, industry, filed)
         if not lines and not guide:
             return []
         payload = ctx.current_payload or {}
@@ -195,6 +240,11 @@ class StreetForecastAgent:
             ]
             name = _label(line["metric"], line["label"])
             basis = f" ({line['basis'].replace('_', '-')})" if line["basis"] else ""
+            light = [
+                f"{s['broker']} ({dp_label(s.get('note_type', ''))})"
+                for s in line["sources"]
+                if s.get("note_type") in ("read_through", "industry_deep_dive")
+            ]
             vs = ""
             driver = DRIVER_OF.get(line["metric"])
             if driver and driver in mine:
@@ -226,6 +276,7 @@ class StreetForecastAgent:
                         + "; ".join(parts)
                         + "."
                         + vs
+                        + (f" Lower weight: {', '.join(light)}." if light else "")
                     ),
                     evidence=[_evidence(s) for s in line["sources"]],
                     claim_type=ClaimType.CONSENSUS,
@@ -281,7 +332,15 @@ class BrokerValuationAgent:
     stage = StageId.VALUATION
 
     def propose(self, ctx: AgentContext) -> list[Proposal]:
-        views = docs.broker_views(ctx.run_id)
+        all_views = docs.broker_views(ctx.run_id)
+        views = []
+        seen_brokers: set[str] = set()
+        for v in all_views:  # newest first: each broker's latest call, with its history
+            if v["broker"] not in seen_brokers:
+                seen_brokers.add(v["broker"])
+                views.append(v)
+        if docs.documents(ctx.run_id, with_text=False):
+            _doc_notes(ctx, _industry(ctx))
         payload = ctx.current_payload or {}
         have = {(v.get("broker"), v.get("report_date")) for v in payload.get("street_views") or []}
         price = (payload.get("inputs") or {}).get("share_price")
@@ -289,9 +348,12 @@ class BrokerValuationAgent:
         for v in views:
             if (v["broker"], v["report_date"]) in have:
                 continue
-            bits = [
-                f"{v['broker']} ({v['report_date'] or 'undated'}): {v.get('rating') or 'rating not found'}"
-            ]
+            rating = v.get("rating") or "rating not found"
+            if v.get("rating_action") in ("upgrade", "downgrade") and v.get("prior_rating"):
+                rating = f"{v['rating_action'].capitalize()}d to {rating} from {v['prior_rating']}"
+            elif v.get("rating_action") == "initiate":
+                rating = f"Initiated at {rating}"
+            bits = [f"{v['broker']} ({v['report_date'] or 'undated'}): {rating}"]
             if v.get("price_target"):
                 pt = f"PT ${v['price_target']:,.0f}"
                 if v.get("prior_price_target"):
@@ -315,6 +377,19 @@ class BrokerValuationAgent:
             note = f" Not found in the text: {', '.join(missing).replace('_', ' ')}." if missing else ""
             if method and not v.get("multiple") and "DCF" not in method:
                 note += " The multiple itself was not readable (check the page)."
+            hist = v.get("history") or []
+            if len(hist) > 1:
+                note += (
+                    " History: "
+                    + "; ".join(
+                        f"{h['report_date'] or 'undated'} {h.get('rating') or ''} "
+                        + (f"${h['price_target']:,.0f}" if h.get("price_target") else "")
+                        for h in hist
+                    ).replace("  ", " ")
+                    + "."
+                )
+            if v.get("stale"):
+                note += f" Possibly stale: {v['stale_reason']}."
             proposals.append(
                 Proposal(
                     agent_id=self.agent_id,
@@ -339,15 +414,30 @@ class BrokerValuationAgent:
                             "page",
                             "quote",
                             "risks",
+                            "prior_rating",
+                            "rating_action",
+                            "pt_action",
+                            "note_type",
+                            "weight",
+                            "age_days",
+                            "stale",
+                            "stale_reason",
+                            "history",
                         )
                     },
                     rationale="; ".join(bits) + "." + note,
                     evidence=[_evidence(v)],
                     claim_type=ClaimType.CONSENSUS,
-                    confidence=0.75 if not missing else 0.5,
+                    confidence=(0.75 if not missing else 0.5) * (0.8 if v.get("stale") else 1.0),
                 )
             )
         return proposals
+
+
+def dp_label(note_type: str) -> str:
+    from erw.ingest.doc_profile import NOTE_TYPES
+
+    return NOTE_TYPES.get(note_type, note_type).lower()
 
 
 register_extra(DocKpiAgent())
