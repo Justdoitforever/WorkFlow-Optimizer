@@ -15,6 +15,7 @@ class Assumption(BaseModel):
     case: str = "base"
     values: dict[str, float] = Field(default_factory=dict)  # period -> value
     rationale: str = ""
+    method: str = ""  # how the default was set, e.g. "3-yr average (FY2024-FY2026)"
     evidence_ids: list[str] = Field(default_factory=list)
     is_outlier: bool = False  # far outside history or peers
     outlier_justification: str = ""
@@ -43,14 +44,30 @@ def _rounded(obj: Any) -> Any:
     return obj
 
 
+def _failed_years(payload: dict[str, Any], name: str) -> str:
+    """ " (base FY2028E, FY2029E)" for a per-year check of the linked model, else ""."""
+    bad = []
+    for case, st in (payload.get("statements") or {}).items():
+        flags = (st.get("checks") or {}).get(name)
+        if flags:
+            years = [p for p, ok in zip(st["periods"][1:], flags, strict=False) if not ok]
+            if years:
+                bad.append(f"{case} {', '.join(years)}")
+    return f" ({'; '.join(bad)})" if bad else ""
+
+
 class ForecastStage(StageSpec):
     id = StageId.FORECAST
     title = "4. Forecast"
-    summary = "Driver-based integrated forecast with base, upside and downside cases."
+    summary = (
+        "Linked three-statement model (income statement, balance sheet, cash flow) driven by adjustable "
+        "inputs, with base, upside and downside cases."
+    )
     fields_in = "Approved history, industry pack, guidance"
     approval_rule = (
-        "Model checks pass and statements match the assumptions; every outlier assumption has a "
-        "written justification; case weights sum to 100%."
+        "Model checks pass every year (balance sheet balances, cash ties, retained earnings roll forward) "
+        "and statements match the assumptions; every outlier assumption has a written justification; "
+        "case weights sum to 100%."
     )
     payload_model = ForecastView
 
@@ -69,7 +86,11 @@ class ForecastStage(StageSpec):
                 if _rounded(fresh["statements"]) != _rounded(payload["statements"]):
                     issues.append("statements are out of date: press Save draft to recalculate")
                 checks = fresh["model_checks"]
-                issues += [f"check failed: {name}" for name, ok in checks.items() if not ok]
+                issues += [
+                    f"check failed: {name}{_failed_years(fresh, name)}"
+                    for name, ok in checks.items()
+                    if not ok
+                ]
                 assumptions = [Assumption.model_validate(a) for a in fresh["assumptions"]]
         else:
             issues += [f"check failed: {name}" for name, ok in model.model_checks.items() if not ok]

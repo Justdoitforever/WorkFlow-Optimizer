@@ -31,47 +31,100 @@ from app.components.stage_panel import pid
 from erw.domain.models import StageId
 from erw.engine import consensus as cons
 from erw.engine import discount as disc
-from erw.engine.forecast import CASES, DRIVERS, recalc, required_drivers
+from erw.engine import model3
+from erw.engine.forecast import (
+    CASES,
+    DRIVERS,
+    _drivers_by_case,
+    recalc,
+    required_drivers,
+    settings_of,
+    with_years,
+)
 
 STAGE = StageId.FORECAST
 P = "fc"
 
-LINES = {
-    "income_statement": [
-        ("revenue", "Revenue"),
-        ("gross_profit", "Gross profit"),
-        ("operating_expenses", "Operating expenses"),
-        ("operating_income", "Operating income (EBIT)"),
-        ("net_interest", "Net interest"),
-        ("pretax_income", "Pre-tax income"),
-        ("income_tax", "Income tax"),
-        ("net_income", "Net income"),
-    ],
-    "cash_flow": [
-        ("net_income", "Net income"),
-        ("da", "D&A"),
-        ("change_nwc", "Increase in working capital"),
-        ("cash_from_operations", "Cash from operations"),
-        ("capex", "Capex"),
-        ("payout", "Buybacks + dividends"),
-        ("net_change_cash", "Net change in cash"),
-    ],
-    "balance_sheet": [
-        ("cash", "Cash"),
-        ("net_working_capital", "Net working capital"),
-        ("other_net_assets", "Other net operating assets"),
-        ("total_net_assets", "Total net assets"),
-        ("debt", "Debt"),
-        ("equity", "Equity"),
-    ],
-}
 CHECK_LABELS = {
     "all_drivers_complete": "Every driver set for every year",
-    "balance_sheet_balances": "Balance sheet balances",
-    "cash_roll_forward_ties": "Cash roll-forward ties",
-    "fcf_reconciles": "Free cash flow reconciles",
-    "cash_never_negative": "Cash never negative",
+    **model3.CHECKS,
 }
+# statement rows: (key, label, style, sign); style item | subtotal | ratio | memo | shares | per_share
+# sign -1 shows a cost as a bracketed (negative) number
+Row = tuple[str, str, str, int]
+IS_ROWS: list[Row] = [
+    ("revenue", "Revenue", "subtotal", 1),
+    ("cogs", "Cost of revenue", "item", -1),
+    ("gross_profit", "Gross profit", "subtotal", 1),
+    ("gross_margin", "Gross margin", "ratio", 1),
+    ("rd", "Research and development", "item", -1),
+    ("sga", "Selling, general and administrative", "item", -1),
+    ("other_opex", "Other operating expenses", "item", -1),
+    ("operating_expenses", "Total operating expenses", "item", -1),
+    ("operating_income", "Operating income (EBIT)", "subtotal", 1),
+    ("operating_margin", "Operating margin", "ratio", 1),
+    ("interest_income", "Interest income", "item", 1),
+    ("interest_expense", "Interest expense", "item", -1),
+    ("pretax_income", "Pre-tax income", "subtotal", 1),
+    ("income_tax", "Income tax", "item", -1),
+    ("tax_rate", "Effective tax rate", "ratio", 1),
+    ("net_income", "Net income", "subtotal", 1),
+    ("net_margin", "Net margin", "ratio", 1),
+    ("sbc", "Memo: stock-based compensation (in costs above)", "memo", 1),
+    ("da", "Memo: depreciation and amortization (in costs above)", "memo", 1),
+    ("ebitda", "EBITDA", "memo", 1),
+    ("diluted_shares", "Diluted shares (millions, average)", "shares", 1),
+    ("eps_diluted", "Diluted EPS ($)", "per_share", 1),
+    ("dps", "Dividends per share ($)", "per_share", 1),
+]
+BS_ROWS: list[Row] = [
+    ("cash", "Cash and equivalents", "item", 1),
+    ("securities", "Marketable securities", "item", 1),
+    ("receivables", "Accounts receivable", "item", 1),
+    ("inventory", "Inventory", "item", 1),
+    ("other_current_assets", "Other current assets", "item", 1),
+    ("total_current_assets", "Total current assets", "subtotal", 1),
+    ("ppe", "Property, plant and equipment, net", "item", 1),
+    ("goodwill", "Goodwill", "item", 1),
+    ("intangibles", "Intangible assets, net", "item", 1),
+    ("other_noncurrent_assets", "Other non-current assets", "item", 1),
+    ("total_assets", "Total assets", "subtotal", 1),
+    ("payables", "Accounts payable", "item", 1),
+    ("other_current_liabilities", "Other current liabilities", "item", 1),
+    ("total_current_liabilities", "Total current liabilities", "subtotal", 1),
+    ("debt", "Debt", "item", 1),
+    ("revolver", "Revolver", "item", 1),
+    ("other_noncurrent_liabilities", "Other non-current liabilities", "item", 1),
+    ("total_liabilities", "Total liabilities", "subtotal", 1),
+    ("paid_in_capital", "Paid-in capital (incl. SBC)", "item", 1),
+    ("retained_earnings", "Retained earnings and other equity", "item", 1),
+    ("aoci", "Accumulated other comprehensive income", "item", 1),
+    ("equity", "Shareholders' equity", "subtotal", 1),
+    ("liabilities_and_equity", "Total liabilities and equity", "subtotal", 1),
+    ("net_debt", "Net debt / (net cash)", "memo", 1),
+]
+CF_ROWS: list[Row] = [
+    ("net_income", "Net income", "item", 1),
+    ("da", "Depreciation and amortization", "item", 1),
+    ("sbc", "Stock-based compensation", "item", 1),
+    ("change_receivables", "(Increase) / decrease in receivables", "item", 1),
+    ("change_inventory", "(Increase) / decrease in inventory", "item", 1),
+    ("change_payables", "Increase / (decrease) in payables", "item", 1),
+    ("change_other_wc", "Other working capital", "item", 1),
+    ("cash_from_operations", "Cash from operations", "subtotal", 1),
+    ("capex", "Capital expenditure", "item", 1),
+    ("cash_from_investing", "Cash from investing", "subtotal", 1),
+    ("debt_issuance", "Debt issued", "item", 1),
+    ("debt_repayment", "Debt repaid", "item", 1),
+    ("revolver_draw", "Revolver draw / (repayment)", "item", 1),
+    ("dividends", "Dividends", "item", 1),
+    ("buybacks", "Share repurchases", "item", 1),
+    ("cash_from_financing", "Cash from financing", "subtotal", 1),
+    ("net_change_cash", "Net change in cash", "subtotal", 1),
+    ("beginning_cash", "Cash at beginning of year", "memo", 1),
+    ("ending_cash", "Cash at end of year (to balance sheet)", "memo", 1),
+]
+ALWAYS = {"revenue", "operating_income", "net_income", "cash", "debt", "equity", "total_assets"}
 
 
 def _load(text: str | None) -> dict[str, Any]:
@@ -87,47 +140,72 @@ def _same(a: Any, b: Any) -> bool:
 
 
 # ------------------------------------------------------------------ grid <-> assumptions (pure, tested)
+SCALE = {"growth": 100.0, "margin": 100.0, "rate": 100.0, "payout": 100.0}
+UNIT = {"growth": "%", "margin": "%", "rate": "%", "payout": "%", "days": "days", "money": "$M", "price": "$"}
+
+
+def driver_scale(driver: str, base: dict[str, Any] | None = None) -> float:
+    return SCALE.get(model3.spec(driver, base).kind, 1.0)
+
+
 def grid_rows(payload: dict[str, Any], case: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """DataTable rows (percent values) and columns for one case."""
+    """DataTable rows (display units: % for rates, days, $M, $) and columns for one case, ordered as the
+    model is built (revenue, costs, capital assets, working capital, financing)."""
     base = (payload.get("schedules") or {}).get("base") or {}
     periods: list[str] = base.get("periods", [])
     by_driver = {a["driver"]: a for a in payload.get("assumptions", []) if a.get("case") == case}
-    order = [d for d in (required_drivers(base) if base else []) if d in by_driver] + [
-        d for d in by_driver if base and d not in required_drivers(base)
-    ]
+    need = required_drivers(base) if base else []
+    groups = list(model3.GROUP_LABELS)
+    extra = sorted(
+        (d for d in by_driver if d not in need),
+        key=lambda d: groups.index(model3.spec(d, base).group) if model3.spec(d, base).group in groups else 9,
+    )
+    order = [d for d in need if d in by_driver] + (extra if base else [])
     rows = []
     for d in order:
         a = by_driver[d]
+        sp = model3.spec(d, base)
+        scale = SCALE.get(sp.kind, 1.0)
         row: dict[str, Any] = {
             "driver": d,
-            "label": ("⚠ " if a.get("is_outlier") else "") + DRIVERS.get(d, (d,))[0],
+            "group": model3.GROUP_LABELS.get(sp.group, ""),
+            "label": ("⚠ " if a.get("is_outlier") else "") + sp.label,
+            "unit": UNIT.get(sp.kind, "%"),
+            "method": a.get("method") or "",
             "justification": a.get("outlier_justification", ""),
         }
         for p in periods:
             v = a.get("values", {}).get(p)
-            row[p] = round(v * 100, 2) if isinstance(v, (int, float)) else None
+            row[p] = round(v * scale, 2) if isinstance(v, (int, float)) else None
         rows.append(row)
-    cols = [{"name": "Driver (%)", "id": "label", "editable": False}]
+    cols = [
+        {"name": "Group", "id": "group", "editable": False},
+        {"name": "Driver", "id": "label", "editable": False},
+        {"name": "Unit", "id": "unit", "editable": False},
+        {"name": "Default set by", "id": "method", "editable": False},
+    ]
     cols += [{"name": p, "id": p, "type": "numeric", "editable": True} for p in periods]
     cols += [{"name": "Why outside history?", "id": "justification", "editable": True}]
     return rows, cols
 
 
 def apply_grid(payload: dict[str, Any], case: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Write grid edits back into the case's assumptions (percent -> fraction)."""
+    """Write grid edits back into the case's assumptions (display units -> stored)."""
     out = dict(payload)
-    periods = ((out.get("schedules") or {}).get("base") or {}).get("periods", [])
+    base = (out.get("schedules") or {}).get("base") or {}
+    periods = base.get("periods", [])
     edits = {r["driver"]: r for r in rows}
     assumptions = []
     for a in out.get("assumptions", []):
         if a.get("case") == case and a.get("driver") in edits:
             r = edits[a["driver"]]
             a = dict(a)
+            scale = driver_scale(a["driver"], base)
             values = dict(a.get("values", {}))
             for p in periods:
                 v = r.get(p)
                 if isinstance(v, (int, float)):
-                    values[p] = round(float(v) / 100, 6)
+                    values[p] = round(float(v) / scale, 6)
             a["values"] = values
             a["outlier_justification"] = r.get("justification") or ""
         assumptions.append(a)
@@ -135,44 +213,311 @@ def apply_grid(payload: dict[str, Any], case: str, rows: list[dict[str, Any]]) -
     return out
 
 
+def apply_settings(payload: dict[str, Any], years: Any, min_cash: Any, basis: Any) -> dict[str, Any]:
+    """Payload with the model settings (forecast years, minimum cash / revolver, interest basis)."""
+    out = payload
+    base = (payload.get("schedules") or {}).get("base")
+    if not base:
+        return payload
+    try:
+        n = int(years) if years not in (None, "") else len(base.get("periods") or [])
+    except (TypeError, ValueError):
+        n = len(base.get("periods") or [])
+    if n and n != len(base.get("periods") or []):
+        out = with_years(payload, n)
+    out = json.loads(json.dumps(out))
+    settings = dict(out["schedules"].get("settings") or {})
+    try:
+        settings["min_cash"] = float(min_cash) if min_cash not in (None, "") else None
+    except (TypeError, ValueError):
+        pass
+    settings["interest_basis"] = basis if basis in ("opening", "average") else "opening"
+    settings["years"] = len(out["schedules"]["base"]["periods"])
+    out["schedules"]["settings"] = settings
+    return out
+
+
 # ------------------------------------------------------------------ rendering
-def _fmt(v: Any) -> str:
+def _fmt(v: Any, style: str = "item") -> str:
     if not isinstance(v, (int, float)):
         return ""
+    if style == "ratio":
+        return f"{v:.1%}"
+    if style == "per_share":
+        return f"({abs(v):,.2f})" if v < 0 else f"{v:,.2f}"
+    if abs(v) < 0.005:
+        return "-"
     return f"({abs(v):,.0f})" if v < 0 else f"{v:,.0f}"
 
 
-def _statement(title: str, st: dict[str, Any], key: str) -> html.Div:
-    periods = st["periods"]
-    body = []
-    for line, label in LINES[key]:
-        vals = st[key].get(line)
-        if not vals or all(v is None for v in vals):
-            continue
-        strong = line in ("operating_income", "net_income", "cash_from_operations", "total_net_assets")
-        body.append(
-            html.Tr(
-                [html.Td(label), *[html.Td(_fmt(v), className="erw-num") for v in vals]],
-                className="erw-strong" if strong else None,
-            )
+def _ratios(inc: dict[str, list[Any]]) -> dict[str, list[Any]]:
+    def div(a: list[Any], b: list[Any]) -> list[Any]:
+        return [x / y if isinstance(x, (int, float)) and y else None for x, y in zip(a, b, strict=False)]
+
+    rev = inc.get("revenue") or []
+    return {
+        "gross_margin": div(inc.get("gross_profit") or [], rev),
+        "operating_margin": div(inc.get("operating_income") or [], rev),
+        "net_margin": div(inc.get("net_income") or [], rev),
+        "tax_rate": div(inc.get("income_tax") or [], inc.get("pretax_income") or []),
+    }
+
+
+def _table(title: str, periods: list[str], rows: list[tuple[str, str, list[Any]]]) -> html.Div:
+    """rows: (label, style, values). Read-only: every number here is computed by the model."""
+    head = html.Thead(
+        html.Tr(
+            [
+                html.Th(f"{title} ($M)", className="erw-fin-label"),
+                *[
+                    html.Th(
+                        [p, html.Div("reported" if i == 0 else "forecast", className="erw-fin-sub")],
+                        className="erw-num" + (" erw-fc-actual" if i == 0 else ""),
+                    )
+                    for i, p in enumerate(periods)
+                ],
+            ]
         )
-    if key == "cash_flow":
+    )
+    body = []
+    for label, style, vals in rows:
+        cls = {"subtotal": "erw-fin-subtotal", "ratio": "erw-fin-ratio", "memo": "erw-fin-memo"}.get(style)
         body.append(
             html.Tr(
                 [
-                    html.Td("Unlevered free cash flow"),
-                    *[html.Td(_fmt(v), className="erw-num") for v in st["unlevered_fcf"]],
+                    html.Td(label, className="erw-fin-label"),
+                    *[
+                        html.Td(_fmt(v, style), className="erw-num" + (" erw-fc-actual" if i == 0 else ""))
+                        for i, v in enumerate(vals)
+                    ],
                 ],
-                className="erw-strong",
+                className=cls,
             )
         )
-    head = html.Thead(
-        html.Tr([html.Th(f"{title} ($M)"), *[html.Th(p, className="erw-num") for p in periods]])
+    return html.Div(
+        html.Table([head, html.Tbody(body)], className="erw-fin-table erw-fc-table"), className="erw-fin-wrap"
+    )
+
+
+def _rows(
+    spec: list[Row], data: dict[str, list[Any]], extra: dict[str, list[Any]] | None = None
+) -> list[Any]:
+    out = []
+    for key, label, style, sign in spec:
+        vals = (extra or {}).get(key) if extra and key in extra else data.get(key)
+        if not vals or all(v is None for v in vals):
+            continue
+        if key not in ALWAYS and style not in ("ratio",) and all(not v for v in vals[1:]):
+            continue  # a line the model leaves at zero
+        shown = [(-v if isinstance(v, (int, float)) and sign < 0 else v) for v in vals]
+        out.append((label, style, shown))
+    return out
+
+
+def income_view(st: dict[str, Any], base: dict[str, Any]) -> html.Div:
+    inc = st["income_statement"]
+    rows = _rows(IS_ROWS, inc, _ratios(inc))
+    seg = st.get("segments") or {}
+    if seg.get("lines"):
+        seg_rows = [(f"   {s['label']}", "item", s["values"]) for s in seg["lines"]]
+        if any(abs(v or 0) > 0.5 for v in seg.get("other") or []):
+            seg_rows.append(("   Other / reconciling", "item", seg["other"]))
+        rows = rows[:1] + seg_rows + rows[1:]
+    return _table("Income statement", st["periods"], rows)
+
+
+def balance_view(st: dict[str, Any], base: dict[str, Any]) -> html.Div:
+    bs = st["balance_sheet"]
+    rows = _rows(BS_ROWS, bs)
+    if base.get("ppe") is None:
+        rows = [
+            ("PP&E and other non-current assets" if label.startswith("Property") else label, s, v)
+            for label, s, v in rows
+        ]
+    return _table("Balance sheet", st["periods"], rows)
+
+
+def cash_flow_view(st: dict[str, Any]) -> html.Div:
+    rows = _rows(CF_ROWS, st["cash_flow"])
+    rows.append(("Unlevered free cash flow (to Stage 5)", "subtotal", st.get("unlevered_fcf") or []))
+    return _table("Cash flow statement", st["periods"], rows)
+
+
+def schedules_view(st: dict[str, Any], drivers: dict[str, dict[str, float]]) -> html.Div:
+    s = st.get("schedules") or {}
+    periods = st["periods"]
+    inc, cf, bs = st["income_statement"], st["cash_flow"], st["balance_sheet"]
+    tax = [None, *[(drivers.get("tax_rate") or {}).get(p) for p in periods[1:]]]
+    ebit = inc["operating_income"]
+    nopat = [
+        e * (1 - t) if isinstance(e, (int, float)) and t is not None else None
+        for e, t in zip(ebit, tax, strict=False)
+    ]
+    blocks: list[tuple[str, list[tuple[str, str, list[Any]]]]] = [
+        (
+            "Unlevered free cash flow",
+            [
+                ("EBIT", "item", [None, *ebit[1:]]),
+                (
+                    "Tax on EBIT",
+                    "item",
+                    [
+                        None,
+                        *[
+                            (-e * t if e is not None and t is not None else None)
+                            for e, t in zip(ebit[1:], tax[1:], strict=False)
+                        ],
+                    ],
+                ),
+                ("NOPAT = EBIT x (1 - tax rate)", "subtotal", nopat),
+                ("+ D&A", "item", [None, *inc["da"][1:]]),
+                ("- Capex", "item", [None, *cf["capex"][1:]]),
+                (
+                    "- Increase in net working capital",
+                    "item",
+                    [None, *[-v if v is not None else None for v in cf["change_nwc"][1:]]],
+                ),
+                ("Unlevered free cash flow", "subtotal", st.get("unlevered_fcf") or []),
+            ],
+        ),
+        (
+            "PP&E roll-forward",
+            [
+                ("Opening net PP&E", "item", s["ppe"]["opening"]),
+                ("+ Capex", "item", s["ppe"]["capex"]),
+                ("- Depreciation", "item", [-v if v is not None else None for v in s["ppe"]["depreciation"]]),
+                ("Closing net PP&E", "subtotal", s["ppe"]["closing"]),
+            ],
+        ),
+    ]
+    if any(s["intangibles"]["closing"]):
+        blocks.append(
+            (
+                "Intangibles",
+                [
+                    ("Opening", "item", s["intangibles"]["opening"]),
+                    (
+                        "- Amortization",
+                        "item",
+                        [-v if v is not None else None for v in s["intangibles"]["amortization"]],
+                    ),
+                    ("Closing", "subtotal", s["intangibles"]["closing"]),
+                ],
+            )
+        )
+    blocks.append(
+        (
+            "Debt and revolver",
+            [
+                ("Opening debt", "item", s["debt"]["opening"]),
+                ("+ Issued", "item", s["debt"]["issued"]),
+                ("- Repaid", "item", s["debt"]["repaid"]),
+                ("Closing debt", "subtotal", s["debt"]["closing"]),
+                ("Interest expense (debt and revolver)", "memo", s["debt"]["interest_expense"]),
+                ("Revolver draw / (repayment)", "item", s["revolver"]["draw"]),
+                ("Revolver balance", "subtotal", s["revolver"]["closing"]),
+            ],
+        )
+    )
+    wc_rows = [
+        ("Receivables", "item", bs["receivables"]),
+        ("Inventory", "item", bs["inventory"]),
+        ("Other current assets", "item", bs["other_current_assets"]),
+        ("Payables", "item", [-v if v is not None else None for v in bs["payables"]]),
+        (
+            "Other current liabilities",
+            "item",
+            [-v if v is not None else None for v in bs["other_current_liabilities"]],
+        ),
+        ("Net working capital", "subtotal", s["working_capital"]["net_working_capital"]),
+        ("Increase / (decrease)", "memo", s["working_capital"]["change"]),
+    ]
+    blocks.append(("Working capital", [r for r in wc_rows if any(r[2])]))
+    eq = s["equity"]
+    blocks.append(
+        (
+            "Retained earnings and equity",
+            [
+                ("Opening retained earnings", "item", eq["retained_opening"]),
+                ("+ Net income", "item", eq["net_income"]),
+                ("- Dividends", "item", eq["dividends"]),
+                ("- Buybacks", "item", eq["buybacks"]),
+                ("Closing retained earnings", "subtotal", eq["retained_closing"]),
+                ("SBC credited to paid-in capital", "memo", eq["sbc_to_paid_in"]),
+                ("Other comprehensive income (held flat)", "memo", [0.0] * len(periods)),
+            ],
+        )
+    )
+    if s.get("shares"):
+        sh = s["shares"]
+        blocks.append(
+            (
+                "Share count (millions)",
+                [
+                    ("Opening shares", "item", sh["opening"]),
+                    ("+ Issued (dilution)", "item", sh["issued"]),
+                    ("- Repurchased (buybacks / price)", "item", sh["repurchased"]),
+                    ("Closing shares", "subtotal", sh["closing"]),
+                ],
+            )
+        )
+    note = (
+        "Interest on average balances, solved by iteration in Python "
+        f"({s.get('iterations', 0)} passes in the slowest year)."
+        if s.get("interest_basis") == "average"
+        else "Interest on opening balances: no circular reference."
     )
     return html.Div(
-        dbc.Table([head, html.Tbody(body)], size="sm", hover=True, className="erw-fin"),
-        className="table-responsive",
+        [
+            html.Div([html.H6(t, className="erw-fc-sched-title"), _table(t, periods, r)], className="mb-3")
+            for t, r in blocks
+        ]
+        + [html.Small(note, className="erw-hint")]
     )
+
+
+def check_strip(payload: dict[str, Any], case: str) -> list[Any]:
+    """One row per check: a pill per forecast year for the selected case. Approval is blocked while any
+    check fails in any case."""
+    checks = payload.get("model_checks") or {}
+    st = (payload.get("statements") or {}).get(case) or {}
+    per_year = st.get("checks") or {}
+    periods = (st.get("periods") or [])[1:]
+    out: list[Any] = []
+    for name, ok in checks.items():
+        years = per_year.get(name)
+        if years:
+            marks = [
+                html.Span(
+                    [
+                        html.I(className="bi bi-check-lg" if y else "bi bi-x-lg"),
+                        p.replace("FY", "").replace("E", ""),
+                    ],
+                    className="erw-fc-year " + ("erw-fc-year-ok" if y else "erw-fc-year-bad"),
+                    title=f"{CHECK_LABELS.get(name, name)}, {p}: {'ok' if y else 'fails'}",
+                )
+                for p, y in zip(periods, years, strict=False)
+            ]
+        else:
+            marks = []
+        out.append(
+            html.Div(
+                [
+                    html.Span(
+                        [
+                            html.I(className="bi bi-check-circle-fill" if ok else "bi bi-x-circle"),
+                            CHECK_LABELS.get(name, name),
+                        ],
+                        className="erw-pill " + ("erw-pill-ok" if ok else "erw-pill-block"),
+                    ),
+                    html.Span(marks, className="erw-fc-years"),
+                ],
+                className="erw-fc-check",
+            )
+        )
+    if checks and not all(checks.values()):
+        out.append(html.Div("A failed check blocks approval of this stage.", className="erw-fc-check-note"))
+    return out
 
 
 def _rates(payload: dict[str, Any]) -> Any:
@@ -180,39 +525,46 @@ def _rates(payload: dict[str, Any]) -> Any:
     if not rates:
         return None
     years = sorted({y for r in rates.values() for y in r.get("by_year", {})})
+    base = (payload.get("schedules") or {}).get("base") or {}
+
+    def f(k: str, v: float) -> str:
+        return f"{v:.0f}" if model3.spec(k, base).kind == "days" else f"{v:.1%}"
+
     rows = [
         html.Tr(
             [
-                html.Td(DRIVERS.get(k, (k,))[0]),
+                html.Td(DRIVERS.get(k, (k.replace("_", " "),))[0], className="erw-fin-label"),
                 *[
-                    html.Td(f"{r['by_year'][y]:.1%}" if y in r["by_year"] else "", className="erw-num")
+                    html.Td(f(k, r["by_year"][y]) if y in r["by_year"] else "", className="erw-num")
                     for y in years
                 ],
-                html.Td(f"{r['avg3']:.1%}", className="erw-num erw-strong"),
+                html.Td(f(k, r["avg3"]), className="erw-num"),
             ]
         )
         for k, r in rates.items()
     ]
     head = html.Thead(
-        html.Tr([html.Th("History"), *[html.Th(y, className="erw-num") for y in years], html.Th("3-yr avg")])
+        html.Tr(
+            [
+                html.Th("History", className="erw-fin-label"),
+                *[html.Th(y, className="erw-num") for y in years],
+                html.Th("3-yr avg", className="erw-num"),
+            ]
+        )
     )
-    return html.Details(
-        [
-            html.Summary("Historical base rates (reported)"),
-            html.Div(
-                dbc.Table([head, html.Tbody(rows)], size="sm", className="erw-fin"),
-                className="table-responsive",
-            ),
-        ],
-        className="erw-history",
-        open=True,
-    )
+    return html.Div(html.Table([head, html.Tbody(rows)], className="erw-fin-table"), className="erw-fin-wrap")
 
 
-def render(payload: dict[str, Any], case: str) -> tuple[Any, Any]:
+TABS = ("is", "bs", "cf", "sched", "hist")
+
+
+def render(payload: dict[str, Any], case: str) -> tuple[list[Any], Any, Any]:
+    """(tab contents in TABS order, check strip, note above the tabs)."""
     statements = payload.get("statements") or {}
     st = statements.get(case)
-    if not (payload.get("schedules") or {}).get("base"):
+    base = (payload.get("schedules") or {}).get("base") or {}
+    blank: list[Any] = [None] * len(TABS)
+    if not base:
         empty = html.Div(
             [
                 html.I(className="bi bi-calculator"),
@@ -223,28 +575,24 @@ def render(payload: dict[str, Any], case: str) -> tuple[Any, Any]:
             ],
             className="erw-empty",
         )
-        return empty, []
-    tables: list[Any] = []
-    if st:
-        tables += [
-            _statement("Income statement", st, "income_statement"),
-            _statement("Cash flow", st, "cash_flow"),
-            _statement("Balance sheet", st, "balance_sheet"),
-        ]
-    else:
-        tables.append(
-            html.P(f"No complete '{case}' case yet: accept or add its assumptions.", className="erw-muted")
-        )
-    tables.append(_rates(payload))
-    checks = payload.get("model_checks") or {}
-    pills = [
-        html.Span(
-            [html.I(className="bi bi-check-circle-fill" if ok else "bi bi-x-circle"), CHECK_LABELS.get(k, k)],
-            className="erw-pill " + ("erw-pill-ok" if ok else "erw-pill-block"),
-        )
-        for k, ok in checks.items()
+        return blank, [], empty
+    if not st:
+        note = html.P(f"No complete '{case}' case yet: accept or add its assumptions.", className="erw-muted")
+        return blank, check_strip(payload, case), note
+    drivers = _drivers_by_case(payload.get("assumptions") or []).get(case, {})
+    panes = [
+        income_view(st, base),
+        balance_view(st, base),
+        cash_flow_view(st),
+        schedules_view(st, drivers),
+        _rates(payload),
     ]
-    return tables, pills
+    note = html.Small(
+        "Every number in these tabs is calculated by the model from the inputs above (read-only). The first "
+        "column is the reported base year from Stage 3.",
+        className="erw-hint d-block",
+    )
+    return panes, check_strip(payload, case), note
 
 
 # ------------------------------------------------------------------ adjustable inputs (slider + box)
@@ -418,6 +766,54 @@ def street_views(
 
 
 # ------------------------------------------------------------------ layout + callback
+def settings_bar() -> html.Div:
+    return html.Div(
+        [
+            html.Div(
+                [
+                    html.Span("Forecast years", className="erw-label"),
+                    dbc.Input(
+                        id=f"{P}-years", type="number", min=1, max=15, step=1, size="sm", debounce=True
+                    ),
+                ],
+                className="erw-fc-setting",
+            ),
+            html.Div(
+                [
+                    html.Span("Minimum cash ($M, revolver plug)", className="erw-label"),
+                    dbc.Input(
+                        id=f"{P}-mincash",
+                        type="number",
+                        min=0,
+                        step=100,
+                        size="sm",
+                        debounce=True,
+                        placeholder="none",
+                    ),
+                ],
+                className="erw-fc-setting",
+            ),
+            html.Div(
+                [
+                    html.Span("Interest on", className="erw-label"),
+                    dbc.RadioItems(
+                        id=f"{P}-basis",
+                        options=[
+                            {"label": "Opening balances", "value": "opening"},
+                            {"label": "Average balances (iterated)", "value": "average"},
+                        ],
+                        value="opening",
+                        inline=True,
+                        className="erw-fc-basis",
+                    ),
+                ],
+                className="erw-fc-setting",
+            ),
+        ],
+        className="erw-fc-settings",
+    )
+
+
 def work_area() -> html.Div:
     return html.Div(
         [
@@ -436,9 +832,18 @@ def work_area() -> html.Div:
                 ],
                 className="mb-2",
             ),
-            html.Div(id=f"{P}-checks", className="erw-gate-summary mb-3"),
+            html.Div(id=f"{P}-checks", className="erw-fc-checks mb-3"),
+            settings_bar(),
             inputs_panel(),
             html.Div("Assumptions, year by year", className="erw-form-title mt-3"),
+            html.Div(
+                [
+                    html.Span(className="erw-fc-key-input"),
+                    "Inputs: edit the blue cells (in the unit shown). Every statement line is calculated "
+                    "from them. ⚠ marks a value far outside history, which needs a reason before approval.",
+                ],
+                className="erw-hint erw-fc-key mb-1",
+            ),
             dash_table.DataTable(
                 id=f"{P}-grid",
                 data=[],
@@ -452,17 +857,44 @@ def work_area() -> html.Div:
                     "minWidth": "70px",
                 },
                 style_cell_conditional=[
-                    {"if": {"column_id": "label"}, "textAlign": "left", "minWidth": "190px"},
+                    {"if": {"column_id": "group"}, "textAlign": "left", "minWidth": "120px"},
+                    {"if": {"column_id": "label"}, "textAlign": "left", "minWidth": "210px"},
+                    {"if": {"column_id": "unit"}, "textAlign": "left", "minWidth": "50px"},
+                    {
+                        "if": {"column_id": "method"},
+                        "textAlign": "left",
+                        "minWidth": "170px",
+                        "whiteSpace": "normal",
+                    },
                     {"if": {"column_id": "justification"}, "textAlign": "left", "minWidth": "200px"},
                 ],
+                style_data_conditional=[
+                    {"if": {"column_id": c}, "color": "#5d6874", "backgroundColor": "#f5f6f8"}
+                    for c in ("group", "unit", "method")
+                ],
                 style_header={"fontWeight": "600"},
+                css=[
+                    {
+                        "selector": "td.dash-cell[data-dash-column^='FY']",
+                        "rule": "color: #1e4f8a; background-color: #edf2f8;",
+                    }
+                ],
             ),
-            html.Small(
-                "Values in %. Edit a cell to recalculate; ⚠ marks a value far outside history, which needs a "
-                "reason before approval. Press Save draft to keep changes.",
-                className="erw-hint",
+            html.Small("Press Save draft to keep changes.", className="erw-hint"),
+            html.Div(id=f"{P}-note", className="mt-3"),
+            dbc.Tabs(
+                [
+                    dbc.Tab(html.Div(id=f"{P}-tab-{t}"), label=label, tab_id=t)
+                    for t, label in zip(
+                        TABS,
+                        ("Income statement", "Balance sheet", "Cash flow", "Schedules", "History ratios"),
+                        strict=True,
+                    )
+                ],
+                id=f"{P}-tabs",
+                active_tab="is",
+                className="erw-fin-tabs mt-2",
             ),
-            html.Div(id=f"{P}-tables", className="mt-3"),
         ],
         className="erw-form",
     )
@@ -475,8 +907,12 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Output(payload_id, "value", allow_duplicate=True),
         Output(f"{P}-grid", "data"),
         Output(f"{P}-grid", "columns"),
-        Output(f"{P}-tables", "children"),
+        *[Output(f"{P}-tab-{t}", "children") for t in TABS],
+        Output(f"{P}-note", "children"),
         Output(f"{P}-checks", "children"),
+        Output(f"{P}-years", "value"),
+        Output(f"{P}-mincash", "value"),
+        Output(f"{P}-basis", "value"),
         Output({"type": SL, "key": ALL}, "value"),
         Output({"type": BX, "key": ALL}, "value"),
         Output({"type": HINT, "key": ALL}, "children"),
@@ -488,10 +924,13 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Input(f"{P}-grid", "data_timestamp"),
         Input({"type": SL, "key": ALL}, "value"),
         Input({"type": BX, "key": ALL}, "value"),
+        Input(f"{P}-years", "value"),
+        Input(f"{P}-mincash", "value"),
+        Input(f"{P}-basis", "value"),
         State(f"{P}-grid", "data"),
         prevent_initial_call=True,
     )
-    def _sync(payload_text, case, _ts, sliders, boxes, grid):  # type: ignore[no-untyped-def]
+    def _sync(payload_text, case, _ts, sliders, boxes, years, min_cash, basis, grid):  # type: ignore[no-untyped-def]
         payload = _load(payload_text)
         case = case or "base"
         trig = ctx.triggered_id
@@ -504,6 +943,8 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
                 payload, edited = changed, True
         elif trig == f"{P}-grid":
             payload, edited = apply_grid(payload, case, grid or []), True
+        elif trig in (f"{P}-years", f"{P}-mincash", f"{P}-basis"):
+            payload, edited = apply_settings(payload, years, min_cash, basis), True
         fresh = recalc(payload) if (payload.get("schedules") or {}).get("base") else payload
         write = (
             json.dumps(fresh, indent=2, default=str)
@@ -511,14 +952,20 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             else no_update
         )
         rows, cols = grid_rows(fresh, case)
-        tables, checks = render(fresh, case)
+        panes, checks, note = render(fresh, case)
         sl, bx, hints = input_values(fresh, case)
+        settings = settings_of(fresh)
+        n_years = len(((fresh.get("schedules") or {}).get("base") or {}).get("periods") or []) or None
         return (
             write,
             rows,
             cols,
-            tables,
+            *panes,
+            note,
             checks,
+            n_years,
+            settings.get("min_cash"),
+            settings.get("interest_basis") or "opening",
             sl,
             bx,
             hints,

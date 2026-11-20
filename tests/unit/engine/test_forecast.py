@@ -71,9 +71,14 @@ def test_statements_integrate_and_checks_pass(model):
     assert st["periods"][0] == "FY2026A" and len(st["periods"]) == 6
     bs = st["balance_sheet"]
     for i in range(len(st["periods"])):
-        assert bs["cash"][i] + bs["net_working_capital"][i] + bs["other_net_assets"][i] == pytest.approx(
-            bs["debt"][i] + bs["equity"][i], abs=1.0
-        )
+        assert bs["total_assets"][i] == pytest.approx(bs["liabilities_and_equity"][i], abs=1.0)
+    cf = st["cash_flow"]
+    for i in range(1, len(st["periods"])):
+        assert bs["cash"][i - 1] + cf["net_change_cash"][i] == pytest.approx(bs["cash"][i], abs=0.05)
+        assert bs["retained_earnings"][i - 1] + cf["net_income"][i] + cf["dividends"][i] + cf["buybacks"][
+            i
+        ] == pytest.approx(bs["retained_earnings"][i], abs=0.05)
+    assert all(all(v) for v in st["checks"].values())
     up, down = payload["statements"]["upside"], payload["statements"]["downside"]
     assert (
         up["income_statement"]["revenue"][-1]
@@ -98,7 +103,7 @@ def test_outlier_flag_and_negative_cash(model):
     for a in edited["assumptions"]:
         if a["case"] == "base" and a["driver"] == "revenue_growth":
             a["values"] = {p: 3.0 for p in a["values"]}  # 300% a year
-        if a["case"] == "base" and a["driver"] == "payout_pct":
+        if a["case"] == "base" and a["driver"] == "buyback_pct":
             a["values"] = {p: 5.0 for p in a["values"]}
     out = recalc(edited)
     flagged = {(a["case"], a["driver"]) for a in out["assumptions"] if a["is_outlier"]}
@@ -151,7 +156,8 @@ def test_grid_round_trip(model):
 
     _, _, payload = model
     rows, cols = grid_rows(payload, "base")
-    assert cols[1]["id"] == "FY2027E" and rows[0]["driver"] == "revenue_growth"
+    assert cols[4]["id"] == "FY2027E" and rows[0]["driver"] == "revenue_growth"
+    assert rows[0]["method"].startswith("Last year")
     rows[0]["FY2027E"] = 40.0
     rows[0]["justification"] = "guidance"
     out = recalc(apply_grid(payload, "base", rows))

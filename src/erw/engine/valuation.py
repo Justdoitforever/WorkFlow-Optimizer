@@ -181,6 +181,7 @@ def merge_inputs(
         ("cash", base.get("cash")),
         ("debt", base.get("debt")),
         ("diluted_shares", base.get("diluted_shares")),
+        ("investments", base.get("securities")),  # linked model: marketable securities
     ):
         if v is not None:
             out["bridge"][k] = v
@@ -295,13 +296,9 @@ def reproject(
     base = (forecast.get("schedules") or {}).get("base")
     by_case = fc._drivers_by_case(forecast.get("assumptions") or []) if forecast.get("assumptions") else {}
     drivers = by_case.get(case)
-    if base and drivers and all(k in drivers for k in fc.required_drivers(base)):
-        d = copy.deepcopy(drivers)
-        d["revenue_growth"] = {p: v * growth_scale for p, v in d["revenue_growth"].items()}
-        key = "opex_pct" if "gross_margin" in d else "ebit_margin"
-        sign = -1.0 if key == "opex_pct" else 1.0  # lower opex % = higher margin
-        d[key] = {p: v + sign * margin_shift for p, v in d[key].items()}
-        return _engine_path(fc.project(base, d), d)
+    if base and drivers and fc.can_project(base, drivers):
+        d = fc.shift_margin(fc.scale_growth(drivers, growth_scale), margin_shift)
+        return _engine_path(fc.project(base, d, fc.settings_of(forecast)), d)
     path = case_paths(forecast).get(case)
     if path is None or path.base_revenue is None:
         return None

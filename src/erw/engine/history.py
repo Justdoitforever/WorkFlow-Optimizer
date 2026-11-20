@@ -3,6 +3,11 @@
 Money is in $ millions throughout the engine; shares in millions. Facts from the EDGAR agent carry
 ``scale`` = 1,000,000 (value already in millions); a fact with scale 1 and a value above 10 million is
 treated as raw dollars.
+
+Both Stage 3 fact shapes are read: the EDGAR agent's (std keys, "FY a..b" / "at d" periods) and
+hand-entered or imported ones (labels such as "Revenue", periods "FY26" / "FY26 end (2026-01-25)"),
+through ``erw.engine.statements.item_key``. Segment revenue lines (``co.segments.*``) feed the
+linked model's segment drivers.
 """
 
 from __future__ import annotations
@@ -13,7 +18,12 @@ from typing import Any
 
 FY_RE = re.compile(r"^FY\s+(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$")
 AT_RE = re.compile(r"^at\s+(\d{4}-\d{2}-\d{2})$")
+FY_LABEL = re.compile(r"^FY\s?(\d{2}|\d{4})$")
+FY_END_LABEL = re.compile(r"^FY\s?(\d{2}|\d{4})\s+end\s*\((\d{4}-\d{2}-\d{2})\)$")
 SHARE_UNITS = {"shares"}
+SEGMENT_PREFIX = "co.segments."
+# axis preference for segment drivers: products / markets, then reportable segments, then geography
+SEGMENT_AXES = ("product", "segment", "geography")
 
 
 def _millions(fact: dict[str, Any]) -> float | None:
@@ -40,6 +50,7 @@ class HistoryTable:
     flows: dict[str, dict[str, float]] = field(default_factory=dict)  # item -> fy_end -> value
     stocks: dict[str, dict[str, float]] = field(default_factory=dict)  # item -> date -> value
     sources: dict[str, str] = field(default_factory=dict)  # "item@end" -> filing source
+    lines: dict[str, dict[str, Any]] = field(default_factory=dict)  # company line id -> label, parent
 
     def flow(self, item: str, end: str) -> float | None:
         return self.flows.get(item, {}).get(end)
@@ -48,27 +59,87 @@ class HistoryTable:
         return self.stocks.get(item, {}).get(end)
 
 
+def _year(s: str) -> int:
+    return int(s) + 2000 if len(s) == 2 else int(s)
+
+
 def history_table(facts: list[dict[str, Any]]) -> HistoryTable:
     """Only approved facts enter the model (blueprint 2.4, Stage 3 gate)."""
+    from erw.engine.statements import item_key
+
     t = HistoryTable()
-    for f in facts:
-        if f.get("status", "approved") != "approved":
-            continue
-        item, period, value = f.get("line_item", ""), str(f.get("period", "")), _millions(f)
+    approved = [f for f in facts if f.get("status", "approved") == "approved"]
+    # fiscal year ends of hand-entered "FY26" labels, from their balance dates ("FY26 end (2026-01-25)")
+    label_ends: dict[int, str] = {}
+    for f in approved:
+        if m := FY_END_LABEL.match(str(f.get("period", "")).strip()):
+            label_ends[_year(m.group(1))] = m.group(2)
+    month_day = next(iter(label_ends.values()))[5:] if label_ends else "12-31"
+
+    def label_end(fy: int) -> str:
+        return label_ends.get(fy) or f"{fy}-{month_day}"
+
+    for f in approved:
+        raw_item, period, value = str(f.get("line_item", "")), str(f.get("period", "")).strip(), _millions(f)
         if value is None:
             continue
+        item = raw_item if raw_item.startswith(SEGMENT_PREFIX) else item_key(raw_item)
+        if raw_item.startswith(SEGMENT_PREFIX) or f.get("statement") == "segments":
+            t.lines.setdefault(
+                item,
+                {
+                    "label": f.get("line_label") or raw_item,
+                    "parent": f.get("parent") or "",
+                    "style": f.get("style"),
+                },
+            )
+        end, stock = None, False
         if m := FY_RE.match(period):
-            t.flows.setdefault(item, {})[m.group(2)] = value
-            t.sources[f"{item}@{m.group(2)}"] = str(f.get("source", ""))
+            end = m.group(2)
         elif m := AT_RE.match(period):
-            t.stocks.setdefault(item, {})[m.group(1)] = value
-            t.sources[f"{item}@{m.group(1)}"] = str(f.get("source", ""))
+            end, stock = m.group(1), True
+        elif m := FY_END_LABEL.match(period):
+            end, stock = m.group(2), True
+        elif m := FY_LABEL.match(period):
+            end = label_end(_year(m.group(1)))
+        if end is None:
+            continue
+        (t.stocks if stock else t.flows).setdefault(item, {})[end] = value
+        t.sources[f"{item}@{end}"] = str(f.get("source", ""))
+    # total debt from its parts when only the parts are reported
+    if "debt" not in t.stocks:
+        parts = [t.stocks.get(k, {}) for k in ("current_debt", "long_term_debt")]
+        dates = set(parts[0]) | set(parts[1])
+        if dates:
+            t.stocks["debt"] = {d: parts[0].get(d, 0.0) + parts[1].get(d, 0.0) for d in dates}
     t.fy_ends = sorted(t.flows.get("revenue", {}))
     return t
 
 
 def _ratio(a: float | None, b: float | None) -> float | None:
     return a / b if a is not None and b not in (None, 0) else None
+
+
+def _cogs(t: HistoryTable, end: str) -> float | None:
+    cogs = t.flow("cogs", end)
+    if cogs is not None:
+        return cogs
+    rev, gp = t.flow("revenue", end), t.flow("gross_profit", end)
+    return rev - gp if rev is not None and gp is not None else None
+
+
+def _other_ca(t: HistoryTable, end: str) -> float | None:
+    ca = t.stock("current_assets", end)
+    if ca is None:
+        return None
+    return ca - sum(t.stock(k, end) or 0.0 for k in ("cash", "securities", "receivables", "inventory"))
+
+
+def _other_cl(t: HistoryTable, end: str) -> float | None:
+    cl = t.stock("current_liabilities", end)
+    if cl is None:
+        return None
+    return cl - sum(t.stock(k, end) or 0.0 for k in ("payables", "current_debt"))
 
 
 def base_rates(t: HistoryTable) -> dict[str, dict[str, Any]]:
@@ -80,22 +151,56 @@ def base_rates(t: HistoryTable) -> dict[str, dict[str, Any]]:
             rows.setdefault(name, {})[fy_label(end)] = round(v, 4)
 
     for i, end in enumerate(t.fy_ends):
+        prior = t.fy_ends[i - 1] if i else None
         rev = t.flow("revenue", end)
-        if i:
-            prior = _ratio(rev, t.flow("revenue", t.fy_ends[i - 1]))
-            put("revenue_growth", end, prior - 1 if prior is not None else None)
+        if prior:
+            g = _ratio(rev, t.flow("revenue", prior))
+            put("revenue_growth", end, g - 1 if g is not None else None)
         gp, oi = t.flow("gross_profit", end), t.flow("operating_income", end)
         put("gross_margin", end, _ratio(gp, rev))
         put("opex_pct", end, _ratio(gp - oi, rev) if gp is not None and oi is not None else None)
         put("ebit_margin", end, _ratio(oi, rev))
+        rd, sga = t.flow("rd", end), t.flow("sga", end)
+        put("rd_pct", end, _ratio(rd, rev))
+        put("sga_pct", end, _ratio(sga, rev))
+        if None not in (gp, oi, rd, sga):
+            put("other_opex_pct", end, _ratio(gp - oi - rd - sga, rev))  # type: ignore[operator]
+        put("sbc_pct", end, _ratio(t.flow("sbc", end), rev))
         put("tax_rate", end, _ratio(t.flow("income_tax", end), t.flow("pretax_income", end)))
         put("da_pct", end, _ratio(t.flow("da", end), rev))
         put("capex_pct", end, _ratio(t.flow("capex", end), rev))
-        payout = (t.flow("buybacks", end) or 0.0) + (t.flow("dividends", end) or 0.0)
-        ni = t.flow("net_income", end)
+        div, bb, ni = t.flow("dividends", end), t.flow("buybacks", end), t.flow("net_income", end)
+        payout = (bb or 0.0) + (div or 0.0)
         put("payout_pct", end, payout / ni if ni and ni > 0 and payout else None)
+        if ni and ni > 0:
+            put("dividend_pct", end, (div or 0.0) / ni if div is not None or bb is not None else None)
+            put("buyback_pct", end, (bb or 0.0) / ni if div is not None or bb is not None else None)
         nwc = _nwc(t, end)
         put("nwc_pct", end, _ratio(nwc, rev) if nwc is not None else None)
+        cogs = _cogs(t, end)
+        ar, inv, ap = t.stock("receivables", end), t.stock("inventory", end), t.stock("payables", end)
+        put("dso", end, _ratio(ar, rev) * 365 if _ratio(ar, rev) is not None else None)  # type: ignore[operator]
+        put("dio", end, _ratio(inv, cogs) * 365 if _ratio(inv, cogs) is not None else None)  # type: ignore[operator]
+        put("dpo", end, _ratio(ap, cogs) * 365 if _ratio(ap, cogs) is not None else None)  # type: ignore[operator]
+        put("other_ca_pct", end, _ratio(_other_ca(t, end), rev))
+        put("other_cl_pct", end, _ratio(_other_cl(t, end), rev))
+        if prior:
+            ppe0, int0, int1 = (
+                t.stock("ppe", prior),
+                t.stock("intangibles", prior),
+                t.stock("intangibles", end),
+            )
+            amort = max(int0 - int1, 0.0) if int0 is not None and int1 is not None else None
+            if int0 and amort is not None:
+                put("amort_rate", end, amort / int0)
+            da = t.flow("da", end)
+            if ppe0 and da is not None:
+                put("dep_rate", end, (da - (amort or 0.0)) / ppe0)
+            debt0 = t.stock("debt", prior)
+            put("debt_rate", end, _ratio(t.flow("interest_expense", end), debt0))
+            sh0, sh1 = t.flow("diluted_shares", prior), t.flow("diluted_shares", end)
+            if sh0 and sh1 and 0.5 < sh1 / sh0 < 2:  # skip stock splits
+                put("share_change", end, sh1 / sh0 - 1)
     out: dict[str, dict[str, Any]] = {}
     for name, by_year in rows.items():
         vals = list(by_year.values())
@@ -106,6 +211,7 @@ def base_rates(t: HistoryTable) -> dict[str, dict[str, Any]]:
             "avg3": round(sum(recent) / len(recent), 4),
             "min": min(vals),
             "max": max(vals),
+            "years": list(by_year)[-3:],
         }
     return out
 
@@ -118,8 +224,70 @@ def _nwc(t: HistoryTable, end: str) -> float | None:
     return rec + inv - pay
 
 
+def segment_lines(t: HistoryTable, end: str) -> list[dict[str, Any]]:
+    """Top-level segment revenue lines for the base year on one axis (products first, then segments, then
+    geography) whose lines add up to total revenue within 2%; empty when no axis does."""
+    rev = t.flow("revenue", end)
+    if not rev:
+        return []
+    for axis in SEGMENT_AXES:
+        heads = {
+            k
+            for k, ln in t.lines.items()
+            if k.startswith(f"{SEGMENT_PREFIX}{axis}.") and "revenue" in k.split(".")[3]
+        }
+        by_head: dict[str, list[dict[str, Any]]] = {}
+        for k, ln in t.lines.items():
+            parent = str(ln.get("parent") or "")
+            label = str(ln.get("label") or k)
+            v = t.flow(k, end)
+            if parent in heads or (parent == "" and any(k.startswith(h + ".") for h in heads)):
+                if v is None or "total" in label.lower() or ln.get("style") in ("heading", "ratio"):
+                    continue
+                head = parent or next(h for h in heads if k.startswith(h + "."))
+                by_head.setdefault(head, []).append(
+                    {
+                        "line_id": k,
+                        "label": label,
+                        "value": round(v, 4),
+                        "source": t.sources.get(f"{k}@{end}", ""),
+                    }
+                )
+        for _head, lines in sorted(by_head.items()):
+            total = sum(x["value"] for x in lines)
+            if len(lines) >= 2 and abs(total / rev - 1) <= 0.02:
+                return sorted(lines, key=lambda x: -x["value"])
+    return []
+
+
+DETAIL_STOCKS = (
+    "securities",
+    "receivables",
+    "inventory",
+    "ppe",
+    "goodwill",
+    "intangibles",
+    "payables",
+    "total_assets",
+    "total_liabilities",
+)
+DETAIL_FLOWS = (
+    "cogs",
+    "rd",
+    "sga",
+    "sbc",
+    "pretax_income",
+    "income_tax",
+    "interest_expense",
+    "dividends",
+    "buybacks",
+    "eps_diluted",
+)
+
+
 def base_year(t: HistoryTable, years: int = 5) -> dict[str, Any] | None:
-    """Latest fiscal year: income statement, opening balance sheet and forecast period labels."""
+    """Latest fiscal year: income statement, opening balance sheet (every line the linked model uses) and
+    forecast period labels."""
     if not t.fy_ends:
         return None
     end = t.fy_ends[-1]
@@ -151,4 +319,22 @@ def base_year(t: HistoryTable, years: int = 5) -> dict[str, Any] | None:
     if base["revenue"] is None or equity is None:
         return None
     base["other_net_assets"] = round(equity + base["debt"] - base["cash"] - base["nwc"], 4)
+    # linked three-statement model detail (erw.engine.model3)
+    base["model"] = "linked-v1"
+    for k in DETAIL_STOCKS:
+        base[k] = t.stock(k, end)
+    for k in DETAIL_FLOWS:
+        base[k] = t.flow(k, end)
+    base["other_current_assets"] = _other_ca(t, end)
+    base["other_current_liabilities"] = _other_cl(t, end)
+    segs = segment_lines(t, end)
+    if segs:
+        base["segments"] = segs
+        prior = t.fy_ends[-2] if len(t.fy_ends) > 1 else None
+        growth = {}
+        for sg in segs:
+            v0 = t.flow(sg["line_id"], prior) if prior else None
+            if v0:
+                growth[sg["line_id"]] = round(sg["value"] / v0 - 1, 4)
+        base["segment_growth"] = growth
     return base

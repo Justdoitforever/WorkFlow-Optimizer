@@ -33,3 +33,21 @@
 .erw-in-box { flex: 0 0 116px; }
 .erw-in-box .form-control { text-align: right; font-variant-numeric: tabular-nums; }
 .erw-in-hint { font-size: 11.5px; color: var(--erw-muted); }
+
+/* Linked three-statement model: check strip, settings, input key, statement tabs (theme.css tokens). */
+.erw-fc-checks { display: flex; flex-direction: column; gap: 4px; }
+.erw-fc-check { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.erw-fc-check .erw-pill { display: inline-flex; gap: 6px; align-items: center; min-width: 250px; }
+.erw-fc-years { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.erw-fc-year { display: inline-flex; gap: 2px; align-items: center; font-size: 11.5px; padding: 1px 6px; border-radius: var(--erw-radius-pill); font-variant-numeric: tabular-nums; }
+.erw-fc-year-ok { color: var(--erw-success); background: var(--erw-success-soft); }
+.erw-fc-year-bad { color: var(--erw-danger); background: var(--erw-danger-soft); font-weight: 600; }
+.erw-fc-check-note { font-size: 12px; color: var(--erw-danger); }
+.erw-fc-settings { display: flex; flex-wrap: wrap; gap: 18px; align-items: flex-end; padding: 10px 14px; margin-bottom: 8px; border: 1px solid var(--erw-border); border-radius: var(--erw-radius-sm); background: var(--erw-surface-2); }
+.erw-fc-setting { display: flex; flex-direction: column; gap: 2px; }
+.erw-fc-setting .form-control { width: 130px; text-align: right; }
+.erw-fc-basis .form-check-label { font-size: 13px; }
+.erw-fc-key { display: flex; align-items: center; gap: 8px; }
+.erw-fc-key-input { display: inline-block; width: 14px; height: 14px; border: 1px solid var(--erw-primary); background: var(--erw-primary-soft); border-radius: 2px; flex: 0 0 auto; }
+.erw-fc-table td.erw-fc-actual, .erw-fc-table th.erw-fc-actual { background: var(--erw-surface-2); }
+.erw-fc-sched-title { font-family: var(--erw-serif); font-size: 14px; margin: 10px 0 4px; color: var(--erw-ink); }

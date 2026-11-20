@@ -91,7 +91,9 @@ def test_driver_slider_sets_every_year_and_recomputes(payload):
     capex = next(a for a in out["assumptions"] if a["case"] == "base" and a["driver"] == "capex_pct")
     assert set(capex["values"].values()) == {0.05}
     st = out["statements"]["base"]
-    assert st["cash_flow"]["capex"][1] == pytest.approx(st["income_statement"]["revenue"][1] * 0.05, abs=0.01)
+    assert -st["cash_flow"]["capex"][1] == pytest.approx(
+        st["income_statement"]["revenue"][1] * 0.05, abs=0.01
+    )
     assert disc.read(out, "base")["capex_pct"] == 0.05
     upside = next(a for a in out["assumptions"] if a["case"] == "upside" and a["driver"] == "capex_pct")
     assert set(upside["values"].values()) != {0.05}  # other cases untouched

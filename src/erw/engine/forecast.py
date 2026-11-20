@@ -1,52 +1,90 @@
-"""Driver-based, integrated forecast (blueprint 4.1-4.3, 4.5).
+"""Driver-based, fully linked three-statement forecast (blueprint 4.1-4.3, 4.5).
 
-Drivers per forecast year and case -> income statement, cash flow and balance sheet, plus unlevered
-free cash flow for Stage 5. Everything is recomputed from ``schedules.base`` (the reported base year)
-and ``assumptions``; ``recalc`` writes ``statements`` and ``model_checks`` and flags assumptions far
-outside history. The Stage 4 approval rule recomputes too, so stale statements cannot be approved.
+Drivers per forecast year and case -> income statement, balance sheet, cash flow statement and schedules
+(``erw.engine.model3``), plus unlevered free cash flow, net debt and diluted shares for Stage 5.
+Everything is recomputed from ``schedules.base`` (the reported base year), ``schedules.settings`` and
+``assumptions``; ``recalc`` writes ``statements`` and ``model_checks`` and flags assumptions far outside
+history. The Stage 4 approval rule recomputes too, so stale statements cannot be approved.
 
-Balance sheet (simplified, always balances by construction and is checked anyway):
-    cash + net working capital + other net operating assets = debt + equity
-    other net assets roll forward with capex - D&A; debt is held flat; equity with net income - payout.
+Older payloads keep working: a base without the linked-model detail maps onto the same lines
+(``model3.opening``), and older drivers (``opex_pct``, ``da_pct``, ``nwc_pct``, ``payout_pct``) are used
+whenever the detailed ones (R&D / SG&A %, depreciation % PP&E, DSO / DIO / DPO, dividends / buybacks %)
+are absent.
 """
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
-# driver -> (label, kind) ; kind drives display and outlier tolerance
-DRIVERS: dict[str, tuple[str, str]] = {
-    "revenue_growth": ("Revenue growth", "growth"),
-    "gross_margin": ("Gross margin", "margin"),
-    "opex_pct": ("Operating expenses % revenue", "margin"),
-    "ebit_margin": ("Operating margin", "margin"),
-    "tax_rate": ("Tax rate", "rate"),
-    "da_pct": ("D&A % revenue", "rate"),
-    "capex_pct": ("Capex % revenue", "rate"),
-    "nwc_pct": ("Net working capital % revenue", "rate"),
-    "payout_pct": ("Buybacks + dividends % net income", "payout"),
-    "debt_rate": ("Interest rate on debt", "rate"),
-    "cash_yield": ("Interest earned on cash", "rate"),
-}
-TOLERANCE = {"growth": 0.10, "margin": 0.05, "rate": 0.03, "payout": 0.25}
-COMMON = [
-    "revenue_growth",
-    "tax_rate",
-    "da_pct",
-    "capex_pct",
-    "nwc_pct",
-    "payout_pct",
-    "debt_rate",
-    "cash_yield",
-]
+from erw.engine import model3
+
+DRIVERS: dict[str, tuple[str, str]] = {k: (s.label, s.kind) for k, s in model3.DRIVER_SPECS.items()}
+# outlier tolerance beyond the historical range, per kind (days in days, the rest in fraction points)
+TOLERANCE = {"growth": 0.10, "margin": 0.05, "rate": 0.03, "payout": 0.25, "days": 20.0}
 TERMINAL_GROWTH = 0.03
 CASES = ("base", "upside", "downside")
+# alternatives: the first group whose drivers are all present drives that part of the model
+GROUPS: dict[str, list[list[str]]] = {
+    "revenue": [["revenue_growth"]],  # or every segment's growth (see complete())
+    "margin": [["gross_margin", "rd_pct", "sga_pct"], ["gross_margin", "opex_pct"], ["ebit_margin"]],
+    "tax": [["tax_rate"]],
+    "capex": [["capex_pct"]],
+    "da": [["dep_rate"], ["da_pct"]],
+    "working_capital": [["dso", "dio", "dpo"], ["nwc_pct"]],
+    "payout": [["dividend_pct", "buyback_pct"], ["payout_pct"]],
+    "interest": [["debt_rate", "cash_yield"]],
+}
+
+
+def detailed(base: dict[str, Any]) -> bool:
+    return model3.is_detailed(base)
 
 
 def required_drivers(base: dict[str, Any]) -> list[str]:
-    """Gross margin + opex when the company reports gross profit, else operating margin."""
-    margin = ["gross_margin", "opex_pct"] if base.get("gross_profit") is not None else ["ebit_margin"]
-    return COMMON[:1] + margin + COMMON[1:]
+    """The drivers the model is built from for this base year, in display order (what the agent proposes).
+
+    Detailed bases get one driver per forecast line (segments, R&D / SG&A, SBC, PP&E and intangibles,
+    days, debt schedule, dividends and buybacks, shares); older bases the original summary drivers."""
+    has = lambda k: base.get(k) is not None  # noqa: E731
+    gross = has("gross_profit")
+    out: list[str] = [f"{model3.SEG_PREFIX}{s['line_id']}" for s in model3.base_segments(base)]
+    out.append("revenue_growth")
+    if not detailed(base):
+        margin = ["gross_margin", "opex_pct"] if gross else ["ebit_margin"]
+        return [
+            "revenue_growth",
+            *margin,
+            "tax_rate",
+            "da_pct",
+            "capex_pct",
+            "nwc_pct",
+            "payout_pct",
+            "debt_rate",
+            "cash_yield",
+        ]
+    if gross:
+        out.append("gross_margin")
+        if has("rd") and has("sga"):
+            out += ["rd_pct", "sga_pct", "other_opex_pct"]
+        else:
+            out.append("opex_pct")
+    else:
+        out.append("ebit_margin")
+    out += ["sbc_pct", "tax_rate", "capex_pct"]
+    out += ["dep_rate"] if has("ppe") else ["da_pct"]
+    if base.get("intangibles"):
+        out.append("amort_rate")
+    if any(has(k) for k in ("receivables", "inventory", "payables")):
+        out += ["dso", "dio", "dpo"]
+        if base.get("other_current_assets") is not None:
+            out += ["other_ca_pct", "other_cl_pct"]
+    else:
+        out.append("nwc_pct")
+    out += ["debt_rate", "cash_yield", "debt_issuance", "debt_repayment", "dividend_pct", "buyback_pct"]
+    if base.get("diluted_shares"):
+        out += ["buyback_price", "dilution_pct"]
+    return out
 
 
 # ------------------------------------------------------------------ default assumptions
@@ -54,36 +92,96 @@ def _clip(v: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, v))
 
 
-def _rate(rates: dict[str, Any], name: str, default: float, lo: float, hi: float, key: str = "avg3") -> float:
-    r = rates.get(name)
-    return round(_clip(r[key], lo, hi), 4) if r else default
+# driver -> (fallback, lo, hi, history key: avg3 | last)
+DEFAULTS: dict[str, tuple[float, float, float, str]] = {
+    "gross_margin": (0.40, 0.0, 0.95, "avg3"),
+    "opex_pct": (0.20, 0.0, 0.9, "avg3"),
+    "rd_pct": (0.10, 0.0, 0.6, "avg3"),
+    "sga_pct": (0.10, 0.0, 0.6, "avg3"),
+    "other_opex_pct": (0.0, -0.2, 0.5, "avg3"),
+    "ebit_margin": (0.10, -0.5, 0.8, "avg3"),
+    "sbc_pct": (0.0, 0.0, 0.4, "avg3"),
+    "tax_rate": (0.21, 0.0, 0.35, "avg3"),
+    "da_pct": (0.03, 0.0, 0.3, "avg3"),
+    "capex_pct": (0.04, 0.0, 0.4, "avg3"),
+    "dep_rate": (0.15, 0.0, 0.6, "avg3"),
+    "amort_rate": (0.20, 0.0, 0.6, "avg3"),
+    "dso": (45.0, 0.0, 365.0, "avg3"),
+    "dio": (60.0, 0.0, 730.0, "avg3"),
+    "dpo": (45.0, 0.0, 365.0, "avg3"),
+    "other_ca_pct": (0.03, -0.5, 1.0, "last"),
+    "other_cl_pct": (0.08, -0.5, 1.0, "last"),
+    "nwc_pct": (0.10, -0.5, 1.0, "last"),
+    "payout_pct": (0.0, 0.0, 1.5, "avg3"),
+    "dividend_pct": (0.0, 0.0, 1.5, "avg3"),
+    "buyback_pct": (0.0, 0.0, 1.5, "avg3"),
+    "debt_rate": (0.045, 0.0, 0.15, "avg3"),
+    "cash_yield": (0.03, 0.0, 0.10, "avg3"),
+}
+DEFAULT_NOTES = {
+    "debt_rate": "Default 4.5% on opening debt (no interest expense in the history).",
+    "cash_yield": "Default 3% on opening cash and marketable securities.",
+    "debt_issuance": "No new debt by default: add planned issuance ($M).",
+    "debt_repayment": "No repayment by default: add scheduled maturities ($M).",
+    "dilution_pct": "New shares from stock compensation, % of opening shares.",
+}
+
+
+def default_value(driver: str, base: dict[str, Any], rates: dict[str, Any]) -> tuple[float, str]:
+    """(default value, how it was set) for a flat driver."""
+    if driver in ("debt_issuance", "debt_repayment"):
+        return 0.0, "Default: none"
+    if driver == "buyback_price":
+        eps = base.get("eps_diluted")
+        if not eps and base.get("net_income") and base.get("diluted_shares"):
+            eps = base["net_income"] / base["diluted_shares"]
+        if eps and eps > 0:
+            return round(eps * 30, 2), "Placeholder 30x last diluted EPS: replace with the share price"
+        eq, sh = base.get("equity"), base.get("diluted_shares")
+        if eq and sh:
+            return round(max(eq / sh, 0.01) * 3, 2), "Placeholder 3x book value per share: replace"
+        return 0.0, "No share data"
+    if driver == "dilution_pct":
+        r = rates.get("share_change")
+        if r:
+            # net change = issuance - buybacks; gross issuance is at least the net increase
+            return round(_clip(max(r["avg3"], 0.0) + 0.005, 0.0, 0.05), 4), "3-yr net share change + 0.5%"
+        return 0.01, "Default 1%"
+    fallback, lo, hi, key = DEFAULTS.get(driver, (0.0, -1e9, 1e9, "avg3"))
+    hist = rates.get(driver)
+    if hist:
+        years = hist.get("years") or []
+        span = f"{years[0]}-{years[-1]}" if len(years) > 1 else (years[0] if years else "")
+        method = f"3-yr average ({span})" if key == "avg3" else f"Last year ({list(hist['by_year'])[-1]})"
+        v = _clip(hist[key], lo, hi)
+        if v != hist[key]:
+            method += f", capped to {lo:g}..{hi:g}"
+        return round(v, 4), method
+    return fallback, "Default (no history)"
+
+
+def _growth_path(g0: float, n: int) -> list[float]:
+    return [round(g0 + (TERMINAL_GROWTH - g0) * (i + 1) / n, 4) for i in range(n)]
+
+
+def _segment_growth(base: dict[str, Any], rates: dict[str, Any], g_total: float) -> dict[str, float]:
+    """Each segment's last-year growth (from the history table rates), else total growth."""
+    out = {}
+    for s in model3.base_segments(base):
+        r = (base.get("segment_growth") or {}).get(s["line_id"])
+        out[s["line_id"]] = _clip(float(r), -0.5, 1.5) if isinstance(r, (int, float)) else g_total
+    return out
 
 
 def default_cases(base: dict[str, Any], rates: dict[str, Any]) -> list[dict[str, Any]]:
     """Base, upside and downside assumption sets anchored on history. Starting points, not views:
-    growth fades from the last reported year to 3% by year 5; margins and ratios use the 3-year average."""
+    growth fades from the last reported year to 3% by the final year; ratios use the 3-year average (or
+    last year where noted), each with the method shown."""
     periods: list[str] = base["periods"]
     n = len(periods)
-    g0 = _rate(rates, "revenue_growth", 0.05, -0.20, 0.50, key="last")
-    growth = [round(g0 + (TERMINAL_GROWTH - g0) * (i + 1) / n, 4) for i in range(n)]
-    flat = {
-        "gross_margin": _rate(rates, "gross_margin", 0.40, 0.0, 0.95),
-        "opex_pct": _rate(rates, "opex_pct", 0.20, 0.0, 0.9),
-        "ebit_margin": _rate(rates, "ebit_margin", 0.10, -0.5, 0.8),
-        "tax_rate": _rate(rates, "tax_rate", 0.21, 0.0, 0.35),
-        "da_pct": _rate(rates, "da_pct", 0.03, 0.0, 0.3),
-        "capex_pct": _rate(rates, "capex_pct", 0.04, 0.0, 0.4),
-        "nwc_pct": _rate(rates, "nwc_pct", 0.10, -0.5, 1.0, key="last"),
-        "payout_pct": _rate(rates, "payout_pct", 0.0, 0.0, 1.5),
-        "debt_rate": 0.045,
-        "cash_yield": 0.03,
-    }
-    why = {
-        "revenue_growth": f"Last reported growth {g0:.1%} fading to {TERMINAL_GROWTH:.0%} by {periods[-1]}. "
-        "Replace with guidance and your driver build (units x price, subscribers x ARPU, ...).",
-        "debt_rate": "Default 4.5% on debt held flat.",
-        "cash_yield": "Default 3% earned on cash.",
-    }
+    g0 = _clip(rates["revenue_growth"]["last"], -0.20, 0.50) if rates.get("revenue_growth") else 0.05
+    growth = _growth_path(g0, n)
+    seg_g = _segment_growth(base, rates, g0)
     margin_key = "gross_margin" if base.get("gross_profit") is not None else "ebit_margin"
     shifts = {
         "base": ([0.0] * n, 0.0, "Base case: history-anchored defaults."),
@@ -101,24 +199,41 @@ def default_cases(base: dict[str, Any], rates: dict[str, Any]) -> list[dict[str,
     out: list[dict[str, Any]] = []
     for case, (g_shift, m_shift, case_note) in shifts.items():
         for driver in required_drivers(base):
+            hist = rates.get(driver)
             if driver == "revenue_growth":
                 vals = [round(g + s, 4) for g, s in zip(growth, g_shift, strict=True)]
+                method = f"Last year's growth {g0:.1%} fading to {TERMINAL_GROWTH:.0%}"
+                why = (
+                    f"Last reported growth {g0:.1%} fading to {TERMINAL_GROWTH:.0%} by {periods[-1]}. "
+                    "Replace with guidance and your driver build (units x price, subscribers x ARPU, ...)."
+                )
+            elif driver.startswith(model3.SEG_PREFIX):
+                sg = seg_g.get(driver.removeprefix(model3.SEG_PREFIX), g0)
+                vals = [round(g + s, 4) for g, s in zip(_growth_path(sg, n), g_shift, strict=True)]
+                method = f"Segment's last growth {sg:.1%} fading to {TERMINAL_GROWTH:.0%}"
+                why = f"{model3.spec(driver, base).label}: {method}."
             else:
-                v = flat[driver] + (m_shift if driver == margin_key else 0.0)
+                v, method = default_value(driver, base, rates)
+                v += m_shift if driver == margin_key else 0.0
                 vals = [round(v, 4)] * n
-            hist = rates.get(driver)
-            basis = (
-                f"History {hist['min']:.1%} to {hist['max']:.1%}, "
-                f"3-yr avg {hist['avg3']:.1%}, last {hist['last']:.1%}."
-                if hist
-                else "No reported history for this driver: default."
-            )
+                why = DEFAULT_NOTES.get(driver, "")
+            kind = model3.spec(driver, base).kind
+            if hist and kind != "days":
+                basis = (
+                    f"History {hist['min']:.1%} to {hist['max']:.1%}, "
+                    f"3-yr avg {hist['avg3']:.1%}, last {hist['last']:.1%}."
+                )
+            elif hist:
+                basis = f"History {hist['min']:.0f} to {hist['max']:.0f} days, 3-yr avg {hist['avg3']:.0f}."
+            else:
+                basis = "" if driver.startswith(model3.SEG_PREFIX) else "No reported history for this driver."
             out.append(
                 {
                     "driver": driver,
                     "case": case,
                     "values": dict(zip(periods, vals, strict=True)),
-                    "rationale": " ".join(x for x in (case_note, why.get(driver, ""), basis) if x),
+                    "rationale": " ".join(x for x in (case_note, why, basis) if x),
+                    "method": method,
                     "evidence_ids": [],
                     "is_outlier": False,
                     "outlier_justification": "",
@@ -128,134 +243,45 @@ def default_cases(base: dict[str, Any], rates: dict[str, Any]) -> list[dict[str,
 
 
 # ------------------------------------------------------------------ projection
-def _r(v: float) -> float:
-    return round(v, 2)
+def settings_of(payload_or_schedules: dict[str, Any]) -> dict[str, Any]:
+    sched = payload_or_schedules.get("schedules", payload_or_schedules) or {}
+    return {**model3.DEFAULT_SETTINGS, **(sched.get("settings") or {})}
 
 
-def project(base: dict[str, Any], drivers: dict[str, dict[str, float]]) -> dict[str, Any]:
+def project(
+    base: dict[str, Any], drivers: dict[str, dict[str, float]], settings: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """One case. ``drivers``: driver -> period -> value. Returns statements with the base year first."""
-    periods: list[str] = base["periods"]
-    use_gross = "gross_margin" in drivers
-    rev, cash, debt = base["revenue"], base["cash"], base["debt"]
-    equity, nwc, other = base["equity"], base["nwc"], base["other_net_assets"]
-    cols = [base["label"], *periods]
-    inc: dict[str, list[float | None]] = {
-        k: []
-        for k in (
-            "revenue",
-            "gross_profit",
-            "operating_expenses",
-            "operating_income",
-            "net_interest",
-            "pretax_income",
-            "income_tax",
-            "net_income",
-        )
-    }
-    cf: dict[str, list[float | None]] = {
-        k: []
-        for k in (
-            "net_income",
-            "da",
-            "change_nwc",
-            "cash_from_operations",
-            "capex",
-            "payout",
-            "net_change_cash",
-        )
-    }
-    bs: dict[str, list[float | None]] = {
-        k: []
-        for k in ("cash", "net_working_capital", "other_net_assets", "total_net_assets", "debt", "equity")
-    }
-    fcf: list[float | None] = []
-    # base year (reported) column
-    for k, v in (
-        ("revenue", rev),
-        ("gross_profit", base.get("gross_profit")),
-        ("operating_income", base.get("operating_income")),
-        ("net_income", base.get("net_income")),
-    ):
-        inc[k].append(v)
-    gp0, oi0 = base.get("gross_profit"), base.get("operating_income")
-    inc["operating_expenses"].append(_r(gp0 - oi0) if gp0 is not None and oi0 is not None else None)
-    for k in ("net_interest", "pretax_income", "income_tax"):
-        inc[k].append(None)
-    for k in cf:
-        cf[k].append(base.get(k) if k in ("net_income", "da", "capex") else None)
-    for k, v in (
-        ("cash", cash),
-        ("net_working_capital", nwc),
-        ("other_net_assets", other),
-        ("total_net_assets", cash + nwc + other),
-        ("debt", debt),
-        ("equity", equity),
-    ):
-        bs[k].append(_r(v))
-    fcf.append(None)
-    for p in periods:
-        d = {k: v.get(p, 0.0) for k, v in drivers.items()}
-        prev_rev, prev_cash, prev_nwc = rev, cash, nwc
-        rev = prev_rev * (1 + d.get("revenue_growth", 0.0))
-        if use_gross:
-            gp = rev * d.get("gross_margin", 0.0)
-            opex = rev * d.get("opex_pct", 0.0)
-            ebit = gp - opex
-        else:
-            gp, ebit = None, rev * d.get("ebit_margin", 0.0)
-            opex = None
-        da, capex = rev * d.get("da_pct", 0.0), rev * d.get("capex_pct", 0.0)
-        net_interest = prev_cash * d.get("cash_yield", 0.0) - debt * d.get("debt_rate", 0.0)
-        pretax = ebit + net_interest
-        tax = max(pretax, 0.0) * d.get("tax_rate", 0.0)
-        ni = pretax - tax
-        nwc = rev * d.get("nwc_pct", 0.0)
-        dnwc = nwc - prev_nwc
-        cfo = ni + da - dnwc
-        payout = max(ni, 0.0) * d.get("payout_pct", 0.0)
-        cash = prev_cash + cfo - capex - payout
-        other = other + capex - da
-        equity = equity + ni - payout
-        nopat = ebit * (1 - d.get("tax_rate", 0.0))
-        for k, v in (
-            ("revenue", rev),
-            ("gross_profit", gp),
-            ("operating_expenses", opex),
-            ("operating_income", ebit),
-            ("net_interest", net_interest),
-            ("pretax_income", pretax),
-            ("income_tax", tax),
-            ("net_income", ni),
-        ):
-            inc[k].append(None if v is None else _r(v))
-        for k, v in (
-            ("net_income", ni),
-            ("da", da),
-            ("change_nwc", dnwc),
-            ("cash_from_operations", cfo),
-            ("capex", capex),
-            ("payout", payout),
-            ("net_change_cash", cash - prev_cash),
-        ):
-            cf[k].append(_r(v))
-        for k, v in (
-            ("cash", cash),
-            ("net_working_capital", nwc),
-            ("other_net_assets", other),
-            ("total_net_assets", cash + nwc + other),
-            ("debt", debt),
-            ("equity", equity),
-        ):
-            bs[k].append(_r(v))
-        fcf.append(_r(nopat + da - capex - dnwc))
-    return {
-        "periods": cols,
-        "units": "$ millions",
-        "income_statement": inc,
-        "cash_flow": cf,
-        "balance_sheet": bs,
-        "unlevered_fcf": fcf,
-    }
+    return model3.project(base, drivers, settings)
+
+
+def can_project(base: dict[str, Any], drivers: dict[str, dict[str, float]]) -> bool:
+    """Revenue and a margin are enough to project; everything else defaults to zero / held flat."""
+    revenue = "revenue_growth" in drivers or model3.segments_active(base, drivers)
+    margin = ("gross_margin" in drivers) or ("ebit_margin" in drivers)
+    return revenue and margin
+
+
+def scale_growth(drivers: dict[str, dict[str, float]], k: float) -> dict[str, dict[str, float]]:
+    """Copy with every revenue growth driver (total and segments) multiplied by ``k``."""
+    d = copy.deepcopy(drivers)
+    for key in d:
+        if key == "revenue_growth" or key.startswith(model3.SEG_PREFIX):
+            d[key] = {p: v * k for p, v in d[key].items()}
+    return d
+
+
+def shift_margin(drivers: dict[str, dict[str, float]], dm: float) -> dict[str, dict[str, float]]:
+    """Copy with the operating margin shifted by ``dm`` (decimal points) through the cost driver in use."""
+    d = copy.deepcopy(drivers)
+    if "gross_margin" not in d:
+        key, sign = "ebit_margin", 1.0
+    elif "sga_pct" in d:
+        key, sign = "sga_pct", -1.0
+    else:
+        key, sign = "opex_pct", -1.0
+    d[key] = {p: v + sign * dm for p, v in d.get(key, {}).items()} or d.get(key, {})
+    return d
 
 
 # ------------------------------------------------------------------ checks + recalc
@@ -263,51 +289,40 @@ def _drivers_by_case(assumptions: list[dict[str, Any]]) -> dict[str, dict[str, d
     out: dict[str, dict[str, dict[str, float]]] = {}
     for a in assumptions:
         out.setdefault(a.get("case", "base"), {})[a["driver"]] = {
-            k: float(v) for k, v in a.get("values", {}).items()
+            k: float(v) for k, v in a.get("values", {}).items() if isinstance(v, (int, float))
         }
     return out
+
+
+def complete(base: dict[str, Any], drivers: dict[str, dict[str, float]]) -> bool:
+    """Every part of the model has a driver for every year (one of each group's alternatives)."""
+    periods = base["periods"]
+
+    def full(keys: list[str]) -> bool:
+        return all(all(p in drivers.get(k, {}) for p in periods) for k in keys)
+
+    for name, alternatives in GROUPS.items():
+        if name == "revenue":
+            segs = [f"{model3.SEG_PREFIX}{s['line_id']}" for s in model3.base_segments(base)]
+            if not (full(["revenue_growth"]) or (segs and full(segs))):
+                return False
+            continue
+        if not any(full(a) for a in alternatives):
+            return False
+    return True
 
 
 def model_checks(
     base: dict[str, Any], by_case: dict[str, dict[str, dict[str, float]]], statements: dict[str, Any]
 ) -> dict[str, bool]:
-    need = required_drivers(base)
-    periods = base["periods"]
-    complete = (
-        bool(by_case)
+    ok = {
+        "all_drivers_complete": bool(by_case)
         and "base" in by_case
-        and all(all(p in drivers.get(k, {}) for k in need for p in periods) for drivers in by_case.values())
-    )
-    balances = ties = fcf_ok = no_negative_cash = True
-    for case, st in statements.items():
-        bs, cf, inc = st["balance_sheet"], st["cash_flow"], st["income_statement"]
-        d = by_case[case]
-        for i in range(1, len(st["periods"])):
-            assets = bs["cash"][i] + bs["net_working_capital"][i] + bs["other_net_assets"][i]
-            balances &= abs(assets - bs["debt"][i] - bs["equity"][i]) < 1.0
-            ties &= abs(bs["cash"][i] - bs["cash"][i - 1] - cf["net_change_cash"][i]) < 1.0
-            ties &= (
-                abs(
-                    cf["cash_from_operations"][i]
-                    - cf["capex"][i]
-                    - cf["payout"][i]
-                    - cf["net_change_cash"][i]
-                )
-                < 1.0
-            )
-            p = st["periods"][i]
-            nopat = inc["operating_income"][i] * (1 - d.get("tax_rate", {}).get(p, 0.0))
-            fcf_ok &= (
-                abs(nopat + cf["da"][i] - cf["capex"][i] - cf["change_nwc"][i] - st["unlevered_fcf"][i]) < 1.0
-            )
-            no_negative_cash &= bs["cash"][i] >= 0
-    return {
-        "all_drivers_complete": complete,
-        "balance_sheet_balances": balances,
-        "cash_roll_forward_ties": ties,
-        "fcf_reconciles": fcf_ok,
-        "cash_never_negative": no_negative_cash,
+        and all(complete(base, d) for d in by_case.values())
     }
+    for name in model3.CHECKS:
+        ok[name] = all(all(st.get("checks", {}).get(name, [True])) for st in statements.values())
+    return ok
 
 
 def flag_outliers(assumptions: list[dict[str, Any]], rates: dict[str, Any]) -> list[dict[str, Any]]:
@@ -316,13 +331,37 @@ def flag_outliers(assumptions: list[dict[str, Any]], rates: dict[str, Any]) -> l
         a = dict(a)
         hist = rates.get(a["driver"])
         kind = DRIVERS.get(a["driver"], ("", "rate"))[1]
-        if hist:
+        if hist and kind in TOLERANCE:
             low = min(hist["min"], TERMINAL_GROWTH) if kind == "growth" else hist["min"]  # fading is normal
             lo, hi = low - TOLERANCE[kind], hist["max"] + TOLERANCE[kind]
-            a["is_outlier"] = any(not (lo <= float(v) <= hi) for v in a.get("values", {}).values())
+            a["is_outlier"] = any(
+                not (lo <= float(v) <= hi)
+                for v in a.get("values", {}).values()
+                if isinstance(v, (int, float))
+            )
         else:
             a["is_outlier"] = False
         out.append(a)
+    return out
+
+
+def with_years(payload: dict[str, Any], years: int) -> dict[str, Any]:
+    """Payload with ``years`` forecast years: new years copy each driver's last value; growth for added
+    years holds the final rate. Settings record the choice."""
+    out = copy.deepcopy(payload)
+    sched = out.setdefault("schedules", {})
+    base = sched.get("base")
+    if not base:
+        return out
+    years = max(1, min(int(years), 15))
+    first = int(str(base["fy_end"])[:4]) if base.get("fy_end") else int(base["periods"][0][2:6]) - 1
+    periods = [f"FY{first + i}E" for i in range(1, years + 1)]
+    base["periods"] = periods
+    for a in out.get("assumptions") or []:
+        vals = a.get("values") or {}
+        last = next((vals[p] for p in reversed(sorted(vals)) if isinstance(vals[p], (int, float))), None)
+        a["values"] = {p: vals.get(p, last) for p in periods if vals.get(p, last) is not None}
+    sched["settings"] = {**(sched.get("settings") or {}), "years": years}
     return out
 
 
@@ -337,9 +376,11 @@ def recalc(payload: dict[str, Any]) -> dict[str, Any]:
     rates = schedules.get("base_rates") or {}
     assumptions = flag_outliers(list(out.get("assumptions") or []), rates)
     by_case = _drivers_by_case(assumptions)
-    need = required_drivers(base)
+    settings = settings_of(schedules)
     statements = {
-        case: project(base, drivers) for case, drivers in by_case.items() if all(k in drivers for k in need)
+        case: project(base, drivers, settings)
+        for case, drivers in by_case.items()
+        if can_project(base, drivers)
     }
     out["assumptions"] = assumptions
     out["statements"] = statements

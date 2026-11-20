@@ -77,7 +77,7 @@ SPECS: list[InputSpec] = [
         0,
         80,
         0.5,
-        help="R&D + SG&A. Operating margin = gross margin - opex.",
+        help="R&D + SG&A + other. Moving it scales each line; set lines one by one in the grid.",
     ),
     InputSpec(
         "ebit_margin",
@@ -88,7 +88,28 @@ SPECS: list[InputSpec] = [
         0.5,
         help="Used when the company does not report gross profit.",
     ),
+    InputSpec(
+        "sbc_pct",
+        "Stock-based compensation % revenue",
+        "margins",
+        0,
+        30,
+        0.25,
+        help="Inside the costs above; added back in cash from operations, credited to paid-in capital.",
+    ),
     InputSpec("capex_pct", "Capex % revenue", "reinvestment", 0, 30, 0.25),
+    InputSpec(
+        "dep_rate",
+        "Depreciation % opening PP&E",
+        "reinvestment",
+        0,
+        60,
+        0.5,
+        help="PP&E roll-forward: closing = opening + capex - depreciation.",
+    ),
+    InputSpec("dso", "Receivable days (DSO)", "reinvestment", 0, 180, 1, scale=1.0, unit="days"),
+    InputSpec("dio", "Inventory days (DIO)", "reinvestment", 0, 365, 1, scale=1.0, unit="days"),
+    InputSpec("dpo", "Payable days (DPO)", "reinvestment", 0, 180, 1, scale=1.0, unit="days"),
     InputSpec(
         "da_pct",
         "D&A % revenue",
@@ -145,14 +166,24 @@ DRIVER_KEYS = (
     "gross_margin",
     "opex_pct",
     "ebit_margin",
+    "sbc_pct",
     "capex_pct",
+    "dep_rate",
     "da_pct",
+    "dso",
+    "dio",
+    "dpo",
     "nwc_pct",
     "tax_rate",
     "payout_pct",
     "debt_rate",
     "cash_yield",
 )
+# A summary slider over detailed drivers: reading sums them; writing scales each in proportion
+COMPOSITE = {
+    "opex_pct": ("rd_pct", "sga_pct", "other_opex_pct"),
+    "payout_pct": ("dividend_pct", "buyback_pct"),
+}
 # Discount-rate and terminal keys: Stage 5 inputs, read here only from older forecasts
 DISCOUNT_KEYS = (
     "risk_free",
@@ -282,7 +313,9 @@ def available(payload: dict[str, Any]) -> set[str]:
     base = (payload.get("schedules") or {}).get("base") or {}
     keys = {"weight_base", "weight_upside", "weight_downside"}
     if base:
-        keys |= {"growth_y1", "growth_final"} | (set(required_drivers(base)) & set(DRIVER_KEYS))
+        need = set(required_drivers(base))
+        keys |= {"growth_y1", "growth_final"} | (need & set(DRIVER_KEYS))
+        keys |= {k for k, parts in COMPOSITE.items() if need & set(parts)}
     return keys
 
 
@@ -295,14 +328,26 @@ def read(payload: dict[str, Any], case: str) -> dict[str, float | None]:
     if periods and growth:
         out["growth_y1"] = growth.get(periods[0])
         out["growth_final"] = growth.get(periods[-1])
+    growth_keys = [k for k in vals if k.startswith("seg:")]
+    if periods and growth_keys and not growth:
+        out["growth_y1"] = _blend(vals, growth_keys, periods[0])
+        out["growth_final"] = _blend(vals, growth_keys, periods[-1])
     for k in DRIVER_KEYS:
         v = vals.get(k) or {}
-        if periods and v:
+        parts = [p for p in COMPOSITE.get(k, ()) if p in vals]
+        if periods and parts:
+            out[k] = round(sum((vals[p] or {}).get(periods[0]) or 0.0 for p in parts), 6)
+        elif periods and v:
             out[k] = v.get(periods[0])
     weights = payload.get("case_weights") or DEFAULT_WEIGHTS
     for c in CASES:
         out[f"weight_{c}"] = weights.get(c, 0.0)
     return out
+
+
+def _blend(vals: dict[str, dict[str, float]], keys: list[str], period: str) -> float | None:
+    got = [float(v) for k in keys if isinstance(v := vals[k].get(period), (int, float))]
+    return round(sum(got) / len(got), 6) if got else None
 
 
 def write(payload: dict[str, Any], case: str, key: str, value: float | None) -> dict[str, Any]:
@@ -317,7 +362,22 @@ def write(payload: dict[str, Any], case: str, key: str, value: float | None) -> 
         yn = value if key == "growth_final" else (cur["growth_final"] or 0.0)
         n = len(periods)
         path = {p: round(y1 + (yn - y1) * (i / (n - 1) if n > 1 else 0.0), 6) for i, p in enumerate(periods)}
+        # segment models: every segment follows the same path (fine-tune segments in the grid)
+        for seg in [k for k in _case_values(out, case) if k.startswith("seg:")]:
+            out = _set_driver(out, case, seg, dict(path))
         return _set_driver(out, case, "revenue_growth", path)
+    vals = _case_values(out, case)
+    parts = [p for p in COMPOSITE.get(key, ()) if p in vals]
+    if parts and value is not None:
+        for p in periods:
+            now: dict[str, float] = {k: float((vals[k] or {}).get(p) or 0.0) for k in parts}
+            total = sum(now.values())
+            for k in parts:
+                share = now[k] / total if total else (1.0 if k == parts[0] else 0.0)
+                vals[k] = {**(vals[k] or {}), p: round(value * share, 6)}
+        for k in parts:
+            out = _set_driver(out, case, k, vals[k])
+        return out
     if key in DRIVER_KEYS and value is not None:
         return _set_driver(out, case, key, {p: value for p in periods})
     if key.startswith("weight_") and value is not None:
@@ -357,6 +417,11 @@ def history_hint(payload: dict[str, Any], key: str) -> str:
     driver = "revenue_growth" if key in ("growth_y1", "growth_final") else key
     if driver in rates_:
         r = rates_[driver]
+        if SPEC.get(key) and SPEC[key].unit == "days":
+            return (
+                f"History: 3-yr avg {r['avg3']:.0f}, last {r['last']:.0f}, "
+                f"range {r['min']:.0f} to {r['max']:.0f} days"
+            )
         return (
             f"History: 3-yr avg {r['avg3']:.1%}, last {r['last']:.1%}, range {r['min']:.1%} to {r['max']:.1%}"
         )
