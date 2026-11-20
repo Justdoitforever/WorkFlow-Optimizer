@@ -29,6 +29,7 @@ from typing import Any
 import dash_bootstrap_components as dbc
 from dash import dcc, html
 
+from app.components.stage_info import info_pills
 from erw.domain.models import ClaimType, StageId, StageOutput, Status
 from erw.domain.stages import STAGES
 
@@ -152,15 +153,7 @@ def panel(stage: StageId, work_area: Any = None) -> html.Div:
                     [
                         html.H2(spec.title, className="erw-stage-title"),
                         html.Div(spec.summary, className="erw-muted"),
-                        html.Div(
-                            [
-                                html.Span([html.B("Inputs"), spec.fields_in], className="erw-chip"),
-                                html.Span(
-                                    [html.B("Approval rule"), spec.approval_rule], className="erw-chip"
-                                ),
-                            ],
-                            className="erw-chips",
-                        ),
+                        info_pills(spec),  # Inputs / Approval rule: details in a popover on click
                     ]
                 ),
                 html.Div(

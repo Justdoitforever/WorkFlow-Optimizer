@@ -1,0 +1,14 @@
+/* Stage header info pills (app/components/stage_info.py): details only on click. */
+.erw-info-pills { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.erw-info-pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 9px; border-radius: 999px;
+  border: 1px solid var(--erw-border); background: var(--erw-surface-2); color: var(--erw-text);
+  font-size: 12px; font-weight: 600; cursor: pointer; line-height: 1.6;
+}
+.erw-info-pill i { color: var(--erw-muted); font-size: 12px; }
+.erw-info-pill:hover { border-color: var(--erw-border-strong); background: var(--erw-surface); }
+.erw-info-pill:focus-visible { outline: 2px solid var(--erw-primary); outline-offset: 2px; }
+.erw-info-caret { font-size: 10px !important; }
+.erw-info-popover { max-width: 380px; font-size: 13px; border-color: var(--erw-border); box-shadow: var(--erw-shadow); }
+.erw-info-popover .popover-header { font-size: 12px; font-weight: 600; color: var(--erw-ink); background: var(--erw-surface-2); }
+.erw-info-popover .popover-body { color: var(--erw-text); line-height: 1.5; }
