@@ -1,0 +1,201 @@
+# Company-first KPIs, with industry knowledge as a per-segment library
+
+Status: design, 2026-11-20. Nothing here is built yet beyond what "What exists" lists.
+Rule it serves (`AGENTS.md`, Design principles): any company, any industry; recognise what applies,
+exclude what doesn't, and say why.
+
+## Problem
+
+Industry knowledge is chosen today as **one template per company, from its SEC SIC code**. That breaks
+down when:
+
+| Case | What goes wrong |
+|---|---|
+| The SIC code is stale (assigned at registration, rarely updated) | The company gets the drivers and KPIs of the business it used to be |
+| The company has several businesses (retail + cloud, industrial + finance arm, media + parks) | One template describes one segment; the others get nothing, or the wrong measures |
+| Business models differ inside one code (subscription vs licence software) | Template KPIs the company never reports; the ones it does report are missing |
+| No template covers the industry (airlines, utilities, insurers' brokers, restaurants...) | "General": generic drivers, and the strict fallback in the document reader |
+
+Packs never create numbers (figures come from filings, transcripts and broker reports, and every item is
+reviewed), so the harm is **framing and omission**: the forecast is built on the wrong drivers, a KPI that
+matters is never proposed, peers are wrong. These are the errors a reviewer is least likely to notice.
+
+## Principle
+
+1. **The company says which measures matter.** What it reports (XBRL segments and company-specific
+   concepts, the KPIs its 10-K / 10-Q MD&A discusses, the operating metrics in its earnings release, what
+   it repeats on calls) always applies, whatever the industry code says.
+2. **Industry knowledge is a library, matched per segment.** Each reportable segment gets the library
+   module(s) that fit it; a company can have several, or none.
+3. **The SIC code is a starting guess,** used only when the company's own words don't decide.
+4. **Fit is checked and shown.** When a module's measures don't appear in what the company reports, the
+   workbench says so instead of proposing them silently.
+
+## What exists (verified in the code, 2026-11-20)
+
+- `erw.agents.stage2_packs`: 9 Python packs + General, chosen by SIC prefix: revenue / cost drivers, KPIs,
+  external factors, sample peers. Stage 2 (`stage2_research`) proposes from the pack and looks for each
+  item's keywords in the 10-K to add the company's own passage as a second source.
+- `erw.agents.stage2_sources.sections`: splits a 10-K into Item 1 (Business), 1A (Risk Factors) and 7
+  (MD&A).
+- `erw.ingest.kpi_templates` + `kpi_templates.json`: industry templates for the document reader, chosen by
+  SIC (banks, insurance, REITs, oil & gas, retail, software, semiconductors): measure key, broker wordings,
+  unit, stock / flow / rate, and the total a segment breaks down. Data, not code.
+- `erw.ingest.kpi_vocab`: KPI families tagged with industries (takes in the templates' measures);
+  `applies()` decides industry fit for the document reader.
+- `erw.ingest.company_identity`: registrant name, former names, tickers, SIC from EDGAR; the company's
+  segment / product members from Stage 3.
+- `erw.ingest.segments`: segment, product and geography lines from the company's XBRL members, with each
+  member's figures (revenue shares are available).
+- `erw.ingest.company_lines`: every line of the company's own statements, including company extension
+  concepts (`nvda:...`).
+- `erw.ingest.line_match` / `research_docs.filing_matches`: broker lines matched to the company's own
+  filing lines by label or by figures.
+
+Gaps: (a) three overlapping industry lists (packs, templates, vocabulary families), each chosen by one SIC
+code for the whole company; (b) nothing reads the KPIs management names in MD&A ("Key metrics", "Key
+performance indicators", operating-metric tables) or in the quarterly earnings release (8-K exhibit 99.1);
+(c) no per-segment matching and no fit check.
+
+## Design
+
+### 1. The company's measure set (`erw.services.company_measures`)
+
+One list per run of the measures the company itself reports, each with where it was seen:
+
+```
+{key, label, unit, kind (stock|flow|rate), segment (member or "" for the company),
+ sources: [{source: xbrl_segment|xbrl_extension|mdna_kpi|earnings_release|call|deck, doc, period, quote}],
+ periods: [...], first_seen, last_seen}
+```
+
+Sources, strongest first:
+
+1. **XBRL**: segment / product / geography members and their measures (`segments`), company extension
+   concepts that are operating measures, not financial lines (`company_lines`; e.g. a carmaker's
+   deliveries, a REIT's occupancy where tagged).
+2. **MD&A key metrics** (new reader): in the latest 10-K and 10-Qs, sections and tables headed "Key
+   metrics", "Key performance indicators", "Operating metrics", "Key operating data", and sentences where
+   management says it uses a measure ("we use ... to evaluate", "key metrics we use"). The SEC asks
+   companies to discuss the KPIs they use in MD&A, so this is the most direct statement of what matters.
+3. **Earnings release** (new reader): the operating-metrics table in 8-K exhibit 99.1 for recent quarters.
+4. **Uploaded calls and decks**: the statements the document reader already extracts.
+
+The key comes from the shared vocabulary (`kpi_vocab.canonical`), so the same measure has the same key
+in Stage 2, 3, 4 and the document reader. A measure seen in one source once is "mentioned"; in XBRL, in
+MD&A, or in two quarters it is "reported". **This set defines "the company reports it" everywhere**
+(today each reader approximates it from what it happens to see).
+
+### 2. One industry library (data)
+
+Merge the three lists into one data file, `src/erw/ingest/industry_library.json` (extending
+`kpi_templates.json`), with one **module** per industry or business model:
+
+```
+{id, label, sic_prefixes, segment_words (words that identify a segment of this kind),
+ measures: [{key, label, wordings, unit, kind, breakdown_of, role: kpi|driver_input}],
+ revenue_drivers, cost_drivers (with the measures they use), external_factors, sample_peers}
+```
+
+- Modules describe business models, not whole companies: "Cloud infrastructure", "Advertising",
+  "Subscription software", "Store retail", "E-commerce", "Payments", "Airline", "Regulated utility",
+  "P&C insurance", "Restaurants", "Managed care", "Asset management"...
+- `stage2_packs.pack_for_sic` / `pack_by_id`, `kpi_templates` and `kpi_vocab.FAMILIES` read the library,
+  so existing callers keep working (a compatibility layer, then retire the Python pack definitions).
+- Adding an industry = adding a module to the file (no code), with a test fixture (see Safeguards).
+
+### 3. Matching modules to segments (`erw.services.industry_fit`)
+
+For each reportable segment (XBRL business-segment members, with revenue share), and for the company as a
+whole, score each module on evidence, not the code alone:
+
+| Evidence | Weight |
+|---|---|
+| The segment's own measures (from the measure set) that are module measures | strongest |
+| Segment name and its Item 1 description containing the module's `segment_words` | strong |
+| The MD&A KPIs of the company overall | medium |
+| SIC prefix | prior only (decides ties, or when nothing else is known) |
+
+Output, kept in the Stage 2 payload:
+
+```
+industry_modules: [{segment, module_id, score, revenue_share, why: [evidence...], chosen_by: rules|analyst}]
+industry_pack_id: <the module of the largest segment>   # kept for existing readers
+```
+
+A segment with no module above the threshold gets none: its measures come from the company's own set
+only (company-first), never from a module that doesn't fit.
+
+### 4. Fit check (shown in Stage 2)
+
+Per assigned module:
+
+- **coverage**: share of the module's KPIs that appear in the company's measure set;
+- **unexplained**: company-reported measures no assigned module knows.
+
+Flags, each with its evidence:
+
+- "Pack may not fit": coverage low, and the company reports measures of another module;
+- "Company reports measures no module covers": they are used anyway (company-first) and listed as
+  candidates for a new module;
+- "SIC code disagrees with the segments": the code's module covers less than a set share of revenue.
+
+The analyst accepts, replaces or adds modules (proposals on `industry_modules[]`, like other Stage 2
+items).
+
+### 5. Who uses it
+
+| Reader | Today | With this design |
+|---|---|---|
+| Stage 2 drivers and KPIs | the SIC pack's items, 10-K keyword passages as a second source | the company's measures first (sourced, claim type reported); module items per segment second (analyst_assumption), each tagged with its segment; fit flags |
+| Document reader (`kpi_vocab.applies`, `research_docs.relevance`) | the run's one industry; strict fallback without it | applies if in the company's measure set, or a module measure of any assigned segment; strict fallback only when neither exists |
+| Stage 3 Segments & KPIs | XBRL segments + uploads | + MD&A / earnings-release KPIs from the measure set |
+| Stage 4 driver trees | industry from Stage 2 | per segment: the segment's module driver template over the company's own measures |
+| Stage 5 peers / multiples | pack sample peers | peers per segment module, weighted by revenue share (a sum-of-the-parts hint for multi-business companies) |
+| Stage 6 report | generic KPI wording when the pack is General | names each segment's own KPIs |
+
+### 6. Safeguards
+
+- No module, no guess: a segment without a fitting module uses only what the company reports.
+- Every proposed item carries its source: the company's filing / call (with quote and period) or the
+  module (named), so a reviewer sees which kind it is.
+- Tests per module: a short made-up company per module (segments, a few MD&A sentences, an earnings-release
+  table) checks matching, coverage and that another module's measures are not proposed. Plus mixed
+  companies (two segments, two modules), a stale-SIC case, and a no-module case.
+- The existing guard test (`tests/unit/research_docs/test_kpi_guard.py`) stays: standard rows brokers print
+  for every company never become KPIs.
+- A library change bumps `kpi_vocab.RULES_VERSION`, so stored documents are re-keyed.
+
+## Rollout (each step ships on its own)
+
+1. **Measure set from what exists**: XBRL segments and extension concepts + uploaded calls ->
+   `company_measures`; `kpi_vocab.applies` / `research_docs.relevance` use it for "company reports it".
+   Removes most strict-fallback misses at once.
+2. **MD&A and earnings-release KPI reader** (10-K, 10-Q, 8-K exhibit 99.1 through the existing SEC
+   client, cached like other filings).
+3. **One library file**: move packs, templates and families into `industry_library.json` behind the
+   current functions (no behaviour change; tests prove it).
+4. **Segment matching and fit check** in Stage 2 (payload `industry_modules`, flags, analyst override).
+5. **Readers switch**: document reader, driver trees, peers and the report read the modules per segment.
+6. **New modules for common US sectors**: industrials / capital goods, airlines, utilities, P&C and life
+   insurance, restaurants, media and entertainment, telecom, healthcare services / managed care, payments,
+   asset managers, transport and logistics, consumer staples. Each with its test company.
+
+## Who builds what
+
+Several sessions own the code this touches; agree each step with them before editing their files:
+
+- Stage 2 (packs, research agent, payload): the Stage 2 sessions.
+- `kpi_templates`, `company_identity`, `line_match` (filing-first reader): the session that built them
+  (neutral-extractor).
+- `kpi_vocab`, `doc_profile`, `research_docs`, `doc_agents`: research-docs (this design's author).
+- Driver trees (Stage 4) and peers / valuation (Stage 5): their sessions read `industry_modules` once
+  step 4 lands.
+
+## Open questions for the owner
+
+1. Is reading 10-Q MD&A and 8-K earnings releases (more SEC requests, cached) fine? It is the same SEC
+   data the workbench already uses.
+2. Should module choice in Stage 2 be shown as a table (segment, module, revenue share, fit), with the
+   override there?
+3. Peers per segment: propose a blended peer set, or one set per segment for a sum-of-the-parts view?
