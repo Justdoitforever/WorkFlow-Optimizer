@@ -62,3 +62,14 @@
 .erw-dt-alts { margin: 2px 0 6px; padding-left: 18px; }
 .erw-dt-formula-in { max-width: 420px; }
 .erw-dt-card .dash-spreadsheet td, .erw-dt-card .dash-spreadsheet th { font-family: var(--erw-font) !important; font-variant-numeric: tabular-nums; }
+
+/* slider catalogue: add / remove (erw.engine.inputs_catalog) */
+.erw-in-panel-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.erw-in-title { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.erw-in-rm { border: 0; background: transparent; color: var(--erw-muted); padding: 0 2px; line-height: 1; font-size: 15px; border-radius: 4px; }
+.erw-in-rm:hover, .erw-in-rm:focus-visible { color: var(--erw-ink); background: var(--erw-border); }
+.erw-in-add .dropdown-menu { max-height: 420px; overflow-y: auto; min-width: 300px; }
+.erw-in-add .dropdown-item { white-space: normal; }
+.erw-in-add-why { display: block; font-size: 11px; color: var(--erw-muted); }
+.erw-in-add .dropdown-item.disabled .erw-in-add-why { color: var(--erw-muted); opacity: 0.85; }
+.erw-in-head:has(.erw-street) .erw-in-title { flex: 1 1 100%; }

@@ -31,6 +31,7 @@ from app.components.stage_panel import pid
 from erw.domain.models import StageId
 from erw.engine import consensus as cons
 from erw.engine import discount as disc
+from erw.engine import inputs_catalog as catalog
 from erw.engine import model3
 from erw.engine.forecast import (
     CASES,
@@ -611,17 +612,53 @@ def render(payload: dict[str, Any], case: str) -> tuple[list[Any], Any, Any]:
 
 # ------------------------------------------------------------------ adjustable inputs (slider + box)
 SL, BX, HINT, ROW = f"{P}-sl", f"{P}-bx", f"{P}-hint", f"{P}-row"
+LBL, RM, ADD = f"{P}-lbl", f"{P}-rm", f"{P}-add"
+# Segment growth sliders: the layout is fixed, so segments use numbered slots (segment line ids contain
+# dots, which component ids cannot); slot i drives the i-th reported segment's ``seg:<line_id>``.
+SEG_SLOTS = 12
+SLOT_KEYS = [f"seg_{i + 1}" for i in range(SEG_SLOTS)]
 KEYS = [s.key for s in disc.SPECS]
+KEYS[KEYS.index("growth_final") + 1 : KEYS.index("growth_final") + 1] = SLOT_KEYS
+TREE_HINT = "Set by the driver tree in the revenue build (edit it there, or switch the tree off)."
 
 
-def _input_row(spec: disc.InputSpec) -> html.Div:
+def slot_map(payload: dict[str, Any]) -> dict[str, str]:
+    """Page key -> slider key (the driver for segment slots; itself otherwise)."""
+    segs = catalog.segment_keys(payload)
+    out = {k: k for k in KEYS if k not in SLOT_KEYS}
+    out.update({slot: seg for slot, seg in zip(SLOT_KEYS, segs, strict=False)})
+    return out
+
+
+def _page_key(payload: dict[str, Any], key: str) -> str:
+    return next((pk for pk, rk in slot_map(payload).items() if rk == key), key)
+
+
+def _spec(key: str) -> disc.InputSpec:
+    return disc.SEG_SPEC if key in SLOT_KEYS else disc.SPEC[key]
+
+
+def _input_row(key: str) -> html.Div:
+    spec = _spec(key)
     return html.Div(
         [
             html.Div(
                 [
-                    html.Span(spec.label, className="erw-in-label"),
+                    html.Div(
+                        [
+                            html.Span(spec.label, id={"type": LBL, "key": key}, className="erw-in-label"),
+                            html.Button(
+                                html.I(className="bi bi-x"),
+                                id={"type": RM, "key": key},
+                                className="erw-in-rm",
+                                title="Hide this slider (its values stay in the model and the grid)",
+                                n_clicks=0,
+                            ),
+                        ],
+                        className="erw-in-title",
+                    ),
                     html.Span(spec.help, className="erw-in-help") if spec.help else None,
-                    street_chip.chip(P, spec.key) if spec.key in cons.STAGE4 else None,
+                    street_chip.chip(P, key) if key in cons.STAGE4 else None,
                 ],
                 className="erw-in-head",
             ),
@@ -629,11 +666,11 @@ def _input_row(spec: disc.InputSpec) -> html.Div:
                 [
                     html.Div(
                         dcc.Slider(
-                            id={"type": SL, "key": spec.key},
+                            id={"type": SL, "key": key},
                             min=spec.lo,
                             max=spec.hi,
                             step=spec.step,
-                            marks=disc.marks(spec.key),
+                            marks=disc.marks(key) if key not in SLOT_KEYS else disc.marks("seg:"),
                             updatemode="mouseup",
                             tooltip={"placement": "bottom", "always_visible": False},
                         ),
@@ -642,13 +679,12 @@ def _input_row(spec: disc.InputSpec) -> html.Div:
                     dbc.InputGroup(
                         [
                             dbc.Input(
-                                id={"type": BX, "key": spec.key},
+                                id={"type": BX, "key": key},
                                 type="number",
                                 step=spec.step,
                                 min=spec.lo,
                                 max=spec.hi,
                                 debounce=True,
-                                placeholder="market" if spec.key == "target_debt_weight" else "",
                             ),
                             dbc.InputGroupText(spec.unit) if spec.unit else None,
                         ],
@@ -658,9 +694,9 @@ def _input_row(spec: disc.InputSpec) -> html.Div:
                 ],
                 className="erw-in-controls",
             ),
-            html.Div(id={"type": HINT, "key": spec.key}, className="erw-in-hint"),
+            html.Div(id={"type": HINT, "key": key}, className="erw-in-hint"),
         ],
-        id={"type": ROW, "key": spec.key},
+        id={"type": ROW, "key": key},
         className="erw-in-row",
     )
 
@@ -668,8 +704,8 @@ def _input_row(spec: disc.InputSpec) -> html.Div:
 def inputs_panel() -> html.Div:
     groups = []
     for gid, title in disc.GROUPS.items():
-        specs = [s for s in disc.SPECS if s.group == gid]
-        scope = "this case" if specs[0].per_case else "all cases"
+        keys = [k for k in KEYS if _spec(k).group == gid]
+        scope = "this case" if _spec(keys[0]).per_case else "all cases"
         groups.append(
             html.Div(
                 [
@@ -677,18 +713,33 @@ def inputs_panel() -> html.Div:
                         [title, html.Span(f"applies to {scope}", className="erw-in-scope")],
                         className="erw-in-group-title",
                     ),
-                    *[_input_row(s) for s in specs],
+                    *[_input_row(k) for k in keys],
                 ],
                 className="erw-in-group",
             )
         )
     return html.Div(
         [
-            html.Div([html.I(className="bi bi-sliders"), "Model inputs"], className="erw-form-title"),
+            html.Div(
+                [
+                    html.Div([html.I(className="bi bi-sliders"), "Model inputs"], className="erw-form-title"),
+                    dbc.DropdownMenu(
+                        id=f"{P}-add-menu",
+                        label=[html.I(className="bi bi-plus-lg me-1"), "Add slider"],
+                        size="sm",
+                        color="secondary",
+                        align_end=True,
+                        className="erw-in-add",
+                        children=[],
+                    ),
+                ],
+                className="erw-in-panel-head",
+            ),
             html.Small(
                 "Drag a slider or type in its box. Driver sliders set every forecast year of the selected "
                 "case (revenue growth fades from the first-year to the final-year rate); fine-tune single "
-                "years in the grid below.",
+                "years in the grid below. Sliders shown are the lines this company reports; add others "
+                "with Add slider, hide one with its x (your choice is saved with the draft).",
                 className="erw-hint d-block mb-2",
             ),
             street_chip.ciq_import(P),
@@ -698,6 +749,38 @@ def inputs_panel() -> html.Div:
         ],
         className="erw-in-panel",
     )
+
+
+def add_menu(payload: dict[str, Any]) -> list[Any]:
+    """Picker items: the sliders not shown, grouped like the panel; ones the model cannot use for this
+    company are listed, disabled, with the reason."""
+    items: list[Any] = []
+    hidden = catalog.hidden(payload)
+    base = (payload.get("schedules") or {}).get("base") or {}
+    for gid, title in disc.GROUPS.items():
+        rows = [(k, s) for k, s in hidden if disc.spec_of(k).group == gid]
+        if not rows:
+            continue
+        items.append(dbc.DropdownMenuItem(title, header=True))
+        for k, s in rows:
+            label = _label(k, base)
+            items.append(
+                dbc.DropdownMenuItem(
+                    [html.Div(label), html.Small(s.reason, className="erw-in-add-why")],
+                    id={"type": ADD, "key": _page_key(payload, k)},
+                    disabled=s.state == "na",
+                    n_clicks=0,
+                )
+            )
+    if not items:
+        items.append(dbc.DropdownMenuItem("Every input is shown", disabled=True))
+    return items
+
+
+def _label(key: str, base: dict[str, Any]) -> str:
+    if key.startswith(disc.SEG_PREFIX):
+        return f"Growth: {model3.segment_label(base, key)}, first forecast year"
+    return disc.SPEC[key].label
 
 
 def readout(payload: dict[str, Any]) -> list[Any]:
@@ -736,25 +819,86 @@ def warn_view(payload: dict[str, Any]) -> Any:
     )
 
 
+def _locked(payload: dict[str, Any], case: str, key: str) -> bool:
+    """A slider whose rows a driver tree sets (the revenue build owns them)."""
+    owned = disc.tree_owned(payload, case)
+    if key in ("growth_y1", "growth_final"):
+        drivers = {a["driver"] for a in payload.get("assumptions") or [] if a.get("case") == case}
+        growth = [d for d in drivers if d.startswith(disc.SEG_PREFIX)] or ["revenue_growth"]
+        return all(d in owned for d in growth)
+    return key in owned
+
+
 def input_values(payload: dict[str, Any], case: str) -> tuple[list[Any], list[Any], list[Any]]:
     """Slider values, box values (display units) and hints for every input, in KEYS order."""
     stored = disc.read(payload, case)
-    shown = [disc.to_display(k, stored[k]) for k in KEYS]
-    hints = [disc.history_hint(payload, k) for k in KEYS]
+    smap = slot_map(payload)
+    shown, hints = [], []
+    for k in KEYS:
+        rk = smap.get(k)
+        shown.append(disc.to_display(rk, stored.get(rk)) if rk else None)
+        if rk and _locked(payload, case, rk):
+            hints.append(TREE_HINT)
+        elif rk:
+            hints.append(disc.history_hint(payload, rk) or _method_hint(payload, case, rk))
+        else:
+            hints.append("")
     return shown, list(shown), hints
 
 
+def _method_hint(payload: dict[str, Any], case: str, key: str) -> str:
+    row = next(
+        (a for a in payload.get("assumptions") or [] if a.get("case") == case and a.get("driver") == key),
+        None,
+    )
+    return f"Default set by: {row['method']}" if row and row.get("method") else ""
+
+
+def slider_props(payload: dict[str, Any], case: str) -> dict[str, list[Any]]:
+    """Per-key slider range (min, max, step, marks: company-sized for $M and $/share inputs), the locked
+    state (driver-tree rows) and the label (segment names for segment slots), in KEYS order."""
+    stored = disc.read(payload, case)
+    base = (payload.get("schedules") or {}).get("base") or {}
+    smap = slot_map(payload)
+    out: dict[str, list[Any]] = {"min": [], "max": [], "step": [], "marks": [], "disabled": [], "label": []}
+    for k in KEYS:
+        rk = smap.get(k) or "seg:"
+        cur = disc.to_display(rk, stored.get(rk)) if rk in stored else None
+        lo, hi, step = disc.bounds(payload, rk, cur)
+        out["min"].append(lo)
+        out["max"].append(hi)
+        out["step"].append(step)
+        out["marks"].append(disc.marks(rk, lo, hi))
+        out["disabled"].append(bool(smap.get(k)) and _locked(payload, case, rk))
+        out["label"].append(_label(rk, base) if k in SLOT_KEYS and k in smap else _spec(k).label)
+    return out
+
+
 def row_styles(payload: dict[str, Any]) -> list[dict[str, str]]:
-    avail = disc.available(payload)
-    return [{} if k in avail else {"display": "none"} for k in KEYS]
+    """Shown sliders (relevant + added - removed, erw.engine.inputs_catalog) visible; the rest hidden."""
+    on = set(catalog.shown(payload))
+    smap = slot_map(payload)
+    return [{} if smap.get(k) in on else {"display": "none"} for k in KEYS]
 
 
 def apply_input(payload: dict[str, Any], case: str, key: str, raw: Any) -> dict[str, Any] | None:
-    """Payload with one slider/box value written in, or None when the value is unusable."""
-    stored = disc.from_display(key, raw)
-    if stored is None and key != "target_debt_weight":
+    """Payload with one slider/box value written in, or None when the value is unusable. ``key`` is a page
+    key (segment slots are mapped to their driver)."""
+    rk = slot_map(payload).get(key)
+    if rk is None:
         return None
-    return disc.write(payload, case, key, stored)
+    stored = disc.from_display(rk, raw)
+    if stored is None:
+        return None
+    return disc.write(payload, case, rk, stored)
+
+
+def apply_shown(payload: dict[str, Any], key: str, add: bool) -> dict[str, Any] | None:
+    """Payload with a slider added (rows created if missing) or hidden; None for an unknown page key."""
+    rk = slot_map(payload).get(key)
+    if rk is None:
+        return None
+    return catalog.add(payload, rk) if add else catalog.remove(payload, rk)
 
 
 # ------------------------------------------------------------------ Street consensus chips
@@ -940,6 +1084,14 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Output({"type": BX, "key": ALL}, "value"),
         Output({"type": HINT, "key": ALL}, "children"),
         Output({"type": ROW, "key": ALL}, "style"),
+        Output({"type": SL, "key": ALL}, "min"),
+        Output({"type": SL, "key": ALL}, "max"),
+        Output({"type": SL, "key": ALL}, "step"),
+        Output({"type": SL, "key": ALL}, "marks"),
+        Output({"type": SL, "key": ALL}, "disabled"),
+        Output({"type": BX, "key": ALL}, "disabled"),
+        Output({"type": LBL, "key": ALL}, "children"),
+        Output(f"{P}-add-menu", "children"),
         Output(f"{P}-wacc", "children"),
         Output(f"{P}-warn", "children"),
         Input(payload_id, "value"),
@@ -977,6 +1129,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         rows, cols = grid_rows(fresh, case)
         panes, checks, note = render(fresh, case)
         sl, bx, hints = input_values(fresh, case)
+        props = slider_props(fresh, case)
         settings = settings_of(fresh)
         n_years = len(((fresh.get("schedules") or {}).get("base") or {}).get("periods") or []) or None
         return (
@@ -993,9 +1146,32 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             bx,
             hints,
             row_styles(fresh),
+            props["min"],
+            props["max"],
+            props["step"],
+            props["marks"],
+            props["disabled"],
+            props["disabled"],
+            props["label"],
+            add_menu(fresh),
             readout(fresh),
             warn_view(fresh),
         )
+
+    @app.callback(
+        Output(payload_id, "value", allow_duplicate=True),
+        Input({"type": ADD, "key": ALL}, "n_clicks"),
+        Input({"type": RM, "key": ALL}, "n_clicks"),
+        State(payload_id, "value"),
+        prevent_initial_call=True,
+    )
+    def _add_remove(_adds, _rms, payload_text):  # type: ignore[no-untyped-def]
+        trig = ctx.triggered_id
+        # menu items are re-created on every redraw (n_clicks 0): only a real click counts
+        if not isinstance(trig, dict) or not (ctx.triggered and ctx.triggered[0].get("value")):
+            return no_update
+        changed = apply_shown(_load(payload_text), trig["key"], add=trig.get("type") == ADD)
+        return no_update if changed is None else json.dumps(changed, indent=2, default=str)
 
     @app.callback(
         Output({"type": f"{P}-street", "key": ALL}, "children"),

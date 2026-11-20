@@ -19,11 +19,12 @@ sliders and boxes show familiar numbers. Pure functions, no Dash.
 from __future__ import annotations
 
 import copy
+import math
 from dataclasses import dataclass
 from typing import Any
 
 from erw.engine import valuation as val
-from erw.engine.forecast import CASES, required_drivers
+from erw.engine.forecast import CASES, default_value, required_drivers
 
 ANALYST_SOURCE = "Analyst (Stage 4 inputs)"
 
@@ -47,6 +48,7 @@ GROUPS = {
     "margins": "Margins",
     "reinvestment": "Capex, D&A and working capital",
     "tax_capital": "Tax, payout and interest",
+    "financing": "Debt schedule and share count",
     "weights": "Case weights",
 }
 
@@ -77,7 +79,19 @@ SPECS: list[InputSpec] = [
         0,
         80,
         0.5,
-        help="R&D + SG&A + other. Moving it scales each line; set lines one by one in the grid.",
+        help="R&D + SG&A + other. Moving it scales each line in proportion; the lines have their own "
+        "sliders.",
+    ),
+    InputSpec("rd_pct", "R&D % revenue", "margins", 0, 60, 0.25),
+    InputSpec("sga_pct", "SG&A % revenue", "margins", 0, 60, 0.25),
+    InputSpec(
+        "other_opex_pct",
+        "Other operating expenses % revenue",
+        "margins",
+        -20,
+        50,
+        0.25,
+        help="Operating expenses outside R&D and SG&A (negative for net operating income).",
     ),
     InputSpec(
         "ebit_margin",
@@ -107,9 +121,20 @@ SPECS: list[InputSpec] = [
         0.5,
         help="PP&E roll-forward: closing = opening + capex - depreciation.",
     ),
+    InputSpec(
+        "amort_rate",
+        "Amortization % opening intangibles",
+        "reinvestment",
+        0,
+        60,
+        0.5,
+        help="Intangibles roll-forward: closing = opening - amortization (no new acquisitions).",
+    ),
     InputSpec("dso", "Receivable days (DSO)", "reinvestment", 0, 180, 1, scale=1.0, unit="days"),
     InputSpec("dio", "Inventory days (DIO)", "reinvestment", 0, 365, 1, scale=1.0, unit="days"),
     InputSpec("dpo", "Payable days (DPO)", "reinvestment", 0, 180, 1, scale=1.0, unit="days"),
+    InputSpec("other_ca_pct", "Other current assets % revenue", "reinvestment", -20, 80, 0.5),
+    InputSpec("other_cl_pct", "Other current liabilities % revenue", "reinvestment", -20, 80, 0.5),
     InputSpec(
         "da_pct",
         "D&A % revenue",
@@ -144,8 +169,10 @@ SPECS: list[InputSpec] = [
         0,
         150,
         1,
-        help="Cash returned to shareholders; drives the cash balance and share count story.",
+        help="Cash returned to shareholders. Moving it scales dividends and buybacks in proportion.",
     ),
+    InputSpec("dividend_pct", "Dividends % net income", "tax_capital", 0, 150, 1),
+    InputSpec("buyback_pct", "Buybacks % net income", "tax_capital", 0, 150, 1),
     InputSpec(
         "debt_rate",
         "Interest rate on debt",
@@ -157,28 +184,106 @@ SPECS: list[InputSpec] = [
         "cost of debt for WACC and checks it against this.",
     ),
     InputSpec("cash_yield", "Interest earned on cash", "tax_capital", 0, 10, 0.25),
+    # $M and $/share inputs: the box takes the wide range; the slider's range is set per company
+    # (``bounds``) from the base-year debt, revenue and the buyback price placeholder
+    InputSpec(
+        "debt_issuance",
+        "Debt issued per year",
+        "financing",
+        0,
+        1_000_000,
+        1,
+        scale=1.0,
+        unit="$M",
+        help="New borrowing each forecast year.",
+    ),
+    InputSpec(
+        "debt_repayment",
+        "Debt repaid per year",
+        "financing",
+        0,
+        1_000_000,
+        1,
+        scale=1.0,
+        unit="$M",
+        help="Scheduled maturities; capped at the debt outstanding.",
+    ),
+    InputSpec(
+        "buyback_price",
+        "Buyback price",
+        "financing",
+        0,
+        1_000_000,
+        0.5,
+        scale=1.0,
+        unit="$/sh",
+        help="Average price paid for repurchased shares; sets how many shares buybacks retire.",
+    ),
+    InputSpec(
+        "dilution_pct",
+        "New shares issued % opening shares",
+        "financing",
+        0,
+        10,
+        0.1,
+        help="Gross issuance from stock compensation and option exercises.",
+    ),
     InputSpec("weight_base", "Base case weight", "weights", 0, 100, 5, per_case=False),
     InputSpec("weight_upside", "Upside case weight", "weights", 0, 100, 5, per_case=False),
     InputSpec("weight_downside", "Downside case weight", "weights", 0, 100, 5, per_case=False),
 ]
 SPEC = {s.key: s for s in SPECS}
+# One growth slider per reported revenue segment (driver ``seg:<line_id>``): first-year growth, fading in a
+# straight line to the segment's final-year rate. The key is the driver itself, so one shared spec.
+SEG_PREFIX = "seg:"
+SEG_SPEC = InputSpec(
+    "seg",
+    "Segment revenue growth, first forecast year",
+    "revenue",
+    -50,
+    150,
+    0.5,
+    help="Fades in a straight line to this segment's final-year rate (set single years in the grid).",
+)
 DRIVER_KEYS = (
     "gross_margin",
     "opex_pct",
+    "rd_pct",
+    "sga_pct",
+    "other_opex_pct",
     "ebit_margin",
     "sbc_pct",
     "capex_pct",
     "dep_rate",
+    "amort_rate",
     "da_pct",
     "dso",
     "dio",
     "dpo",
+    "other_ca_pct",
+    "other_cl_pct",
     "nwc_pct",
     "tax_rate",
     "payout_pct",
+    "dividend_pct",
+    "buyback_pct",
     "debt_rate",
     "cash_yield",
+    "debt_issuance",
+    "debt_repayment",
+    "buyback_price",
+    "dilution_pct",
 )
+TREE_METHOD = "Driver tree"  # rows a driver tree compiles (erw.engine.driver_tree); sliders leave them
+
+
+def spec_of(key: str) -> InputSpec:
+    """The spec for a slider key, segment growth keys (``seg:<line_id>``) included."""
+    if key.startswith(SEG_PREFIX):
+        return SEG_SPEC
+    return SPEC[key]
+
+
 # A summary slider over detailed drivers: reading sums them; writing scales each in proportion
 COMPOSITE = {
     "opex_pct": ("rd_pct", "sga_pct", "other_opex_pct"),
@@ -214,7 +319,7 @@ DEFAULT_WEIGHTS = {"base": 0.5, "upside": 0.25, "downside": 0.25}
 def to_display(key: str, value: float | None) -> float | None:
     if value is None:
         return None
-    return round(float(value) * SPEC[key].scale, 4)
+    return round(float(value) * spec_of(key).scale, 4)
 
 
 def from_display(key: str, shown: Any) -> float | None:
@@ -225,7 +330,7 @@ def from_display(key: str, shown: Any) -> float | None:
         v = float(shown)
     except (TypeError, ValueError):
         return None
-    s = SPEC[key]
+    s = spec_of(key)
     v = max(s.lo, min(s.hi, v))
     return round(v / s.scale, 6)
 
@@ -237,11 +342,39 @@ def sync(key: str, slider: Any, box: Any, changed: str) -> tuple[float | None, f
     return shown, shown
 
 
-def marks(key: str) -> dict[float, str]:
-    s = SPEC[key]
-    unit = s.unit if s.unit != "%" else "%"
-    pts = [s.lo, (s.lo + s.hi) / 2, s.hi]
-    return {p: f"{p:g}{unit}" for p in pts}
+def marks(key: str, lo: float | None = None, hi: float | None = None) -> dict[float, str]:
+    s = spec_of(key)
+    lo = s.lo if lo is None else lo
+    hi = s.hi if hi is None else hi
+    pts = [lo, (lo + hi) / 2, hi]
+    if s.unit == "$/sh":
+        return {p: f"${p:,.4g}" for p in pts}
+    if s.unit == "$M":
+        return {p: f"{p:,.0f}" for p in pts}
+    return {p: f"{p:g}{s.unit}" for p in pts}
+
+
+def _nice(x: float) -> float:
+    """Smallest 1 / 2 / 2.5 / 5 x 10^n at or above ``x`` (x > 0)."""
+    e = 10 ** math.floor(math.log10(x))
+    return next((m * e for m in (1, 2, 2.5, 5) if m * e >= x - 1e-9), 10 * e)
+
+
+def bounds(payload: dict[str, Any], key: str, current: float | None = None) -> tuple[float, float, float]:
+    """Slider (lo, hi, step) in display units. Fixed for % and day inputs; for $M and $/share inputs the
+    range follows the company (base-year debt and revenue; the buyback price placeholder) and widens to
+    take in the current value. The box still accepts anything in the spec's wide range."""
+    s = spec_of(key)
+    if s.unit not in ("$M", "$/sh"):
+        return s.lo, s.hi, s.step
+    base = (payload.get("schedules") or {}).get("base") or {}
+    if s.unit == "$M":
+        ref = max(float(base.get("debt") or 0.0), 0.1 * float(base.get("revenue") or 0.0), 10.0)
+        hi = _nice(max(ref, 1.5 * (current or 0.0)))
+        return 0.0, hi, max(_nice(hi / 400), 1.0)
+    ref = 3 * max(default_value("buyback_price", base, {})[0], 5.0) if base else 100.0
+    hi = _nice(max(ref, 1.5 * (current or 0.0)))
+    return 0.0, hi, max(_nice(hi / 1000), 0.01)
 
 
 # ------------------------------------------------------------------ CAPM / WACC
@@ -339,6 +472,8 @@ def read(payload: dict[str, Any], case: str) -> dict[str, float | None]:
             out[k] = round(sum((vals[p] or {}).get(periods[0]) or 0.0 for p in parts), 6)
         elif periods and v:
             out[k] = v.get(periods[0])
+    for k in growth_keys:
+        out[k] = (vals[k] or {}).get(periods[0]) if periods else None
     weights = payload.get("case_weights") or DEFAULT_WEIGHTS
     for c in CASES:
         out[f"weight_{c}"] = weights.get(c, 0.0)
@@ -356,16 +491,26 @@ def write(payload: dict[str, Any], case: str, key: str, value: float | None) -> 
     Discount-rate and terminal keys are Stage 5's and are ignored here."""
     out = copy.deepcopy(payload)
     periods = ((out.get("schedules") or {}).get("base") or {}).get("periods") or []
+    owned = tree_owned(out, case)
     if key in ("growth_y1", "growth_final") and value is not None:
         cur = read(out, case)
         y1 = value if key == "growth_y1" else (cur["growth_y1"] or 0.0)
         yn = value if key == "growth_final" else (cur["growth_final"] or 0.0)
-        n = len(periods)
-        path = {p: round(y1 + (yn - y1) * (i / (n - 1) if n > 1 else 0.0), 6) for i, p in enumerate(periods)}
-        # segment models: every segment follows the same path (fine-tune segments in the grid)
-        for seg in [k for k in _case_values(out, case) if k.startswith("seg:")]:
+        path = _fade(y1, yn, periods)
+        # segment models: every segment follows the same path (fine-tune segments in their own sliders or
+        # the grid); rows a driver tree sets are left to the revenue build
+        for seg in [k for k in _case_values(out, case) if k.startswith(SEG_PREFIX) and k not in owned]:
             out = _set_driver(out, case, seg, dict(path))
+        if "revenue_growth" in owned:
+            return out
         return _set_driver(out, case, "revenue_growth", path)
+    if key in owned:
+        return out
+    if key.startswith(SEG_PREFIX) and value is not None:
+        cur_vals = _case_values(out, case).get(key) or {}
+        final = cur_vals.get(periods[-1]) if periods else None
+        yn = float(final) if isinstance(final, (int, float)) and len(periods) > 1 else value
+        return _set_driver(out, case, key, _fade(value, yn, periods))
     vals = _case_values(out, case)
     parts = [p for p in COMPOSITE.get(key, ()) if p in vals]
     if parts and value is not None:
@@ -385,6 +530,21 @@ def write(payload: dict[str, Any], case: str, key: str, value: float | None) -> 
         weights[key.removeprefix("weight_")] = value
         out["case_weights"] = weights
     return out
+
+
+def _fade(y1: float, yn: float, periods: list[str]) -> dict[str, float]:
+    n = len(periods)
+    return {p: round(y1 + (yn - y1) * (i / (n - 1) if n > 1 else 0.0), 6) for i, p in enumerate(periods)}
+
+
+def tree_owned(payload: dict[str, Any], case: str) -> set[str]:
+    """Drivers of this case set by an active driver tree (method "Driver tree ..."): the revenue build
+    owns them, so sliders show them read-only and never write them."""
+    return {
+        a["driver"]
+        for a in payload.get("assumptions") or []
+        if a.get("case") == case and str(a.get("method") or "").startswith(TREE_METHOD)
+    }
 
 
 def _set_driver(payload: dict[str, Any], case: str, driver: str, values: dict[str, float]) -> dict[str, Any]:
@@ -413,8 +573,12 @@ def _set_driver(payload: dict[str, Any], case: str, driver: str, values: dict[st
 
 def history_hint(payload: dict[str, Any], key: str) -> str:
     """Short 'where the default comes from' line for an input."""
-    rates_ = (payload.get("schedules") or {}).get("base_rates") or {}
+    sched = payload.get("schedules") or {}
+    rates_ = sched.get("base_rates") or {}
     driver = "revenue_growth" if key in ("growth_y1", "growth_final") else key
+    if key.startswith(SEG_PREFIX):
+        g = ((sched.get("base") or {}).get("segment_growth") or {}).get(key.removeprefix(SEG_PREFIX))
+        return f"History: last year's growth {g:.1%}" if isinstance(g, (int, float)) else ""
     if driver in rates_:
         r = rates_[driver]
         if SPEC.get(key) and SPEC[key].unit == "days":

@@ -69,3 +69,22 @@ slider keys; `opex_pct` and `payout_pct` sliders read the sum of their detailed 
 - Quarterly projection (next 4-8 quarters from seasonality).
 - Live formulas for the upside and downside cases (they are in the Forecast sheet as values).
 - Banks and insurers need a different model (no gross margin / capex FCF).
+
+## Adjustable-input sliders: catalogue and relevance
+
+Every driver the model reads has a slider (`erw.engine.discount.SPECS`, plus one growth slider per
+reported segment, key `seg:<line_id>`). `erw.engine.inputs_catalog.status()` gives each key a state by
+detection, never by company or sector name: **relevant** (the company reports the line or the base year
+needs it: `required_drivers`, `base_rates` history, a non-zero base balance) is shown by default;
+**optional** (the model would use it, nothing reported calls for it: no dividends, no debt) sits behind
+the "Add slider" picker; **na** (the model cannot use it: inventory days without inventory, gross margin
+without gross profit, interest on debt when `interest_in_operations`) is listed in the picker, disabled,
+with the reason.
+
+The analyst's choice is stored additively as `schedules.inputs_shown = {added: [...], removed: [...]}`;
+payloads without it show the relevant set. The x on a slider only hides it (values stay). Adding a slider
+whose driver has no rows creates them in every case from history (zero for a line the company does not
+report), with the method shown; R&D / SG&A added to a one-line operating-expense case split it and keep
+the total (other operating expenses = the rest), dividends / buybacks split payout the same way.
+Sliders never write rows a driver tree owns (method "Driver tree ..."); those sliders are read-only with a
+pointer to the revenue build. $M and $/share sliders get a per-company range (`discount.bounds`).
