@@ -88,7 +88,7 @@ def _select(kind: str, stage: StageId, values: tuple[str, ...], value: str) -> d
 def panel(stage: StageId, work_area: Any = None) -> html.Div:
     """``work_area``: optional stage-specific form shown in the center card. The raw payload JSON then
     moves into a collapsed "Advanced" section; it stays the value the review gate saves."""
-    from app.components import inherited_view  # late import: inherited_view imports pid from here
+    from app.components import inherited_view, table_editor, version_diff  # late: they import pid from here
 
     spec = STAGES[stage]
     head = html.Div(
@@ -155,10 +155,12 @@ def panel(stage: StageId, work_area: Any = None) -> html.Div:
                     ),
                 ]
             ),
+            table_editor.section(stage),
             html.Details(
                 [
-                    html.Summary("Version history"),
+                    html.Summary("Version history and comparison"),
                     html.Ul(id=pid("history", stage), className="erw-list"),
+                    version_diff.section(stage),
                 ],
                 className="erw-history",
             ),

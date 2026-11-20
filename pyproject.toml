@@ -15,6 +15,7 @@ dependencies = [
     "sqlalchemy>=2.0",
     "alembic>=1.13",
     "openpyxl>=3.1.5",
+    "dash-ag-grid>=35.3.0",
 ]
 
 [dependency-groups]

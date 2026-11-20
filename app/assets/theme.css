@@ -576,6 +576,19 @@ mark.erw-hl-pos { background: rgba(42, 120, 214, 0.14); box-shadow: inset 0 -2px
 .erw-trend-controls .form-check-inline { margin-right: 10px; font-size: 13px; }
 .erw-trend-summary { font-size: 12.5px; margin-top: 6px; }
 
+/* ------------------------------------------------------------------ edit as tables + compare versions */
+.erw-tbl-select { max-width: 340px; }
+.erw-tbl-grid { --ag-font-family: var(--erw-font); --ag-font-size: 13px; --ag-header-background-color: var(--erw-surface-2); --ag-border-color: var(--erw-border); --ag-accent-color: var(--erw-primary); }
+.erw-diff { display: inline-block; font-size: 10.5px; font-weight: 600; text-transform: uppercase; border-radius: 4px; padding: 1px 6px; }
+.erw-diff-changed { background: var(--erw-warning-soft); color: var(--erw-warning); }
+.erw-diff-added { background: var(--erw-success-soft); color: var(--erw-success); }
+.erw-diff-removed { background: var(--erw-danger-soft); color: var(--erw-danger); }
+.erw-diff-wrap { max-height: 420px; overflow: auto; }
+.erw-diff-table { font-size: 12.5px; }
+.erw-diff-path { color: var(--erw-ink); word-break: break-word; }
+.erw-diff-old { color: var(--erw-muted); text-decoration: line-through; word-break: break-word; }
+.erw-diff-new { word-break: break-word; }
+
 /* Stage 3: review-status shading, legend, flag cards */
 .erw-fin-table td.erw-fact-proposed { background: var(--erw-warning-soft); }
 .erw-fin-table td.erw-fact-rejected { background: var(--erw-danger-soft); text-decoration: line-through; }
