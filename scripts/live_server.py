@@ -545,6 +545,15 @@ def stop(root: Path) -> None:
     print(f"Stopped the live server (pid {pid}).")
 
 
+def default_home() -> Path:
+    """ERW_LIVE_HOME, else the main checkout: <X> when this copy runs from <X>-live/repo, else this repo."""
+    if os.environ.get("ERW_LIVE_HOME"):
+        return Path(os.environ["ERW_LIVE_HOME"])
+    if HERE.name == "repo" and HERE.parent.name.endswith("-live"):
+        return HERE.parent.with_name(HERE.parent.name.removesuffix("-live"))
+    return HERE
+
+
 def parse(argv: list[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--home", type=Path, help="the user's main checkout (holds .env and data/)")
@@ -558,7 +567,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
     args = p.parse_args(argv)
     if args.prepare_db:
         return args
-    args.home = (args.home or Path(os.environ.get("ERW_LIVE_HOME") or HERE)).resolve()
+    args.home = (args.home or default_home()).resolve()
     args.root = (args.root or args.home.with_name(args.home.name + "-live")).resolve()
     return args
 
