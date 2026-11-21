@@ -23,7 +23,7 @@ from functools import lru_cache
 
 ANY = "any"
 # bump when the naming rules change: stored documents are re-keyed from their printed labels on read
-RULES_VERSION = 3
+RULES_VERSION = 4
 
 
 @dataclass(frozen=True)
@@ -40,7 +40,7 @@ FAMILIES: tuple[Family, ...] = (
     F("kpi.net_new_arr", "Net new ARR", r"net new (?:total )?arr|\bnnarr\b|incremental (?:total )?arr", ("software_saas", "internet_platforms")),  # noqa: E501
     F("kpi.arr", "ARR", r"\barr\b|annual(?:ized)? recurring revenue", ("software_saas", "internet_platforms")),
     F("kpi.net_revenue_retention", "Net revenue retention", r"net (?:revenue|dollar|expansion) retention|\bnrr\b|\bndr\b", ("software_saas", "internet_platforms")),  # noqa: E501
-    F("kpi.rpo", "RPO", r"\bc?rpo\b|remaining performance obligation", (ANY,)),
+    F("kpi.rpo", "RPO", r"\bc?rpo\b|remaining performance obligations?", (ANY,)),
     F("kpi.billings", "Billings", r"\bbillings\b|\bcalculated billings\b", ("software_saas", "internet_platforms")),
     F("kpi.mau", "Monthly active users", r"\bm?aus?\b|monthly active|\bmaps\b", ("internet_platforms", "software_saas")),
     F("kpi.dau", "Daily active users", r"\bdaus?\b|daily active|\bdaps\b", ("internet_platforms", "software_saas")),

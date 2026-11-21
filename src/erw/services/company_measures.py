@@ -17,8 +17,10 @@ Each measure keeps where it was seen. It is ``reported`` when a filing gives it,
 measure the company states, or when the company states it in two or more documents or periods; otherwise
 ``mentioned`` (one passing remark is not enough to switch a measure on).
 
-MD&A "key metrics" and earnings-release tables (step 2 of the design) will add sightings here; nothing
-else has to change for them to count.
+* **what management names in its filings** (:mod:`erw.ingest.filing_kpis`, design step 2): the key
+  metrics its 10-K / 10-Q MD&A names, the operating-measure rows of its tables there and in its earnings
+  release, and the measures those texts state. Read from EDGAR when an agent runs (:func:`refresh_filings`)
+  and cached per company; every other reader uses the cache.
 """
 
 from __future__ import annotations
@@ -36,11 +38,25 @@ SOURCE_LABEL = {
     "filing_line": "line in its filings",
     "filing_extension": "company-specific line in its filings",
     "stage3": "Stage 3 line",
+    "mdna_kpi": "named a key metric in its MD&A",
+    "mdna_table": "table in its MD&A",
+    "mdna_text": "stated in its MD&A",
+    "release_kpi": "key metric in its earnings release",
+    "release_table": "table in its earnings release",
+    "release_text": "stated in its earnings release",
     "call": "earnings call",
     "transcript": "conference transcript",
     "deck": "company presentation",
 }
-FILING_SOURCES = ("filing_segment", "filing_line", "filing_extension")
+FILING_SOURCES = (
+    "filing_segment",
+    "filing_line",
+    "filing_extension",
+    "mdna_kpi",
+    "mdna_table",
+    "release_kpi",
+    "release_table",
+)
 STANDARD_PREFIXES = ("us-gaap", "srt", "dei", "ifrs-full", "country", "stpr")
 REVENUE_CONCEPT = re.compile(r"revenue|sales", re.I)
 
@@ -163,17 +179,33 @@ def from_documents(recs: list[dict[str, Any]]) -> dict[str, CompanyMeasure]:
     return out
 
 
+def from_filings(found: list[Any]) -> dict[str, CompanyMeasure]:
+    """Measures management names, tabulates or states in its MD&A and earnings releases
+    (:class:`erw.ingest.filing_kpis.Found`)."""
+    out: dict[str, CompanyMeasure] = {}
+    suffix = {"named": "kpi", "table": "table", "stated": "text"}
+    for f in found or []:
+        source = ("mdna" if f.source == "mdna" else "release") + "_" + suffix.get(f.kind, "text")
+        ref = f"{f.form} {f.accession}".strip()
+        _add(out, base_key(f.key), f.label, "", "", Sighting(source, ref, f.period, f.quote))
+    return out
+
+
 def build(
-    facts: list[dict[str, Any]] | None = None, recs: list[dict[str, Any]] | None = None
+    facts: list[dict[str, Any]] | None = None,
+    recs: list[dict[str, Any]] | None = None,
+    found: list[Any] | None = None,
 ) -> list[CompanyMeasure]:
-    """The company's measure set from its Stage 3 facts and its own documents, reported ones first."""
+    """The company's measure set from its Stage 3 facts, its own documents and what its filings name
+    (``found``), reported ones first."""
     merged = from_facts(facts or [])
-    for key, m in from_documents(recs or []).items():
-        if key in merged:
-            for s in m.sightings:
-                _add(merged, key, m.label, m.unit, m.segment, s)
-        else:
-            merged[key] = m
+    for part in (from_filings(found or []), from_documents(recs or [])):
+        for key, m in part.items():
+            if key in merged:
+                for s in m.sightings:
+                    _add(merged, key, m.label, m.unit, m.segment, s)
+            else:
+                merged[key] = m
     for m in merged.values():
         filed = any(s.source in FILING_SOURCES or s.source == "stage3" for s in m.sightings)
         known = kv.family_of(m.key) is not None or m.key.startswith("seg.")
@@ -187,10 +219,10 @@ def reported_keys(measures: list[CompanyMeasure]) -> set[str]:
 
 
 # ------------------------------------------------------------------ for a run
-def stage3_facts(run_id: str | None, session_factory: Any = None) -> list[dict[str, Any]]:
-    """The run's Stage 3 facts (approved, else the latest draft); [] when the run or database is absent."""
+def _parts(run_id: str | None, session_factory: Any = None) -> dict[str, dict[str, Any]]:
+    """The run's stage payloads ({} when the run or the database is absent)."""
     if not run_id:
-        return []
+        return {}
     try:
         if session_factory is None:
             from erw.config import settings
@@ -198,14 +230,65 @@ def stage3_facts(run_id: str | None, session_factory: Any = None) -> list[dict[s
 
             url = settings().db_url
             if url.startswith("sqlite:///") and not Path(url.removeprefix("sqlite:///")).exists():
-                return []  # no database yet: never create one just to look
+                return {}  # no database yet: never create one just to look
             session_factory = get_sessionmaker()
         from erw.services.company_context import run_payloads
 
-        parts = run_payloads(session_factory, run_id)
-        return list((parts.get("history") or {}).get("facts") or [])
+        return run_payloads(session_factory, run_id)
     except Exception:  # noqa: BLE001 - no run context means "filings not known"
+        return {}
+
+
+def stage3_facts(run_id: str | None, session_factory: Any = None) -> list[dict[str, Any]]:
+    """The run's Stage 3 facts (approved, else the latest draft); [] when the run or database is absent."""
+    return list((_parts(run_id, session_factory).get("history") or {}).get("facts") or [])
+
+
+def _cik(company: dict[str, Any], ticker: str, client: Any) -> str:
+    cik = str(company.get("cik") or "").strip()
+    if cik:
+        return cik
+    tk = str(company.get("ticker") or ticker or "").strip()
+    match = client.resolve(tk) if tk else None
+    return str(match.cik) if match else ""
+
+
+def filing_found(run_id: str | None, session_factory: Any = None, client: Any = None) -> list[Any]:
+    """What the company's filings name (the cache :func:`refresh_filings` wrote); no network for the
+    filings themselves. [] when the run has no SEC company or nothing was read yet."""
+    parts = _parts(run_id, session_factory)
+    if not parts:
         return []
+    try:
+        from erw.ingest import filing_kpis as fk
+        from erw.ingest.sec import default_client
+
+        client = client or default_client()
+        company = (parts.get("brief") or {}).get("company") or {}
+        cik = _cik(company, str((parts.get("run") or {}).get("ticker") or ""), client)
+        return fk.cached(client, cik) if cik else []
+    except Exception:  # noqa: BLE001 - offline or not an SEC filer: the other sources still count
+        return []
+
+
+def refresh_filings(company: dict[str, Any], ticker: str = "", client: Any = None) -> tuple[list[Any], str]:
+    """Read the company's latest 10-K, 10-Qs and earnings releases for the KPIs it names (EDGAR; cached,
+    and re-read only when a new filing has arrived). Returns (found, note); the note says why nothing
+    could be read ("" when fine). ``company``: the brief's company ({cik, ticker, name})."""
+    try:
+        from erw.ingest import filing_kpis as fk
+        from erw.ingest.sec import default_client
+
+        client = client or default_client()
+        cik = _cik(company, ticker, client)
+        if not cik:
+            return (
+                [],
+                "The company was not found on SEC EDGAR, so the key metrics in its filings were not read.",
+            )
+        return fk.refresh(client, cik), ""
+    except Exception as exc:  # noqa: BLE001 - shown to the analyst; the run goes on without it
+        return [], f"The key metrics in the company's filings could not be read ({str(exc)[:160]})."
 
 
 def for_run(
@@ -221,7 +304,8 @@ def for_run(
 
     if facts is None:
         facts = stage3_facts(run_id, session_factory)
-    return build(facts, docs.own_documents(run_id, base, with_text=False))
+    found = filing_found(run_id, session_factory) if base is None else []
+    return build(facts, docs.own_documents(run_id, base, with_text=False), found)
 
 
 __all__ = [
@@ -230,9 +314,12 @@ __all__ = [
     "Sighting",
     "base_key",
     "build",
+    "filing_found",
     "for_run",
     "from_documents",
     "from_facts",
+    "from_filings",
+    "refresh_filings",
     "reported_keys",
     "stage3_facts",
 ]

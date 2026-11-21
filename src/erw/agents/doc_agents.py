@@ -106,6 +106,29 @@ def _doc_notes(ctx: AgentContext, industry: str, reported: set[str] | None = Non
         ctx.notes.append(f"Left out {m['metric']}: {m['reason']}.")
 
 
+def _read_filing_kpis(ctx: AgentContext) -> None:
+    """Refresh what the company's own filings name as its measures (10-K / 10-Q MD&A, earnings
+    releases), so every stage's readers know what the company reports. Leaves a run-history note."""
+    from erw.services import company_measures as cm
+
+    company = (ctx.input.effective().get("brief") or {}).get("company") or {}
+    if not (company.get("cik") or company.get("ticker")):
+        return
+    found, note = cm.refresh_filings(company)
+    if note:
+        ctx.notes.append(note)
+        return
+    named = list(dict.fromkeys(f.label for f in found if f.kind == "named"))
+    other = len({f.key for f in found} - {f.key for f in found if f.kind == "named"})
+    if found:
+        ctx.notes.append(
+            "The company's own filings (MD&A and earnings releases)"
+            + (f" name these key metrics: {', '.join(named[:8])}" if named else " name no key metrics")
+            + (f"; {other} more operating measure(s) appear in their tables and text" if other else "")
+            + ". Measures the company reports are used whatever its industry."
+        )
+
+
 # ------------------------------------------------------------------ Stage 3
 class DocKpiAgent:
     agent_id = "doc-extract"
@@ -117,6 +140,7 @@ class DocKpiAgent:
 
         current = list((ctx.current_payload or {}).get("facts") or [])
         industry = _industry(ctx)
+        _read_filing_kpis(ctx)
         filed = _filed_measures(current)
         rows = docs.reported_kpis(ctx.run_id, industry=industry, reported=filed)
         if docs.documents(ctx.run_id, with_text=False):

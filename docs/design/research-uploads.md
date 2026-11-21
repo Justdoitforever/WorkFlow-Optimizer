@@ -51,8 +51,9 @@ and does not report it"). A measure no family knows is kept when a broker foreca
 states it at least twice. Add a family when a new industry's measures show up under several names.
 
 "The company reports it" is decided in one place, `erw.services.company_measures`: the company's
-filing lines in Stage 3 (its XBRL segments and company lines, and lines the analyst accepted) and what it
-states in its own calls and decks; never a broker's table. A measure it reports applies whatever the
+filing lines in Stage 3 (its XBRL segments and company lines, and lines the analyst accepted), the key
+metrics its 10-K / 10-Q MD&A and earnings releases name (`erw.ingest.filing_kpis`), and what it states in
+its own calls and decks; never a broker's table. A measure it reports applies whatever the
 industry, and brings the other wordings of its family with it.
 
 Keeping it general (so one company's reports don't shape what another gets):

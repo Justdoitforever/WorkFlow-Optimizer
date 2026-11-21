@@ -1,7 +1,7 @@
 # Company-first KPIs, with industry knowledge as a per-segment library
 
-Status: design, 2026-11-20. **Step 1 is built** (`erw.services.company_measures`, see Rollout);
-steps 2-6 are not.
+Status: design, 2026-11-20. **Steps 1 and 2 are built** (`erw.services.company_measures`,
+`erw.ingest.filing_kpis`; see Rollout); steps 3-6 are not.
 Rule it serves (`AGENTS.md`, Design principles): any company, any industry; recognise what applies,
 exclude what doesn't, and say why.
 
@@ -179,6 +179,15 @@ items).
    `research_docs.company_measures(run_id)` lists the set; `CompanyIdentity.measures` carries the keys.
 2. **MD&A and earnings-release KPI reader** (10-K, 10-Q, 8-K exhibit 99.1 through the existing SEC
    client, cached like other filings).
+   As built (2026-11-20): `filing_kpis.scan` finds measures management *names* ("X was the key performance
+   metric", "key metrics we use include...", "we use X to evaluate", rows under a "Key Metrics" heading),
+   operating-measure *table* rows, and measures a sentence *states*. Named and table measures count as
+   reported; a stated one needs to be a known measure or to come up twice. `filing_kpis.refresh` reads the
+   latest annual report, two quarterly reports and two earnings releases when the Stage 3 agent runs and
+   caches the result per company (re-read only when a new filing arrives); every other reader uses the
+   cache. EDGAR serves filing documents only with a contact e-mail in `ERW_SEC_USER_AGENT`; without it
+   the agent leaves a note and the other sources still count. Not built: proposing the KPI *values* from
+   these tables as Stage 3 lines (only that the company reports the measure, with the quote).
 3. **One library file**: move packs, templates and families into `industry_library.json` behind the
    current functions (no behaviour change; tests prove it).
 4. **Segment matching and fit check** in Stage 2 (payload `industry_modules`, flags, analyst override).

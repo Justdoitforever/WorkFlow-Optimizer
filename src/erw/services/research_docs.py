@@ -556,7 +556,8 @@ def relevance(
 
     recs = own_documents(run_id, base, with_text=False)
     facts = cm.stage3_facts(run_id) if reported is None and base is None else []
-    measures = {m.key: m for m in cm.build(facts, recs)}
+    found = cm.filing_found(run_id) if base is None else []
+    measures = {m.key: m for m in cm.build(facts, recs, found)}
     company = {k for k, m in measures.items() if m.status == "reported"} | {
         cm.base_key(k) for k in reported or set()
     }
