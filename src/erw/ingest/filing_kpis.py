@@ -179,7 +179,7 @@ def scan(text: str, source: str, identity: CompanyIdentity | None = None, **meta
                 for item in _items(m.group("list")):
                     add(item, "named", s)
             if re.search(r"\d", s):
-                for st in rx._general_kpis(s, meta.get("period", ""), 0):
+                for st in rx.general_kpis(s, meta.get("period", ""), 0):
                     add(st.label, "stated", s)
         lines = text.splitlines()
         under_heading = 0  # table rows right under a "Key metrics" heading are named by that heading

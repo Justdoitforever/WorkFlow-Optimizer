@@ -1646,7 +1646,7 @@ def _reported_kpis(s: str, period: str, page: int) -> list[Statement]:
             )
         )
     found = {st.metric for st in out}
-    for st in _general_kpis(s, period, page):
+    for st in general_kpis(s, period, page):
         if st.metric not in found:
             found.add(st.metric)
             out.append(st)
@@ -1678,7 +1678,11 @@ LABEL_STOP = re.compile(
 LABEL_PRONOUN = re.compile(r"\b(?:we|i|you|they|it|he|she|which|who)\b", re.I)
 
 
-def _general_kpis(s: str, period: str, page: int) -> list[Statement]:
+def general_kpis(s: str, period: str, page: int) -> list[Statement]:
+    """Measures a company states in one sentence ("<measure> was / reached <number>", "<measure> grew
+    N%"), as reported statements for ``period`` on ``page``. Uses the identity set by :func:`using` /
+    :func:`extract` to strip the company's names and recognise its segments and template measures.
+    Public: :mod:`erw.ingest.filing_kpis` reads filings with it."""
     out: list[Statement] = []
     for m in [*KPI_GROWTH.finditer(s), *KPI_LEVEL.finditer(s)]:
         label = FILLER.sub("", drop_company(m.group("label")).strip(" ,")).strip()
@@ -1739,6 +1743,9 @@ def _general_kpis(s: str, period: str, page: int) -> list[Statement]:
             Statement("reported", key, basis, label, period, round(val, 6), unit, None, None, page, quote(s))
         )
     return out
+
+
+_general_kpis = general_kpis  # the old private name, kept for callers not yet updated
 
 
 def transcript_statements(pages: list[Page]) -> list[Statement]:
@@ -1947,6 +1954,7 @@ __all__ = [
     "classify",
     "extract",
     "find_broker",
+    "general_kpis",
     "metric_of",
     "parse_num",
     "parse_period",

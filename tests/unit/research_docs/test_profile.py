@@ -11,7 +11,7 @@ import pytest
 from erw.ingest import doc_profile as dp
 from erw.ingest import kpi_vocab as kv
 from erw.ingest.pdf_pages import read_text
-from erw.ingest.research_extract import _general_kpis, extract
+from erw.ingest.research_extract import extract, general_kpis
 from erw.services import research_docs as docs
 
 
@@ -153,14 +153,14 @@ def test_broker_history_and_staleness(store):
         ("Load factor was 84.5%, a record.", "kpi.load_factor", 0.845),
     ],
 )
-def test_general_kpis_from_calls(sentence, metric, value):
-    got = {s.metric: s.value for s in _general_kpis(sentence, "Q3 FY2026", 1)}
+def testgeneral_kpis_from_calls(sentence, metric, value):
+    got = {s.metric: s.value for s in general_kpis(sentence, "Q3 FY2026", 1)}
     assert got[metric] == pytest.approx(value)
 
 
 def test_calls_skip_standard_lines_and_noise():
     s = "Revenue was $5.9 billion, our buyback of $2 billion was completed and we expect growth of 10%."
-    assert _general_kpis(s, "Q3 FY2026", 1) == []
+    assert general_kpis(s, "Q3 FY2026", 1) == []
 
 
 def test_canonical_names():
