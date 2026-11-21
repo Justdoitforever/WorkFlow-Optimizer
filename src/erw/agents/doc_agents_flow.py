@@ -169,7 +169,14 @@ class DocBriefAgent:
                     0.6,
                 )
                 break
-        points = [(rec, p) for rec in recs for p in rec.get("points") or [] if p.get("text")]
+        # the analyst's own report or notes are not a third party's view to test (doc_type "own_report")
+        points = [
+            (rec, p)
+            for rec in recs
+            if rec.get("doc_type") != "own_report"
+            for p in rec.get("points") or []
+            if p.get("text")
+        ]
         for kind in ("debate", "risk"):
             for rec, p in [(r, p) for r, p in points if p.get("kind") == kind][:2]:
                 text = _short(p["text"], 180)
@@ -259,6 +266,8 @@ class DocReportAgent:
         have_risks = {_norm(r) for r in payload.get("risks") or [] if isinstance(r, str)}
         n = 0
         for rec in recs:
+            if rec.get("doc_type") == "own_report":  # your own memo is not a broker's risk
+                continue
             for p in rec.get("points") or []:
                 if p.get("kind") != "risk" or n >= MAX_RISKS:
                     continue

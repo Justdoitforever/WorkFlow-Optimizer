@@ -295,3 +295,21 @@ def test_later_upload_flags_stages_without_making_them_stale(root, wf, runs, mon
     assert wf.current(run_id, StageId.BUSINESS).status != Status.STALE
     # every stage's list reads the same store, with the stage each document was added at
     assert [r.get("added_stage") for r in docs.documents(run_id)] == [1, 4]
+
+
+OWN = "\n".join(
+    [
+        "Widget Corp (WDGT) - my investment memo, 20 November 2026",
+        "Rating: Buy. Price target $140.",
+        "In our view the key debate is whether seat growth can reaccelerate next year.",
+        "Key risks include churn among small customers.",
+    ]
+)
+
+
+def test_own_report_is_not_quoted_as_a_broker(root):
+    rec = add("r", "my memo.txt", OWN)
+    assert rec["doc_type"] == "own_report" and not rec["broker"]
+    stage1 = DocBriefAgent().propose(AgentContext("r", StageId.BRIEF, StageInput(), {}))
+    stage6 = DocReportAgent().propose(AgentContext("r", StageId.VIEW, StageInput(), {}))
+    assert stage1 == [] and stage6 == []  # no broker view, and your own debates and risks are not cited back
