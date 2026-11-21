@@ -41,9 +41,12 @@ class Case:
     breakdown: str = ""  # adds_up | partial | ""
     risk: str = ""
     extra_tables: list[tuple[str, list[tuple[str, tuple[str, ...]]]]] = field(default_factory=list)
+    former: tuple[str, ...] = ()  # former registrant names (SEC submissions)
 
     def identity(self) -> ci.CompanyIdentity:
-        return ci.CompanyIdentity(name=self.name, ticker=self.ticker, sic=self.sic, members=self.members)
+        return ci.CompanyIdentity(
+            name=self.name, ticker=self.ticker, sic=self.sic, members=self.members, former_names=self.former
+        )
 
     def note(self) -> str:
         lines = [
@@ -270,6 +273,71 @@ CASES = [
         {},
         risk="Key risks include a rise in catastrophe losses and softer pricing.",
     ),
+    # search & advertising: SIC 7370, segments from the 10-K, ad-auction measures
+    Case(
+        "GOOGL",
+        "ALPHABET INC.",
+        "7370",
+        ("Google Services", "Google Cloud", "Other Bets"),
+        [
+            ("Google Services", ("304,930", "335,000", "366,000")),
+            ("Google Cloud", ("43,229", "58,000", "76,000")),
+            ("Other Bets", ("1,648", "1,700", "1,900")),
+            ("Total revenue", ("350,018", "394,900", "444,100")),
+            ("Paid clicks (%)", ("5.0", "6.0", "5.5")),
+            ("Cost-per-click (%)", ("7.0", "4.0", "4.5")),
+            ("Traffic acquisition costs", ("55,000", "59,500", "64,000")),
+            ("Cloud backlog", ("106,000", "155,000", "200,000")),
+            ("EPS", ("8.04", "10.20", "11.40")),
+        ],
+        {
+            "seg.google_service": "usd_m",
+            "seg.google_cloud": "usd_m",
+            "seg.other_bet": "usd_m",
+            "revenue": "usd_m",
+            "kpi.paid_clicks": "pct",
+            "kpi.cost_per_click": "pct",
+            "kpi.traffic_acquisition_costs": "usd_m",
+            "kpi.backlog": "usd_m",
+            "eps": "usd",
+        },
+        {"kpi.arr", "kpi.net_revenue_retention", "kpi.comparable_sales", "fin.deposits"},
+        {"Google Cloud: Revenue": 43229.0, "Revenue": 350018.0},
+        breakdown="adds_up",  # hedging gains are the 0.06% left over
+        risk="Key risks include AI answers cannibalising paid clicks and slower Google Cloud growth.",
+    ),
+    # social media: SIC 7370, users x ARPU, impressions x price per ad; a former name in the labels
+    Case(
+        "META",
+        "META PLATFORMS, INC.",
+        "7370",
+        ("Family of Apps", "Reality Labs"),
+        [
+            ("Facebook Family of Apps", ("162,355", "196,000", "228,000")),
+            ("Reality Labs", ("2,146", "2,300", "2,600")),
+            ("Revenue", ("164,501", "198,300", "230,600")),
+            ("Daily active people (bn)", ("3.35", "3.50", "3.62")),
+            ("Average revenue per person ($)", ("49.63", "57.40", "64.10")),
+            ("Ad impressions (%)", ("11.0", "10.0", "8.0")),
+            ("Average price per ad (%)", ("10.0", "9.0", "7.0")),
+            ("EPS", ("23.86", "27.90", "30.50")),
+        ],
+        {
+            "seg.family_app": "usd_m",
+            "seg.reality_lab": "usd_m",
+            "revenue": "usd_m",
+            "kpi.dau": "count",
+            "kpi.arpu": "usd",
+            "kpi.ad_impressions": "pct",
+            "kpi.price_per_ad": "pct",
+            "eps": "usd",
+        },
+        {"kpi.arr", "kpi.comparable_sales", "kpi.combined_ratio", "seg.cloud"},
+        {"Family of Apps: Revenue": 162355.0, "Revenue": 164501.0},
+        breakdown="adds_up",
+        risk="Key risks include slower ad impressions growth and Reality Labs losses.",
+        former=("FACEBOOK INC",),
+    ),
 ]
 IDS = [c.ticker for c in CASES]
 
@@ -292,8 +360,7 @@ def test_the_lines_that_apply_and_nothing_else(case):
         base = metric.removesuffix("_growth")
         assert kv.applies(base, industry, brokers=1).applies, (metric, industry)
     # the market price row is listed as unmatched, not made into a line
-    for v in ex.values:
-        assert "price" not in v.label.lower() or v.metric.startswith("kpi.realized")
+    assert not any(v.label.lower().startswith("share price") for v in ex.values)
 
 
 @pytest.mark.parametrize("case", CASES, ids=IDS)
@@ -388,6 +455,15 @@ def test_transcripts_for_dissimilar_companies():
     )
     assert nvda["seg.data_center"].value == 51200 and nvda["seg.gaming"].value == 4300
     assert not any(k.startswith("kpi.") for k in nvda)
+    meta = statements(
+        by["META"],
+        "Daily active people was 3.43 billion on average for September. Ad impressions increased 14%.",
+    )
+    assert meta["kpi.dau"].value == pytest.approx(3.43e9) and meta["kpi.dau"].unit == "count"
+    assert meta["kpi.ad_impressions_growth"].value == pytest.approx(0.14)
+    googl = statements(by["GOOGL"], "Paid clicks increased 7%. Google Cloud revenue was $15.2 billion.")
+    assert googl["kpi.paid_clicks_growth"].value == pytest.approx(0.07)
+    assert googl["seg.google_cloud"].value == 15200
 
 
 def test_driver_ranking_is_sensible_for_a_segment_company(tmp_path, monkeypatch):

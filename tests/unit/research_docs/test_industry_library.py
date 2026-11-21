@@ -59,7 +59,7 @@ def test_cases_the_separate_lists_got_wrong():
     # computer services / information retrieval: internet to both readers (were software to one)
     for code in ("7370", "7375"):
         assert packs.pack_for_sic(code).pack_id == "internet_platforms"
-        assert kt.template_for_sic(code) is None
+        assert kt.template_for_sic(code).id == "internet_platforms"  # type: ignore[union-attr]
     # a bank holding company and a restaurant now get their industry in Stage 2 too
     assert packs.pack_for_sic("6712").pack_id == "banks"
     assert packs.pack_for_sic("5812").pack_id == "retail"

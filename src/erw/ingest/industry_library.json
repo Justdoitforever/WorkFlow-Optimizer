@@ -248,7 +248,21 @@
       "id": "internet_platforms",
       "label": "Internet platforms",
       "sic": ["7370", "7375", "4899"],
-      "measures": [],
+      "measures": [
+        {"key": "kpi.dau", "label": "Daily active users", "wordings": ["daily active users", "dau", "daus", "daily active people", "dap", "daps", "family daily active people", "daily actives", "daily active uniques"], "unit": "count", "kind": "stock"},
+        {"key": "kpi.mau", "label": "Monthly active users", "wordings": ["monthly active users", "mau", "maus", "monthly active people", "map", "maps", "family monthly active people", "monthly actives", "logged-in users"], "unit": "count", "kind": "stock"},
+        {"key": "kpi.arpu", "label": "ARPU", "wordings": ["arpu", "average revenue per user", "arpp", "average revenue per person", "average revenue per daily active user", "arpdau", "arpu (global)", "worldwide arpu"], "unit": "usd", "kind": "rate"},
+        {"key": "kpi.paid_clicks", "label": "Paid clicks growth", "wordings": ["paid clicks", "paid click growth", "paid clicks growth", "paid clicks change", "aggregate paid clicks"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.cost_per_click", "label": "Cost-per-click growth", "wordings": ["cost-per-click", "cost per click", "cpc", "cpc growth", "cost-per-click change", "aggregate cost-per-click"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.ad_impressions", "label": "Ad impressions growth", "wordings": ["ad impressions", "ad impression growth", "ad impressions growth", "impressions", "impressions growth", "impressions served", "paid impressions"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.price_per_ad", "label": "Average price per ad growth", "wordings": ["average price per ad", "price per ad", "ad price", "average ad price", "price per ad growth", "cost-per-impression", "cost per impression", "cpm"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.traffic_acquisition_costs", "label": "Traffic acquisition costs", "wordings": ["traffic acquisition costs", "traffic acquisition cost", "tac", "total tac"], "unit": "usd_m", "kind": "flow"},
+        {"key": "kpi.paid_subscribers", "label": "Paid subscriptions", "wordings": ["paid subscriptions", "paid subscribers", "paying subscribers", "subscribers"], "unit": "count", "kind": "stock"},
+        {"key": "kpi.backlog", "label": "Cloud backlog", "wordings": ["cloud backlog", "backlog", "revenue backlog", "cloud remaining performance obligations"], "unit": "usd_m", "kind": "stock"},
+        {"key": "seg.advertising", "label": "Advertising", "wordings": ["advertising", "advertising revenue", "ad revenue", "ads revenue", "total advertising", "advertising revenues"], "unit": "usd_m", "kind": "flow", "breakdown_of": "revenue"},
+        {"key": "seg.cloud", "label": "Cloud", "wordings": ["cloud", "cloud revenue", "cloud revenues"], "unit": "usd_m", "kind": "flow", "breakdown_of": "revenue"},
+        {"key": "seg.subscriptions_devices", "label": "Subscriptions, platforms and devices", "wordings": ["subscriptions, platforms and devices", "subscriptions platforms and devices", "subscriptions and devices"], "unit": "usd_m", "kind": "flow", "breakdown_of": "revenue"}
+      ],
       "pack": {
         "name": "Internet platforms & digital advertising",
         "revenue_drivers": [
