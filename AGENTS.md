@@ -12,8 +12,9 @@ excluded."*
 
 - **Any company, any industry.** Nothing may be written for one company or one sector only (no ticker,
   company name or sector-specific list in the logic). Industry-specific knowledge goes in a table keyed by
-  industry (the Stage 2 industry packs in `erw/agents/stage2_packs.py`, chosen by SEC SIC code; the KPI
-  families in `erw/ingest/kpi_vocab.py`), always with a generic fallback for companies no table covers.
+  industry: the industry library, `src/erw/ingest/industry_library.json` (one module per industry: SIC
+  codes, measures, the Stage 2 pack, and the KPI families). Add an industry there, not in code, and always
+  keep a generic fallback for companies no module covers.
 - **Recognize what applies, exclude what doesn't, and say why.** A KPI, line item, driver or document is
   proposed only when it fits the run's company and industry (no ARR for a bank, no loan book for a
   software company; a note about another company is context, not the company's own numbers). Anything

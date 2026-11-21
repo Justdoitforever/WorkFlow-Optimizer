@@ -1,4 +1,8 @@
-"""Industry KPI templates, kept as data (``kpi_templates.json``), chosen by the company's SEC SIC code.
+"""Industry KPI templates, kept as data, chosen by the company's SEC SIC code.
+
+The data is the ``measures`` of each module in the industry library (``industry_library.json``, read
+through :mod:`erw.ingest.industry_library`), which also holds the Stage 2 packs and the KPI vocabulary's
+families, so every reader gets the same industry for a SIC code.
 
 The research-document reader recognises a line in three layers, most specific first:
 
@@ -9,20 +13,20 @@ The research-document reader recognises a line in three layers, most specific fi
 3. the generic reader: any other labelled row becomes a company line (unit read from its label), and
    rows that are not measures are listed as unmatched on the document, never dropped silently.
 
-Industries no template covers use layer 1 and 3 only. To cover a new industry, add a template to the
-JSON file (no code change).
+Industries no template covers use layer 1 and 3 only. To cover a new industry, add a module (or
+measures to a module) in the library file (no code change).
 """
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass
 from functools import lru_cache
-from pathlib import Path
 from typing import Any
 
-DATA = Path(__file__).with_name("kpi_templates.json")
+from erw.ingest import industry_library as lib
+
+DATA = lib.DATA  # the industry library (the templates were kpi_templates.json before)
 UNITS = ("usd_m", "usd", "pct", "count", "x")
 KINDS = ("stock", "flow", "rate")
 # words a label carries in front of a measure without changing it ("Total ending ARR", "Adj. FFO")
@@ -92,9 +96,11 @@ def _norm(label: str) -> str:
 
 @lru_cache(maxsize=1)
 def templates() -> tuple[Template, ...]:
-    raw: dict[str, Any] = json.loads(DATA.read_text(encoding="utf-8"))
     out = []
-    for t in raw.get("templates") or []:
+    for mod in lib.modules():
+        if not mod.measures:
+            continue  # a module nobody has written measures for has no template
+        t: dict[str, Any] = {"id": mod.id, "label": mod.label, "sic": mod.sic, "measures": mod.measures}
         measures = tuple(
             Measure(
                 key=str(m["key"]),

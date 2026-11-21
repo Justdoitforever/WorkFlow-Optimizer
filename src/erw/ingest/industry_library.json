@@ -1,0 +1,392 @@
+{
+  "version": 1,
+  "about": "The industry library: one module per industry or business model. id and label; sic (SEC SIC code prefixes, longest prefix wins); measures (what brokers model: key, label, wordings, unit usd_m | usd | pct | count | x, kind stock | flow | rate, optional breakdown_of); pack (Stage 2 methodology: revenue and cost drivers, KPIs, external factors, sample peers; null when not written yet). families: the KPI vocabulary (key, label, regex pattern on the normalised label, industries = module ids or 'any'). Read through erw.ingest.industry_library; add an industry by adding a module here, not code. Design: docs/design/company-first-industry-fit.md.",
+  "modules": [
+    {
+      "id": "banks",
+      "label": "Banks",
+      "sic": ["6021", "6022", "6029", "6035", "6036", "6081", "6082", "6111", "6141", "6153", "6159", "6162", "6172", "6199", "6712"],
+      "measures": [
+        {"key": "fin.net_interest_income", "label": "Net interest income", "wordings": ["net interest income", "nii", "net interest income fte", "nii ex markets"], "unit": "usd_m", "kind": "flow"},
+        {"key": "kpi.net_interest_margin", "label": "Net interest margin", "wordings": ["net interest margin", "nim", "net interest yield"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.provisions", "label": "Provision for credit losses", "wordings": ["provision for credit losses", "provisions", "provision expense", "credit costs", "loan loss provision", "loan loss provisions", "provision for loan losses"], "unit": "usd_m", "kind": "flow"},
+        {"key": "kpi.net_charge_offs", "label": "Net charge-offs", "wordings": ["net charge-offs", "net charge offs", "ncos", "nco", "nco ratio", "net charge-off rate"], "unit": "usd_m", "kind": "flow"},
+        {"key": "kpi.cet1_ratio", "label": "CET1 ratio", "wordings": ["cet1 ratio", "cet1", "cet 1 ratio", "common equity tier 1", "common equity tier 1 ratio", "standardized cet1"], "unit": "pct", "kind": "rate"},
+        {"key": "fin.deposits", "label": "Deposits", "wordings": ["deposits", "average deposits", "period-end deposits", "eop deposits"], "unit": "usd_m", "kind": "stock"},
+        {"key": "fin.loans", "label": "Loans", "wordings": ["loans", "average loans", "period-end loans", "eop loans", "loans and leases", "net loans", "gross loans"], "unit": "usd_m", "kind": "stock"},
+        {"key": "fin.noninterest_revenue", "label": "Noninterest revenue", "wordings": ["noninterest revenue", "non-interest revenue", "noninterest income", "non-interest income", "fee income", "fees and commissions"], "unit": "usd_m", "kind": "flow"},
+        {"key": "kpi.efficiency_ratio", "label": "Efficiency ratio", "wordings": ["efficiency ratio", "overhead ratio", "cost/income ratio", "cost to income ratio"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.rote", "label": "Return on tangible equity", "wordings": ["rote", "rotce", "return on tangible common equity", "return on tangible equity"], "unit": "pct", "kind": "rate"},
+        {"key": "fin.book_value_per_share", "label": "Tangible book value per share", "wordings": ["tangible book value per share", "tbvps", "book value per share", "bvps"], "unit": "usd", "kind": "stock"},
+        {"key": "kpi.aum", "label": "Assets under management", "wordings": ["aum", "assets under management", "client assets", "aum (bn)"], "unit": "usd_m", "kind": "stock"}
+      ],
+      "pack": {
+        "name": "Banks",
+        "revenue_drivers": [
+          {"name": "Earning assets x net interest margin", "definition": "Loans and securities times spread.", "keywords": ["net interest margin", "earning assets"]},
+          {"name": "Fee income", "definition": "Card, wealth, banking and trading fees.", "keywords": ["noninterest income", "fees"]}
+        ],
+        "cost_drivers": [
+          {"name": "Credit losses", "definition": "Provision for credit losses.", "keywords": ["provision for credit losses", "charge-offs"]},
+          {"name": "Efficiency", "definition": "Non-interest expense / revenue.", "keywords": ["noninterest expense", "efficiency ratio"]},
+          {"name": "Deposit cost", "definition": "Rate paid on deposits.", "keywords": ["deposit", "cost of funds"]}
+        ],
+        "kpis": [
+          {"name": "Net interest margin", "definition": "Net interest income / earning assets.", "keywords": ["net interest margin"], "unit": "%", "why": "Core profitability."},
+          {"name": "CET1 ratio", "definition": "Common equity tier 1 capital / risk-weighted assets.", "keywords": ["CET1", "common equity tier 1"], "unit": "%", "why": "Capital strength and payouts."},
+          {"name": "Net charge-off rate", "definition": "Loan losses / average loans.", "keywords": ["net charge-off"], "unit": "%", "why": "Credit quality."},
+          {"name": "ROTE", "definition": "Return on tangible common equity.", "keywords": ["return on tangible"], "unit": "%", "why": "Drives P/TBV."}
+        ],
+        "external": [],
+        "sample_peers": ["JPM", "BAC", "WFC", "C", "USB", "PNC"],
+        "notes": "Value with residual income or P/TBV vs ROTE, not FCFF DCF."
+      }
+    },
+    {
+      "id": "insurance",
+      "label": "Insurance",
+      "sic": ["6311", "6321", "6324", "6331", "6351", "6361", "6399", "6411"],
+      "measures": [
+        {"key": "kpi.combined_ratio", "label": "Combined ratio", "wordings": ["combined ratio", "underlying combined ratio", "core combined ratio", "accident year combined ratio"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.loss_ratio", "label": "Loss ratio", "wordings": ["loss ratio", "loss and lae ratio", "loss and loss adjustment expense ratio", "medical loss ratio", "mlr", "benefit ratio"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.expense_ratio", "label": "Expense ratio", "wordings": ["expense ratio", "underwriting expense ratio"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.premiums_written", "label": "Net premiums written", "wordings": ["net premiums written", "premiums written", "gross written premiums", "gross premiums written", "npw", "gwp"], "unit": "usd_m", "kind": "flow"},
+        {"key": "kpi.premiums_earned", "label": "Net premiums earned", "wordings": ["net premiums earned", "premiums earned", "earned premiums", "npe", "premiums"], "unit": "usd_m", "kind": "flow"},
+        {"key": "kpi.catastrophe_losses", "label": "Catastrophe losses", "wordings": ["catastrophe losses", "cat losses", "catastrophes"], "unit": "usd_m", "kind": "flow"},
+        {"key": "fin.net_investment_income", "label": "Net investment income", "wordings": ["net investment income", "nii", "investment income"], "unit": "usd_m", "kind": "flow"},
+        {"key": "fin.book_value_per_share", "label": "Book value per share", "wordings": ["book value per share", "bvps", "book value per share ex aoci", "tangible book value per share"], "unit": "usd", "kind": "stock"},
+        {"key": "kpi.policies_in_force", "label": "Policies in force", "wordings": ["policies in force", "pif", "members", "medical members"], "unit": "count", "kind": "stock"}
+      ],
+      "pack": null
+    },
+    {
+      "id": "reits",
+      "label": "REITs",
+      "sic": ["6798"],
+      "measures": [
+        {"key": "kpi.ffo", "label": "FFO", "wordings": ["ffo", "funds from operations", "nareit ffo", "core ffo", "normalized ffo"], "unit": "usd_m", "kind": "flow"},
+        {"key": "kpi.affo", "label": "AFFO", "wordings": ["affo", "adjusted funds from operations", "adjusted ffo"], "unit": "usd_m", "kind": "flow"},
+        {"key": "kpi.ffo_per_share", "label": "FFO per share", "wordings": ["ffo per share", "ffo/share", "core ffo per share", "affo per share", "affo/share", "ffo/sh", "affo/sh"], "unit": "usd", "kind": "flow"},
+        {"key": "kpi.occupancy", "label": "Occupancy", "wordings": ["occupancy", "occupancy rate", "leased rate", "percent leased", "same-store occupancy"], "unit": "pct", "kind": "stock"},
+        {"key": "kpi.same_property_noi", "label": "Same-property NOI growth", "wordings": ["same-property noi", "same-store noi", "same store noi", "ss noi", "sp noi", "same-property noi growth", "same-store noi growth"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.noi", "label": "Net operating income", "wordings": ["noi", "net operating income", "cash noi"], "unit": "usd_m", "kind": "flow"},
+        {"key": "kpi.leasing_spread", "label": "Leasing spreads", "wordings": ["leasing spreads", "leasing spread", "rent spreads", "cash leasing spreads", "re-leasing spreads"], "unit": "pct", "kind": "rate"}
+      ],
+      "pack": {
+        "name": "Real estate investment trusts",
+        "revenue_drivers": [
+          {"name": "Occupancy x rent", "definition": "Leased area times rent per unit.", "keywords": ["occupancy", "rent"]}
+        ],
+        "cost_drivers": [
+          {"name": "Property operating cost and interest", "definition": "Opex and debt cost.", "keywords": ["operating expenses", "interest expense"]}
+        ],
+        "kpis": [
+          {"name": "FFO / AFFO per share", "definition": "Funds from operations.", "keywords": ["funds from operations", "FFO"], "unit": "$", "why": "Main earnings measure."},
+          {"name": "Occupancy", "definition": "Leased share of space.", "keywords": ["occupancy"], "unit": "%", "why": "Rent base."}
+        ],
+        "external": [],
+        "sample_peers": ["PLD", "O", "SPG", "EQIX", "AMT"],
+        "notes": ""
+      }
+    },
+    {
+      "id": "oil_gas_ep",
+      "label": "Oil & gas",
+      "sic": ["1311", "1321", "1381", "1382", "1389", "2911", "2990", "4922", "4923", "5171", "5172"],
+      "measures": [
+        {"key": "kpi.production", "label": "Production", "wordings": ["production", "total production", "net production", "upstream production", "liquids production", "oil production", "gas production", "boe/d", "mboe/d", "kboe/d", "production (mboe/d)", "production (kboe/d)"], "unit": "count", "kind": "flow"},
+        {"key": "kpi.realized_price", "label": "Realized price", "wordings": ["realized price", "realized prices", "realized oil price", "realized gas price", "realized liquids price", "average realized price", "realized price per boe"], "unit": "usd", "kind": "rate"},
+        {"key": "kpi.reserves", "label": "Proved reserves", "wordings": ["proved reserves", "reserves", "1p reserves", "reserve life"], "unit": "count", "kind": "stock"},
+        {"key": "kpi.lifting_cost", "label": "Lifting / unit cost", "wordings": ["lifting cost", "lifting costs", "lease operating expense", "loe", "unit cost", "cash cost per boe", "opex per boe"], "unit": "usd", "kind": "rate"},
+        {"key": "kpi.refining_throughput", "label": "Refining throughput", "wordings": ["refinery throughput", "refining throughput", "throughput", "crude runs"], "unit": "count", "kind": "flow"},
+        {"key": "kpi.refining_margin", "label": "Refining margin", "wordings": ["refining margin", "refining margins", "crack spread", "margin capture"], "unit": "usd", "kind": "rate"},
+        {"key": "seg.upstream", "label": "Upstream", "wordings": ["upstream", "upstream earnings", "exploration and production", "e&p"], "unit": "usd_m", "kind": "flow", "breakdown_of": "net_income"},
+        {"key": "seg.downstream", "label": "Downstream", "wordings": ["downstream", "energy products", "refining and marketing", "downstream earnings"], "unit": "usd_m", "kind": "flow", "breakdown_of": "net_income"},
+        {"key": "seg.chemical", "label": "Chemicals", "wordings": ["chemical", "chemicals", "chemical products"], "unit": "usd_m", "kind": "flow", "breakdown_of": "net_income"}
+      ],
+      "pack": {
+        "name": "Oil & gas exploration and production",
+        "revenue_drivers": [
+          {"name": "Production x realised price", "definition": "Volumes times realised oil/gas price.", "keywords": ["production", "realized price"]}
+        ],
+        "cost_drivers": [
+          {"name": "Lifting and finding cost", "definition": "Per-barrel operating and development cost.", "keywords": ["lease operating", "per barrel"]}
+        ],
+        "kpis": [
+          {"name": "Production", "definition": "Barrels of oil equivalent per day.", "keywords": ["boe", "barrels"], "unit": "boe/d", "why": "Volume."},
+          {"name": "Reserve life", "definition": "Proved reserves / production.", "keywords": ["proved reserves"], "unit": "years", "why": "Sustainability."}
+        ],
+        "external": [
+          {"name": "Commodity prices", "definition": "Oil and gas prices.", "keywords": ["oil price", "natural gas price"], "direction": "mixed", "category": "commodities"}
+        ],
+        "sample_peers": ["XOM", "CVX", "COP", "EOG", "OXY"],
+        "notes": ""
+      }
+    },
+    {
+      "id": "retail",
+      "label": "Retail",
+      "sic": ["52", "53", "54", "55", "56", "57", "58", "59", "5311", "5331", "5399", "5411", "5912", "5940", "5961", "5651", "5700", "5200"],
+      "measures": [
+        {"key": "kpi.comparable_sales", "label": "Comparable sales", "wordings": ["comparable sales", "comparable store sales", "comps", "comp sales", "same-store sales", "same store sales", "sss", "comparable sales growth", "comp growth", "comparable sales ex gas", "comparable sales ex gas and fx", "core comparable sales", "adjusted comparable sales"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.store_count", "label": "Store count", "wordings": ["stores", "store count", "warehouses", "warehouse count", "number of stores", "number of warehouses", "locations", "clubs", "restaurants", "units", "ending stores", "total warehouses", "total stores"], "unit": "count", "kind": "stock"},
+        {"key": "kpi.new_stores", "label": "Net new stores", "wordings": ["net new stores", "new stores", "store openings", "new warehouses", "net new warehouses", "warehouse openings", "new units"], "unit": "count", "kind": "flow"},
+        {"key": "kpi.square_footage", "label": "Square footage", "wordings": ["square footage", "square feet", "sq ft", "selling square feet", "gross square footage", "total square feet"], "unit": "count", "kind": "stock"},
+        {"key": "kpi.paid_members", "label": "Paid members", "wordings": ["paid members", "paid memberships", "paid household members", "members", "memberships", "cardholders", "paid executive members", "executive members"], "unit": "count", "kind": "stock"},
+        {"key": "kpi.membership_fee_income", "label": "Membership fee income", "wordings": ["membership fee income", "membership fees", "membership income", "membership fee revenue"], "unit": "usd_m", "kind": "flow"},
+        {"key": "kpi.renewal_rate", "label": "Renewal rate", "wordings": ["renewal rate", "membership renewal rate", "u.s. and canada renewal rate", "worldwide renewal rate"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.traffic", "label": "Traffic / transactions", "wordings": ["traffic", "transactions", "shopping frequency", "customer traffic", "transaction count"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.average_ticket", "label": "Average ticket", "wordings": ["average ticket", "average transaction", "average basket", "average check", "ticket"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.ecommerce_sales", "label": "E-commerce sales", "wordings": ["e-commerce sales", "ecommerce sales", "digital sales", "online sales", "e-commerce", "digitally-enabled sales", "e-commerce comparable sales"], "unit": "usd_m", "kind": "flow"}
+      ],
+      "pack": {
+        "name": "Retail & consumer distribution",
+        "revenue_drivers": [
+          {"name": "Stores x sales per store", "definition": "Store count times average sales per store.", "keywords": ["stores", "warehouses"]},
+          {"name": "Comparable sales", "definition": "Same-store sales growth: traffic x ticket.", "keywords": ["comparable sales", "same-store"]},
+          {"name": "Membership / e-commerce", "definition": "Fee income and online penetration.", "keywords": ["membership", "e-commerce"]}
+        ],
+        "cost_drivers": [
+          {"name": "Merchandise cost and mix", "definition": "Product cost, mix and markdowns.", "keywords": ["merchandise", "markdown"]},
+          {"name": "Labour and occupancy", "definition": "Wages and rent.", "keywords": ["wages", "labor", "occupancy"]}
+        ],
+        "kpis": [
+          {"name": "Comparable sales growth", "definition": "Sales growth at stores open over a year.", "keywords": ["comparable sales"], "unit": "%", "why": "Organic demand."},
+          {"name": "Gross margin", "definition": "Gross profit / sales.", "keywords": ["gross margin"], "unit": "%", "why": "Pricing and mix."},
+          {"name": "Inventory turnover", "definition": "Cost of sales / inventory.", "keywords": ["inventory"], "unit": "x", "why": "Working capital."},
+          {"name": "Renewal rate", "definition": "Share of members renewing.", "keywords": ["renewal rate"], "unit": "%", "why": "Fee income stability."}
+        ],
+        "external": [],
+        "sample_peers": ["WMT", "COST", "TGT", "BJ", "DG", "DLTR", "AMZN"],
+        "notes": ""
+      }
+    },
+    {
+      "id": "software_saas",
+      "label": "Software & SaaS",
+      "sic": ["7371", "7372", "7373", "7374"],
+      "measures": [
+        {"key": "kpi.arr", "label": "ARR", "wordings": ["arr", "ending arr", "annual recurring revenue", "annualized recurring revenue", "total arr", "total ending arr"], "unit": "usd_m", "kind": "stock"},
+        {"key": "kpi.net_new_arr", "label": "Net new ARR", "wordings": ["net new arr", "nnarr", "incremental arr", "incremental total arr", "net new total arr"], "unit": "usd_m", "kind": "flow"},
+        {"key": "kpi.net_revenue_retention", "label": "Net revenue retention", "wordings": ["net revenue retention", "net dollar retention", "net retention rate", "nrr", "ndr", "dollar-based net retention", "dbnrr", "net expansion rate"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.rpo", "label": "RPO", "wordings": ["rpo", "remaining performance obligations", "remaining performance obligation", "total rpo"], "unit": "usd_m", "kind": "stock"},
+        {"key": "kpi.crpo", "label": "Current RPO", "wordings": ["crpo", "current rpo", "current remaining performance obligations"], "unit": "usd_m", "kind": "stock"},
+        {"key": "kpi.billings", "label": "Billings", "wordings": ["billings", "calculated billings", "current billings"], "unit": "usd_m", "kind": "flow"},
+        {"key": "kpi.customers", "label": "Customers", "wordings": ["customers", "total customers", "paying customers", "customers >$100k", "large customers", "enterprise customers"], "unit": "count", "kind": "stock"},
+        {"key": "kpi.mau", "label": "Monthly active users", "wordings": ["mau", "maus", "monthly active users"], "unit": "count", "kind": "stock"}
+      ],
+      "pack": {
+        "name": "Software & SaaS",
+        "revenue_drivers": [
+          {"name": "Customers x ARPU", "definition": "Paying customers times average revenue per customer.", "keywords": ["customers", "average revenue per", "ARPU"]},
+          {"name": "Net revenue retention", "definition": "Revenue from existing customers vs a year ago, incl. expansion and churn.", "keywords": ["net revenue retention", "net retention", "dollar-based"]},
+          {"name": "New bookings / RPO", "definition": "Remaining performance obligations and new contract value.", "keywords": ["remaining performance obligations", "bookings"]}
+        ],
+        "cost_drivers": [
+          {"name": "Hosting and data center cost", "definition": "Cloud infrastructure cost in cost of revenue.", "keywords": ["hosting", "data center"]},
+          {"name": "Sales & marketing efficiency", "definition": "S&M spend per $ of new ARR.", "keywords": ["sales and marketing"]},
+          {"name": "Stock-based compensation", "definition": "Equity pay; real cost excluded from non-GAAP.", "keywords": ["stock-based compensation"]}
+        ],
+        "kpis": [
+          {"name": "ARR growth", "definition": "Annual recurring revenue growth.", "keywords": ["annual recurring revenue", "ARR"], "unit": "% y/y", "why": "Leading indicator of revenue."},
+          {"name": "Net revenue retention", "definition": "Expansion less churn from the existing base.", "keywords": ["net revenue retention"], "unit": "%", "why": "Shows product stickiness."},
+          {"name": "RPO", "definition": "Contracted revenue not yet recognised.", "keywords": ["remaining performance obligations"], "unit": "$", "why": "Revenue visibility."},
+          {"name": "Free cash flow margin", "definition": "FCF / revenue.", "keywords": ["free cash flow"], "unit": "%", "why": "Cash conversion."}
+        ],
+        "external": [],
+        "sample_peers": ["MSFT", "ORCL", "CRM", "ADBE", "NOW", "SAP", "WDAY"],
+        "notes": ""
+      }
+    },
+    {
+      "id": "semis_accelerated_compute",
+      "label": "Semiconductors",
+      "sic": ["3674", "3672", "3577", "3576", "3559", "3825"],
+      "measures": [
+        {"key": "seg.data_center", "label": "Data center", "wordings": ["data center", "datacenter", "data centre", "data center revenue", "compute and networking", "server", "cloud"], "unit": "usd_m", "kind": "flow", "breakdown_of": "revenue"},
+        {"key": "seg.gaming", "label": "Gaming", "wordings": ["gaming", "gaming revenue", "consumer gaming"], "unit": "usd_m", "kind": "flow", "breakdown_of": "revenue"},
+        {"key": "seg.client", "label": "PC / client", "wordings": ["pc", "client", "client computing", "pcs", "personal computing"], "unit": "usd_m", "kind": "flow", "breakdown_of": "revenue"},
+        {"key": "seg.mobile", "label": "Smartphone / mobile", "wordings": ["smartphone", "smartphones", "mobile", "handsets", "handset"], "unit": "usd_m", "kind": "flow", "breakdown_of": "revenue"},
+        {"key": "seg.automotive", "label": "Automotive", "wordings": ["automotive", "auto", "automotive and robotics"], "unit": "usd_m", "kind": "flow", "breakdown_of": "revenue"},
+        {"key": "seg.industrial", "label": "Industrial", "wordings": ["industrial", "industrial and iot", "iot", "embedded"], "unit": "usd_m", "kind": "flow", "breakdown_of": "revenue"},
+        {"key": "seg.networking", "label": "Networking / communications", "wordings": ["networking", "communications", "communications infrastructure", "wired infrastructure", "wireless"], "unit": "usd_m", "kind": "flow", "breakdown_of": "revenue"},
+        {"key": "seg.professional_visualization", "label": "Professional visualization", "wordings": ["professional visualization", "pro visualization", "pro viz", "proviz", "workstation"], "unit": "usd_m", "kind": "flow", "breakdown_of": "revenue"},
+        {"key": "kpi.wafer_shipments", "label": "Wafer shipments", "wordings": ["wafer shipments", "wafer starts", "wspm"], "unit": "count", "kind": "flow"},
+        {"key": "kpi.utilization", "label": "Utilization", "wordings": ["utilization", "utilization rate", "fab utilization"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.inventory_days", "label": "Inventory days", "wordings": ["inventory days", "days of inventory", "dio"], "unit": "count", "kind": "rate"}
+      ],
+      "pack": {
+        "name": "Semiconductors & accelerated computing",
+        "revenue_drivers": [
+          {"name": "Units shipped x ASP", "definition": "Chips or systems shipped times average selling price, by product family.", "keywords": ["average selling price", "units", "shipments"]},
+          {"name": "Data center / cloud capex", "definition": "Customers' capital spending on servers and accelerators.", "keywords": ["data center", "hyperscale", "cloud service providers", "capital expenditure"]},
+          {"name": "Product cycle and mix", "definition": "Share of revenue from the newest architecture; mix of systems vs chips.", "keywords": ["architecture", "product transition", "new products", "mix"]},
+          {"name": "End-market share", "definition": "Share of each end market (data center, PC, auto, edge) held by the company.", "keywords": ["market share", "end market"]}
+        ],
+        "cost_drivers": [
+          {"name": "Wafer and packaging cost", "definition": "Foundry wafer prices, advanced packaging (e.g. CoWoS) and memory cost.", "keywords": ["foundry", "wafer", "packaging", "memory", "TSMC", "Taiwan Semiconductor"]},
+          {"name": "Inventory and supply commitments", "definition": "Purchase obligations, prepaid capacity and inventory provisions.", "keywords": ["purchase obligations", "inventory provisions", "supply agreements", "excess inventory"]},
+          {"name": "R&D intensity", "definition": "Research and development spend as a share of revenue.", "keywords": ["research and development"]}
+        ],
+        "kpis": [
+          {"name": "Data center revenue growth", "definition": "Year-on-year growth of the data center segment.", "keywords": ["data center"], "unit": "% y/y", "why": "Largest profit pool; leads the valuation."},
+          {"name": "Gross margin", "definition": "Gross profit / revenue.", "keywords": ["gross margin"], "unit": "%", "why": "Shows pricing power and product mix."},
+          {"name": "Inventory days", "definition": "Inventory / cost of revenue x 365.", "keywords": ["inventory"], "unit": "days", "why": "Early warning of a demand slowdown or product transition."},
+          {"name": "Purchase obligations", "definition": "Committed supply purchases outstanding.", "keywords": ["purchase obligations"], "unit": "$", "why": "Size of supply bets ahead of demand."},
+          {"name": "Customer concentration", "definition": "Share of revenue from the largest direct customers.", "keywords": ["accounted for", "% of total revenue"], "unit": "% of revenue", "why": "Pricing and demand risk."}
+        ],
+        "external": [
+          {"name": "Export controls (China)", "definition": "Licence requirements limiting sales of advanced chips to China.", "keywords": ["export control", "China"], "direction": "-", "category": "trade & export controls"},
+          {"name": "Hyperscaler capex cycle", "definition": "Cloud providers' spending plans drive accelerator demand.", "keywords": ["capital expenditure", "cloud", "hyperscaler"], "direction": "mixed", "category": "demand"},
+          {"name": "Taiwan / foundry concentration", "definition": "Dependence on Taiwan-based foundry and packaging.", "keywords": ["Taiwan"], "direction": "-", "category": "geopolitics"}
+        ],
+        "sample_peers": ["AMD", "AVGO", "INTC", "QCOM", "MRVL", "TXN", "MU"],
+        "notes": ""
+      }
+    },
+    {
+      "id": "internet_platforms",
+      "label": "Internet platforms",
+      "sic": ["7370", "7375", "4899"],
+      "measures": [],
+      "pack": {
+        "name": "Internet platforms & digital advertising",
+        "revenue_drivers": [
+          {"name": "Users x ARPU", "definition": "Active users times average revenue per user.", "keywords": ["daily active", "monthly active", "average revenue per user"]},
+          {"name": "Ad impressions x price per ad", "definition": "Ad volume times average price.", "keywords": ["ad impressions", "price per ad"]}
+        ],
+        "cost_drivers": [
+          {"name": "Traffic acquisition and content cost", "definition": "Payments to partners and content owners.", "keywords": ["traffic acquisition", "content"]},
+          {"name": "Infrastructure capex and depreciation", "definition": "Data centers and servers.", "keywords": ["capital expenditures", "servers"]}
+        ],
+        "kpis": [
+          {"name": "Daily / monthly active users", "definition": "Engaged user base.", "keywords": ["daily active", "monthly active"], "unit": "m", "why": "Base for monetisation."},
+          {"name": "ARPU", "definition": "Revenue per user.", "keywords": ["average revenue per user"], "unit": "$", "why": "Monetisation trend."}
+        ],
+        "external": [],
+        "sample_peers": ["GOOGL", "META", "AMZN", "SNAP", "PINS"],
+        "notes": ""
+      }
+    },
+    {
+      "id": "pharma_biotech",
+      "label": "Pharma & biotech",
+      "sic": ["2834", "2835", "2836", "8731"],
+      "measures": [],
+      "pack": {
+        "name": "Pharmaceuticals & biotech",
+        "revenue_drivers": [
+          {"name": "Product sales by drug", "definition": "Patients x price per drug.", "keywords": ["net product sales", "patients"]},
+          {"name": "Pipeline launches", "definition": "New approvals and launches.", "keywords": ["pipeline", "approval", "clinical"]}
+        ],
+        "cost_drivers": [
+          {"name": "R&D and trials", "definition": "Clinical trial and research spend.", "keywords": ["research and development", "clinical"]}
+        ],
+        "kpis": [
+          {"name": "Sales by key product", "definition": "Revenue of top products.", "keywords": ["net product sales"], "unit": "$", "why": "Concentration and patent cliffs."},
+          {"name": "Pipeline milestones", "definition": "Upcoming trial readouts and approvals.", "keywords": ["phase 3", "FDA"], "unit": "events", "why": "Catalysts."}
+        ],
+        "external": [
+          {"name": "Drug pricing regulation", "definition": "Government price negotiation and reimbursement.", "keywords": ["pricing", "Inflation Reduction Act"], "direction": "-", "category": "regulation"}
+        ],
+        "sample_peers": ["LLY", "JNJ", "MRK", "PFE", "ABBV", "AMGN"],
+        "notes": ""
+      }
+    },
+    {
+      "id": "autos",
+      "label": "Autos",
+      "sic": ["3711", "3714", "3713"],
+      "measures": [],
+      "pack": {
+        "name": "Autos & EVs",
+        "revenue_drivers": [
+          {"name": "Deliveries x ASP", "definition": "Vehicles delivered times average price.", "keywords": ["deliveries", "average selling price"]}
+        ],
+        "cost_drivers": [
+          {"name": "Battery and materials cost", "definition": "Cells, steel and commodities.", "keywords": ["battery", "raw materials"]}
+        ],
+        "kpis": [
+          {"name": "Deliveries", "definition": "Vehicles delivered.", "keywords": ["deliveries"], "unit": "units", "why": "Volume."},
+          {"name": "Automotive gross margin", "definition": "Margin on vehicle sales.", "keywords": ["gross margin"], "unit": "%", "why": "Pricing."}
+        ],
+        "external": [],
+        "sample_peers": ["TSLA", "GM", "F", "TM", "RIVN"],
+        "notes": ""
+      }
+    },
+    {
+      "id": "generic",
+      "label": "General",
+      "sic": [],
+      "measures": [],
+      "pack": {
+        "name": "General (no industry pack yet)",
+        "revenue_drivers": [
+          {"name": "Volume x price", "definition": "Units or customers times price.", "keywords": ["volume", "price"]},
+          {"name": "Market size x share", "definition": "Addressable market times company share.", "keywords": ["market share", "addressable market"]}
+        ],
+        "cost_drivers": [
+          {"name": "Cost of revenue", "definition": "Direct cost of what is sold.", "keywords": ["cost of revenue", "cost of sales"]},
+          {"name": "Operating expenses", "definition": "R&D, sales and admin.", "keywords": ["operating expenses"]}
+        ],
+        "kpis": [
+          {"name": "Revenue growth", "definition": "Year-on-year revenue growth.", "keywords": ["revenue"], "unit": "% y/y", "why": "Top-line trend."},
+          {"name": "Operating margin", "definition": "Operating income / revenue.", "keywords": ["operating margin", "operating income"], "unit": "%", "why": "Profitability."},
+          {"name": "Free cash flow", "definition": "Operating cash flow less capex.", "keywords": ["free cash flow"], "unit": "$", "why": "Cash generation."}
+        ],
+        "external": [],
+        "sample_peers": [],
+        "notes": ""
+      }
+    }
+  ],
+  "families": [
+    {"key": "kpi.net_new_arr", "label": "Net new ARR", "pattern": "net new (?:total )?arr|\\bnnarr\\b|incremental (?:total )?arr", "industries": ["software_saas", "internet_platforms"]},
+    {"key": "kpi.arr", "label": "ARR", "pattern": "\\barr\\b|annual(?:ized)? recurring revenue", "industries": ["software_saas", "internet_platforms"]},
+    {"key": "kpi.net_revenue_retention", "label": "Net revenue retention", "pattern": "net (?:revenue|dollar|expansion) retention|\\bnrr\\b|\\bndr\\b", "industries": ["software_saas", "internet_platforms"]},
+    {"key": "kpi.rpo", "label": "RPO", "pattern": "\\bc?rpo\\b|remaining performance obligations?", "industries": ["any"]},
+    {"key": "kpi.billings", "label": "Billings", "pattern": "\\bbillings\\b|\\bcalculated billings\\b", "industries": ["software_saas", "internet_platforms"]},
+    {"key": "kpi.mau", "label": "Monthly active users", "pattern": "\\bm?aus?\\b|monthly active|\\bmaps\\b", "industries": ["internet_platforms", "software_saas"]},
+    {"key": "kpi.dau", "label": "Daily active users", "pattern": "\\bdaus?\\b|daily active|\\bdaps\\b", "industries": ["internet_platforms", "software_saas"]},
+    {"key": "kpi.paid_subscribers", "label": "Paid subscribers", "pattern": "(?:paid |paying )?(?:subscribers|memberships|members|subs)\\b|paid users|net adds|subscriber net additions", "industries": ["internet_platforms", "software_saas", "retail"]},
+    {"key": "kpi.arpu", "label": "ARPU", "pattern": "\\barpu\\b|\\barpm\\b|\\barpa\\b|average revenue per (?:user|member|account|subscriber)", "industries": ["internet_platforms", "software_saas"]},
+    {"key": "kpi.churn", "label": "Churn", "pattern": "\\bchurn\\b", "industries": ["internet_platforms", "software_saas"]},
+    {"key": "kpi.gmv", "label": "Gross merchandise value", "pattern": "\\bgmv\\b|gross merchandise|gross bookings|\\btpv\\b|total payment volume", "industries": ["internet_platforms", "retail"]},
+    {"key": "kpi.paid_clicks", "label": "Paid clicks / impressions", "pattern": "paid clicks|impressions|ad (?:load|price)|cost per click", "industries": ["internet_platforms"]},
+    {"key": "kpi.comparable_sales", "label": "Comparable sales", "pattern": "(?<!based )(?<!stock )\\bcomps?\\b(?! ?ensation)|comparable (?:store )?sales|same[- ]store sales|\\bsss\\b|like[- ]for[- ]like|\\blfl\\b|comp(?:arable)? (?:store )?growth", "industries": ["retail"]},
+    {"key": "kpi.store_count", "label": "Store count", "pattern": "(?:store|restaurant|unit|location) count|(?:number of |total )?stores\\b|(?:net )?new (?:stores|units)|store openings", "industries": ["retail"]},
+    {"key": "kpi.traffic", "label": "Traffic / transactions", "pattern": "\\btraffic\\b|transactions?\\b|customer counts?", "industries": ["retail"]},
+    {"key": "kpi.average_ticket", "label": "Average ticket", "pattern": "average (?:ticket|basket|check|order value)|\\baov\\b", "industries": ["retail"]},
+    {"key": "kpi.inventory_turnover", "label": "Inventory turnover", "pattern": "inventory turn(?:over|s)", "industries": ["retail", "semis_accelerated_compute"]},
+    {"key": "kpi.net_interest_margin", "label": "Net interest margin", "pattern": "net interest margin|\\bnim\\b", "industries": ["banks"]},
+    {"key": "fin.net_interest_income", "label": "Net interest income", "pattern": "net interest income|\\bnii\\b", "industries": ["banks"]},
+    {"key": "fin.loans", "label": "Loans", "pattern": "(?:total |gross |net |average )?loans(?: and leases)?\\b|loan book|loan growth", "industries": ["banks"]},
+    {"key": "fin.deposits", "label": "Deposits", "pattern": "(?:total |average )?deposits\\b|deposit growth", "industries": ["banks"]},
+    {"key": "kpi.cet1_ratio", "label": "CET1 ratio", "pattern": "\\bcet ?1\\b|common equity tier 1|tier 1 capital", "industries": ["banks"]},
+    {"key": "kpi.net_charge_offs", "label": "Net charge-offs", "pattern": "net charge[- ]offs?|\\bnco\\b|credit losses|provision for credit", "industries": ["banks"]},
+    {"key": "kpi.efficiency_ratio", "label": "Efficiency ratio", "pattern": "efficiency ratio", "industries": ["banks"]},
+    {"key": "kpi.rote", "label": "Return on tangible equity", "pattern": "\\brote\\b|return on (?:average )?tangible (?:common )?equity", "industries": ["banks"]},
+    {"key": "kpi.aum", "label": "Assets under management", "pattern": "\\baum\\b|assets under management|client assets", "industries": ["banks"]},
+    {"key": "fin.book_value_per_share", "label": "Tangible book value per share", "pattern": "(?:tangible )?book value per share|\\btbvps?\\b|\\bbvps\\b", "industries": ["banks", "reits"]},
+    {"key": "kpi.ffo", "label": "FFO / AFFO", "pattern": "\\ba?ffo\\b|funds from operations", "industries": ["reits"]},
+    {"key": "kpi.occupancy", "label": "Occupancy", "pattern": "occupancy|leased (?:rate|percentage)", "industries": ["reits"]},
+    {"key": "kpi.same_property_noi", "label": "Same-property NOI", "pattern": "same[- ](?:property|store|center) noi|\\bss ?noi\\b|\\bnoi\\b|net operating income", "industries": ["reits"]},
+    {"key": "kpi.leasing_spread", "label": "Leasing spreads", "pattern": "(?:re)?leasing spreads?|rent spreads?|cash spreads?", "industries": ["reits"]},
+    {"key": "kpi.production", "label": "Production", "pattern": "\\bproduction\\b|\\bboe(?:/d|pd)?\\b|\\bmboe|barrels (?:of oil )?(?:equivalent )?per day|\\bmmcf", "industries": ["oil_gas_ep", "autos"]},
+    {"key": "kpi.realized_price", "label": "Realized price", "pattern": "realized (?:oil |gas |ngl )?prices?", "industries": ["oil_gas_ep"]},
+    {"key": "kpi.reserves", "label": "Proved reserves", "pattern": "(?:proved )?reserves\\b|reserve life|reserve replacement", "industries": ["oil_gas_ep"]},
+    {"key": "kpi.lifting_cost", "label": "Lifting cost", "pattern": "lifting cost|lease operating expense|\\bloe\\b|cash cost per", "industries": ["oil_gas_ep"]},
+    {"key": "kpi.deliveries", "label": "Deliveries", "pattern": "deliveries|vehicles? delivered|unit sales|wholesale(?:s| units)|retail units", "industries": ["autos"]},
+    {"key": "kpi.asp", "label": "Average selling price", "pattern": "\\basp\\b|average selling price|average transaction price|\\batp\\b", "industries": ["any"]},
+    {"key": "kpi.data_center_revenue", "label": "Data center revenue", "pattern": "data ?cent(?:er|re)(?: revenue| sales)?", "industries": ["semis_accelerated_compute"]},
+    {"key": "kpi.wafer_shipments", "label": "Wafer shipments", "pattern": "wafer (?:shipments|starts)|\\bwspm\\b", "industries": ["semis_accelerated_compute"]},
+    {"key": "kpi.utilization", "label": "Utilization", "pattern": "utili[sz]ation(?: rate)?|\\butes\\b", "industries": ["semis_accelerated_compute"]},
+    {"key": "kpi.book_to_bill", "label": "Book-to-bill", "pattern": "book[- ]to[- ]bill|\\bb2b\\b", "industries": ["any"]},
+    {"key": "kpi.backlog", "label": "Backlog / orders", "pattern": "\\bbacklog\\b|order(?:s| intake| book)\\b|bookings\\b", "industries": ["any"]},
+    {"key": "kpi.prescriptions", "label": "Prescriptions", "pattern": "prescriptions|\\btrx\\b|\\bnrx\\b|scripts\\b", "industries": ["pharma_biotech"]},
+    {"key": "kpi.pipeline", "label": "Pipeline", "pattern": "pipeline (?:assets|programs|milestones)|phase (?:i|ii|iii|1|2|3) (?:trials|readouts)", "industries": ["pharma_biotech"]},
+    {"key": "kpi.headcount", "label": "Headcount", "pattern": "headcount|employees|\\bfte\\b", "industries": ["any"]},
+    {"key": "kpi.customers", "label": "Customers", "pattern": "(?:total |large |enterprise )?customers(?: count)?|customer count", "industries": ["any"]}
+  ]
+}

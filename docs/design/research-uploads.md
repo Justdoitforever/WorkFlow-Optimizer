@@ -120,7 +120,7 @@ each stored value carries `layer`:
 1. **filing**: a label naming one of the company's members is that segment; `research_docs.filing_matches`
    maps document lines to the company's Stage 3 lines by label or by figures (every shared fiscal year
    within 0.5%) and reports whether reported actuals reconcile (`erw.ingest.line_match`);
-2. **template**: the industry template chosen by SIC (`src/erw/ingest/kpi_templates.json`: banks,
+2. **template**: the industry template chosen by SIC (`src/erw/ingest/industry_library.json`: banks,
    insurance, REITs, oil & gas, retail, software, semiconductors; key, wordings, unit, stock / flow /
    rate, and the total a segment breaks down). Add an industry by adding a template, not code;
 3. **standard / vocabulary / generic**: standard lines, known measures of any industry

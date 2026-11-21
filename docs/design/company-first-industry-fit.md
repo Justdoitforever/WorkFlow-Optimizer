@@ -1,7 +1,7 @@
 # Company-first KPIs, with industry knowledge as a per-segment library
 
-Status: design, 2026-11-20. **Steps 1 and 2 are built** (`erw.services.company_measures`,
-`erw.ingest.filing_kpis`; see Rollout); steps 3-6 are not.
+Status: design, 2026-11-20. **Steps 1 to 3 are built** (`erw.services.company_measures`,
+`erw.ingest.filing_kpis`; `erw.ingest.industry_library`; see Rollout); steps 4-6 are not.
 Rule it serves (`AGENTS.md`, Design principles): any company, any industry; recognise what applies,
 exclude what doesn't, and say why.
 
@@ -190,6 +190,17 @@ items).
    these tables as Stage 3 lines (only that the company reports the measure, with the quote).
 3. **One library file**: move packs, templates and families into `industry_library.json` behind the
    current functions (no behaviour change; tests prove it).
+   As built (2026-11-20): `src/erw/ingest/industry_library.json`, read through
+   `erw.ingest.industry_library` (`modules()`, `module_for_sic`, `module_by_id`, `families()`). Each
+   module has `sic`, `measures` (the former `kpi_templates.json`) and `pack` (the former Python packs;
+   `null` where none is written); the vocabulary's families are the file's `families` list.
+   `stage2_packs`, `kpi_templates` and `kpi_vocab` keep their functions and build their objects from it.
+   Content is unchanged (checked object by object against the old lists). One deliberate change: each
+   module has **one SIC list** (the union of the pack's and the template's, longest prefix wins), so a SIC
+   code is the same industry to every reader. Stage 2 packs gain the wider bank, oil & gas, retail
+   (52-59, so restaurants) and semiconductor codes; SIC 7370 / 7375 are Internet platforms for both
+   (the document reader had them as Software). Still a gap, filled by writing data: Insurance has
+   measures but no Stage 2 pack; Internet, Pharma and Autos have packs but no measures.
 4. **Segment matching and fit check** in Stage 2 (payload `industry_modules`, flags, analyst override).
 5. **Readers switch**: document reader, driver trees, peers and the report read the modules per segment.
 6. **New modules for common US sectors**: industrials / capital goods, airlines, utilities, P&C and life

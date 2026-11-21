@@ -1,0 +1,91 @@
+"""The industry library: one data file for everything the workbench knows about an industry.
+
+``industry_library.json`` holds one **module** per industry or business model (banks, software, retail...):
+
+* ``sic``: the SEC SIC code prefixes it covers (the longest matching prefix wins);
+* ``measures``: what brokers model for it (key, wordings, unit, stock / flow / rate), read by the
+  research-document reader through :mod:`erw.ingest.kpi_templates`;
+* ``pack``: the Stage 2 methodology (revenue and cost drivers, KPIs, external factors, starter peers),
+  read through :mod:`erw.agents.stage2_packs`; ``null`` while nobody has written one;
+
+and the KPI vocabulary's **families** (which wording is which measure, and the modules it belongs to),
+read through :mod:`erw.ingest.kpi_vocab`.
+
+Before this file the three readers each kept their own list with their own SIC codes, so they could
+disagree about a company (an insurer had measures but no industry in Stage 2; two SIC codes were software
+to one reader and internet to another). Now a SIC code leads to one module for all of them, and an
+industry is added by adding a module here, not code.
+
+Design: docs/design/company-first-industry-fit.md, step 3. Matching modules to a company's segments
+(instead of one SIC code for the whole company) is step 4.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+DATA = Path(__file__).with_name("industry_library.json")
+GENERIC_ID = "generic"
+
+
+@dataclass(frozen=True)
+class Module:
+    id: str
+    label: str
+    sic: tuple[str, ...]
+    measures: tuple[dict[str, Any], ...]  # raw measure records (kpi_templates turns them into Measure)
+    pack: dict[str, Any] | None  # raw Stage 2 pack (stage2_packs turns it into Pack)
+
+
+@lru_cache(maxsize=1)
+def _raw() -> dict[str, Any]:
+    data: dict[str, Any] = json.loads(DATA.read_text(encoding="utf-8"))
+    return data
+
+
+@lru_cache(maxsize=1)
+def modules() -> tuple[Module, ...]:
+    return tuple(
+        Module(
+            id=str(m["id"]),
+            label=str(m.get("label") or m["id"]),
+            sic=tuple(str(s) for s in m.get("sic") or ()),
+            measures=tuple(m.get("measures") or ()),
+            pack=m.get("pack") or None,
+        )
+        for m in _raw().get("modules") or []
+    )
+
+
+def module_by_id(module_id: str) -> Module | None:
+    return next((m for m in modules() if m.id == module_id), None)
+
+
+def module_for_sic(sic: str) -> Module | None:
+    """The module covering an SEC SIC code (the longest matching prefix wins); None when none does."""
+    code = (sic or "").strip().split(" ")[0]
+    if not code:
+        return None
+    best: tuple[int, Module] | None = None
+    for m in modules():
+        for p in m.sic:
+            if code.startswith(p) and (best is None or len(p) > best[0]):
+                best = (len(p), m)
+    return best[1] if best else None
+
+
+def families() -> tuple[dict[str, Any], ...]:
+    """The KPI vocabulary's families as stored: {key, label, pattern, industries}."""
+    return tuple(_raw().get("families") or ())
+
+
+def labels() -> dict[str, str]:
+    """Module id -> the short name shown to the analyst."""
+    return {m.id: m.label for m in modules()}
+
+
+__all__ = ["DATA", "GENERIC_ID", "Module", "families", "labels", "module_by_id", "module_for_sic", "modules"]
