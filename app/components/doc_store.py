@@ -18,6 +18,7 @@ import re
 from typing import Any
 
 from dash import ALL, MATCH, Input, Output, State, callback_context, dcc, html, no_update
+from dash.exceptions import PreventUpdate
 
 from app.components.stage_panel import pid
 from erw.ingest.doc_formats import ACCEPT
@@ -291,6 +292,21 @@ def toggle_include(run_id: str, doc_id: str) -> None:
     street.clear_memo()
 
 
+def list_needed(trigger: Any, shown_run: str | None, run_id: str | None) -> bool:
+    """Whether a stage's document list should be redrawn.
+
+    The list is read from the run's one document store each time the stage's panel is drawn for the open
+    run (``shown-run``, set by the stage callback in app/pages/research.py: a run is opened, the stage's
+    tab is selected, the page loads), so a document added at one stage is there when a later stage is
+    opened. A stage that is not on screen is not drawn, and neither is its list: redrawing all six lists
+    on every run change was a third of the callbacks at page load (docs/perf/README.md). An upload or an
+    include/exclude click in the stage (``doc-tick``) always redraws its list.
+    """
+    if isinstance(trigger, dict) and trigger.get("type") == "stage-doc-tick":
+        return True
+    return shown_run == run_id
+
+
 def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     @app.callback(
         Output(pid("doc-msg", MATCH), "children"),
@@ -312,10 +328,13 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     @app.callback(
         Output(pid("doc-list", MATCH), "children"),
         Input(pid("doc-tick", MATCH), "data"),
-        Input("research-run", "value"),
+        Input(pid("shown-run", MATCH), "data"),
+        State("research-run", "value"),
         State(pid("doc-list", MATCH), "id"),
     )
-    def _list(_tick, run_id, cid):  # type: ignore[no-untyped-def]
+    def _list(_tick, shown_run, run_id, cid):  # type: ignore[no-untyped-def]
+        if not list_needed(callback_context.triggered_id, shown_run, run_id):
+            raise PreventUpdate
         return doc_items(run_id, (cid or {}).get("stage", 0))
 
     @app.callback(

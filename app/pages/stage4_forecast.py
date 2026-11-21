@@ -1216,6 +1216,8 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Input(f"{P}-case", "value"),
         Input(f"{P}-street-ver", "data"),
         State("research-run", "value"),
+        # not at page load: the chips are drawn when Stage 4 is (its output box is an input here)
+        prevent_initial_call=True,
     )
     def _street(payload_text, case, _ver, run_id):  # type: ignore[no-untyped-def]
         views = street_views(_load(payload_text), case or "base", street_chip.for_run(run_id).rows)

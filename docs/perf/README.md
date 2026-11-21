@@ -94,11 +94,33 @@ Rules of thumb for new callbacks:
   it returns early for stages that are not on screen: it runs six times.
 - Measure in the browser (`scripts/perf/browser_timing.py`). Server timings looked fine throughout.
 
+## Second pass: document lists and Stage 4 chips
+
+- **Document lists.** Each stage's list of research documents was redrawn for all six stages on every
+  run change, and for no stage when a tab was opened, so a document added at Stage 1 did not show in
+  Stage 3's list until the run was reopened. The list is now re-read from the run's one document store
+  whenever its stage is drawn (`doc_store.list_needed`): only the stage on screen, and every time a
+  stage is opened. Checked in the browser: a file uploaded at Stage 1 is listed at Stages 2 to 6 as each
+  is opened, with no reload, and the lists follow the open run.
+- **Stage 4 Street chips** are no longer drawn at page load; they are drawn when Stage 4 is. Checked
+  against the server's values for both runs (12 chips each, identical).
+
+| | Before this pass | After |
+|---|---:|---:|
+| Callbacks on page load | 65 | 59 |
+| Callbacks when another run is opened | 37 | 27 |
+| Callbacks per stage-tab change | 17 to 24 | 19 to 26 (the opened stage's list is now re-read) |
+| First page load | 7.5 s | 7.5 s |
+| Open another run (on Stage 2) | 11 to 14.5 s | 10 s |
+
+So: a small gain when opening a run, none on first load, and two more callbacks per tab change. The
+time left is the visible stage's own content, not background refreshes. What it did fix is documents
+carrying over between stages without a reload.
+
 ## Left for later
 
-- **First load is still 5 to 9 s and opening another run 9 to 11 s.** 65 callbacks still run at load: the
-  document list, key questions and Street chips of all six stages refresh on a run change even when not
-  on screen. The same "only the stage on screen" rule would remove about half of them.
+- **First load is still 5 to 9 s and opening another run about 10 s.** Most of what is left is the stage
+  on screen drawing its own content (see "Second pass" below for what was tried).
 - **Stage 4 opens in 2 to 8 s** (it has the most components: 44 slider rows, a grid, five statement tabs).
 - **Stage 5's form** sets 30 properties from one callback and each change recomputes the valuation: 0.5 s
   per slider step now, the next thing to look at if it grows.

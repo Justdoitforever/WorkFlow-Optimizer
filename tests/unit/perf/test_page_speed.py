@@ -66,6 +66,21 @@ def test_only_the_stage_on_screen_is_redrawn():
     assert research.refresh_needed("flt-type", StageId.FORECAST, "4", None)
 
 
+def test_document_list_follows_the_stage_that_is_drawn():
+    """One store per run: a stage's list is re-read whenever its panel is drawn for the open run (so a
+    document added at an earlier stage is there), and not for stages that are not on screen."""
+    from app.components.doc_store import list_needed
+
+    assert list_needed(None, "run_a", "run_a")  # the stage was just drawn for the open run
+    assert list_needed({"type": "stage-shown-run", "stage": 3}, "run_a", "run_a")
+    assert not list_needed(None, None, "run_a")  # never drawn (not on screen since the page loaded)
+    assert not list_needed(None, "run_a", "run_b")  # still drawn for the run that was open before
+    assert list_needed(None, None, None)  # no run: the "pick a run" text
+    # an upload or an include/exclude click in the stage always redraws its list
+    assert list_needed({"type": "stage-doc-tick", "stage": 3}, None, "run_a")
+    assert list_needed({"type": "stage-doc-tick", "stage": 3}, "run_a", "run_b")
+
+
 def _layout_ids(layout: Any) -> tuple[set[str], list[dict[str, Any]]]:
     plain: set[str] = set()
     keyed: list[dict[str, Any]] = []
@@ -122,9 +137,19 @@ def test_no_callback_touches_hundreds_of_properties(db_url, monkeypatch):
         layout = json.loads(json.dumps(app.layout(), cls=plotly.utils.PlotlyJSONEncoder))
         plain, keyed = _layout_ids(layout)
         widths = {key: _properties_touched(key, plain, keyed) for key in app.callback_map}
+        # a per-stage callback that listens to the run or the stage tab runs once for each of the six
+        # stages on every change: only the stage callback may, and it returns early (refresh_needed)
+        fan_out = [
+            key
+            for key, cb in app.callback_map.items()
+            if '["MATCH"]' in key
+            and "stage-status" not in key
+            and any(i["id"] in ("research-run", "research-stage-tabs") for i in cb["inputs"])
+        ]
     finally:
         _factory.cache_clear()
     assert len(plain) > 100 and len(keyed) > 300  # the page was really read
+    assert fan_out == [], fan_out
     widest = max(widths, key=lambda key: widths[key])
     assert widths[widest] <= MAX_PROPERTIES_PER_CALLBACK, (
         f"{widths[widest]} properties in one callback ({widest[:160]}...): split it, or send what "

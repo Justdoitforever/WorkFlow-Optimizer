@@ -416,20 +416,23 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         kind = trig["type"].removeprefix("stage-") if isinstance(trig, dict) else None
         if not refresh_needed(kind, stage, _tab, tick):
             raise PreventUpdate
+        # Setting ``shown-run`` also tells the stage's document list to re-read the store
+        # (app/components/doc_store.py). Something that happened inside an already drawn panel leaves it.
+        drawn = run_id if kind is None or shown_run != run_id else no_update
         if kind == "agent-tick" and tick:
             alert = dbc.Alert(
                 tick.get("msg", ""),
                 color="success" if tick.get("ok") else "danger",
                 duration=6000 if tick.get("ok") else None,
             )
-            return *_render(stage, run_id, alert, filters), run_id
+            return *_render(stage, run_id, alert, filters), drawn
         action = kind if kind in STAGE_ACTIONS else None
         if not run_id or action is None:
-            return *_render(stage, run_id, filters=filters), run_id
+            return *_render(stage, run_id, filters=filters), drawn
         if shown_run != run_id:
             # The panel was still drawn for another run (clicked in the instant before it refreshed):
             # never apply its buttons or its output text to this run.
-            return *_render(stage, run_id, dbc.Alert(STALE_PANEL, color="warning"), filters), run_id
+            return *_render(stage, run_id, dbc.Alert(STALE_PANEL, color="warning"), filters), drawn
         wf = workflow()
         try:
             msg = _do(
@@ -449,7 +452,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             alert = dbc.Alert(msg, color="success", duration=6000)
         except WorkflowError as exc:
             alert = dbc.Alert(str(exc), color="danger")
-        return *_render(stage, run_id, alert, filters), run_id
+        return *_render(stage, run_id, alert, filters), drawn
 
 
 def _do(
