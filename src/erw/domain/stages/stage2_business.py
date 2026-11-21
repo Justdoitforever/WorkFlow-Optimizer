@@ -91,6 +91,9 @@ class BusinessView(BaseModel):
     external_factors: list[ExternalFactor] = Field(default_factory=list)
     internal_factors: list[InternalFactor] = Field(default_factory=list)
     industry_pack_id: str = ""
+    # the industry modules matched to each segment and the fit check (erw.services.industry_fit.Fit as a
+    # dict: modules [{segment, module_id, module, revenue_share, why, chosen_by}], coverage, flags)
+    industry_fit: dict[str, Any] = Field(default_factory=dict)
     pack_overrides: list[dict[str, Any]] = Field(default_factory=list)
     moat: str = ""
     mgmt_governance: str = ""

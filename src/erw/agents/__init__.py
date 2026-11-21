@@ -9,6 +9,7 @@ Importing this package registers the stage agents below in ``erw.agents.base.AGE
 from erw.agents import (  # noqa: F401  (register agents)
     doc_agents,
     doc_agents_flow,
+    industry_fit_agent,
     stage1_brief,
     stage2_business,
     stage3_history,

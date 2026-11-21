@@ -3,6 +3,8 @@
 ``industry_library.json`` holds one **module** per industry or business model (banks, software, retail...):
 
 * ``sic``: the SEC SIC code prefixes it covers (the longest matching prefix wins);
+* ``segment_words``: words that name a business of this kind in a segment's name or description
+  (:mod:`erw.services.industry_fit` matches a module to each of a company's segments with them);
 * ``measures``: what brokers model for it (key, wordings, unit, stock / flow / rate), read by the
   research-document reader through :mod:`erw.ingest.kpi_templates`;
 * ``pack``: the Stage 2 methodology (revenue and cost drivers, KPIs, external factors, starter peers),
@@ -37,6 +39,7 @@ class Module:
     id: str
     label: str
     sic: tuple[str, ...]
+    segment_words: tuple[str, ...]  # words naming a business of this kind (matching modules to segments)
     measures: tuple[dict[str, Any], ...]  # raw measure records (kpi_templates turns them into Measure)
     pack: dict[str, Any] | None  # raw Stage 2 pack (stage2_packs turns it into Pack)
 
@@ -54,6 +57,7 @@ def modules() -> tuple[Module, ...]:
             id=str(m["id"]),
             label=str(m.get("label") or m["id"]),
             sic=tuple(str(s) for s in m.get("sic") or ()),
+            segment_words=tuple(str(w).lower() for w in m.get("segment_words") or ()),
             measures=tuple(m.get("measures") or ()),
             pack=m.get("pack") or None,
         )

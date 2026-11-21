@@ -1,7 +1,7 @@
 # Company-first KPIs, with industry knowledge as a per-segment library
 
-Status: design, 2026-11-20. **Steps 1 to 3 are built** (`erw.services.company_measures`,
-`erw.ingest.filing_kpis`; `erw.ingest.industry_library`; see Rollout); steps 4-6 are not.
+Status: design, 2026-11-20. **Steps 1 to 4 are built** (`erw.services.company_measures`,
+`erw.ingest.filing_kpis`; `erw.ingest.industry_library`, `erw.services.industry_fit`; see Rollout); steps 5-6 are not.
 Rule it serves (`AGENTS.md`, Design principles): any company, any industry; recognise what applies,
 exclude what doesn't, and say why.
 
@@ -202,6 +202,22 @@ items).
    (the document reader had them as Software). Still a gap, filled by writing data: Insurance has
    measures but no Stage 2 pack; Internet, Pharma and Autos have packs but no measures.
 4. **Segment matching and fit check** in Stage 2 (payload `industry_modules`, flags, analyst override).
+   As built (2026-11-20): `erw.services.industry_fit.fit(segments, measures, sic, business_text)`.
+   Segments come from the company's XBRL members in the Stage 3 facts (latest year, with revenue shares),
+   else from the 10-K's own wording ("three reportable segments: A, B and C"), else the company is
+   matched as a whole. Each module in the library has `segment_words`; a segment scores 3 points when
+   its name carries them, 1 per word in its 10-K description (up to 3), 2 per measure the segment
+   reports, 1 per company-wide measure of the module (only where the name or description already
+   points there, or there is one segment), and 1 for the SIC code; 3 points assign a module, fewer
+   assign none. Flags: pack may not fit, measures no module covers, SIC code disagrees (not among the
+   segments, or under half of segment revenue), no module for a segment. The Stage 2 extra agent
+   `industry-fit` proposes the result as one payload field, `industry_fit` (not `industry_modules`):
+   `{modules: [{segment, module_id, module, score, revenue_share, why, chosen_by}], primary, sic,
+   sic_module, coverage, uncovered, flags, segments_from, measures_known}`, and the pack of the largest
+   segment for `industry_pack_id` when that differs from the pack in use. A card on the Stage 2 page
+   shows the accepted fit. A row with `chosen_by: analyst` is kept as it is. `modules_for(business,
+   segment=None)` gives the accepted module ids. Not built: an in-page control to change a row's module
+   (edit the stage output for now).
 5. **Readers switch**: document reader, driver trees, peers and the report read the modules per segment.
 6. **New modules for common US sectors**: industrials / capital goods, airlines, utilities, P&C and life
    insurance, restaurants, media and entertainment, telecom, healthcare services / managed care, payments,

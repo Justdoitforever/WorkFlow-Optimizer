@@ -24,6 +24,7 @@ from typing import Any
 import dash_bootstrap_components as dbc
 from dash import ALL, MATCH, ClientsideFunction, Input, Output, State, ctx, dcc, html, no_update
 
+from app.components.industry_fit import fit_card
 from app.components.stage_panel import gate_view, inputs_card, pid, proposals_view
 from app.services import workflow
 from erw.agents import stage2_research  # noqa: F401  (registers the Stage 2 research agent)
@@ -488,7 +489,7 @@ def render_sections(payload: dict[str, Any], proposals: list[dict[str, Any]]) ->
                 className="erw-s2-section",
             )
         )
-    return cards
+    return [*fit_card(payload), *cards]
 
 
 # Stage 2 input kinds: research reports first (erw.agents.stage2_sources.KIND_DOC_TYPE)
