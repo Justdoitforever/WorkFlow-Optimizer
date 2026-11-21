@@ -7,6 +7,7 @@ from typing import Any
 
 import dash_bootstrap_components as dbc
 from dash import MATCH, Input, Output, State, ctx, dcc, html, no_update
+from dash.exceptions import PreventUpdate
 
 from app.components import agent_panel, run_box
 from app.components.stage_panel import (
@@ -51,6 +52,25 @@ STAGE_ACTIONS = [a for a in ACTIONS if a not in agent_panel.REPLACED] + agent_pa
 
 # Stage tools shown under a stage's workspace (they feed the agent panel as proposals).
 TOOLS = {StageId.BUSINESS: stage2_sentiment.card, StageId.HISTORY: stage2_sentiment.earnings_card}
+
+
+STALE_PANEL = (
+    "This stage was still showing another run. It is refreshed now: check it, then repeat the action."
+)
+
+
+def refresh_needed(kind: str | None, stage: StageId, tab: Any, tick: Any) -> bool:
+    """Whether the stage callback should redraw this stage's panel.
+
+    Only the stage on screen is redrawn when a run is opened, the stage tab changes or the page loads; a
+    stage that is not on screen is redrawn the moment its tab is selected, which always reads the
+    database afresh. Redrawing all six panels on every tab change made each change take tens of seconds
+    in the browser (docs/perf/README.md). Something that happens inside a stage (one of its buttons, a
+    decision on one of its proposals) always redraws it.
+    """
+    if str(int(stage)) == str(tab):
+        return True
+    return kind in STAGE_ACTIONS or (kind == "agent-tick" and bool(tick))
 
 
 def _find_options(query: str | None = None) -> list[dict[str, Any]]:
@@ -357,6 +377,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Output(pid("agent-history", MATCH), "children"),
         Output(pid("agent-learn", MATCH), "children"),
         Output(pid("flt-field", MATCH), "options"),
+        Output(pid("shown-run", MATCH), "data"),
         *[Input(pid(a, MATCH), "n_clicks") for a in STAGE_ACTIONS],
         Input("research-run", "value"),
         Input("research-stage-tabs", "value"),
@@ -373,8 +394,10 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         State(pid("bulk-reason", MATCH), "value"),
         State(pid("bulk-confirm", MATCH), "value"),
         State(pid("payload", MATCH), "id"),
+        State(pid("shown-run", MATCH), "data"),
     )
     def _stage(*args):  # type: ignore[no-untyped-def]
+        *args, shown_run = args
         n = len(STAGE_ACTIONS)
         run_id, _tab, tick, f_type, f_field, f_status, f_missing = args[n : n + 7]
         (
@@ -391,16 +414,22 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         filters = agent_panel.filters_from(f_type, f_field, f_status, f_missing)
         trig = ctx.triggered_id
         kind = trig["type"].removeprefix("stage-") if isinstance(trig, dict) else None
+        if not refresh_needed(kind, stage, _tab, tick):
+            raise PreventUpdate
         if kind == "agent-tick" and tick:
             alert = dbc.Alert(
                 tick.get("msg", ""),
                 color="success" if tick.get("ok") else "danger",
                 duration=6000 if tick.get("ok") else None,
             )
-            return _render(stage, run_id, alert, filters)
+            return *_render(stage, run_id, alert, filters), run_id
         action = kind if kind in STAGE_ACTIONS else None
         if not run_id or action is None:
-            return _render(stage, run_id, filters=filters)
+            return *_render(stage, run_id, filters=filters), run_id
+        if shown_run != run_id:
+            # The panel was still drawn for another run (clicked in the instant before it refreshed):
+            # never apply its buttons or its output text to this run.
+            return *_render(stage, run_id, dbc.Alert(STALE_PANEL, color="warning"), filters), run_id
         wf = workflow()
         try:
             msg = _do(
@@ -420,7 +449,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             alert = dbc.Alert(msg, color="success", duration=6000)
         except WorkflowError as exc:
             alert = dbc.Alert(str(exc), color="danger")
-        return _render(stage, run_id, alert, filters)
+        return *_render(stage, run_id, alert, filters), run_id
 
 
 def _do(

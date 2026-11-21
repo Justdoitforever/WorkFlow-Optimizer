@@ -1,0 +1,16 @@
+/* A thin bar across the top of the page while it waits for the server (running an agent, opening a stage
+   or a run). Dash adds ._dash-loading-callback while any callback is running. The bar appears only
+   after 0.4 s, so quick actions do not flash. */
+._dash-loading-callback {
+  position: fixed; top: 0; left: 0; right: 0; height: 3px; z-index: 2000; pointer-events: none;
+  background: linear-gradient(90deg, transparent, var(--erw-primary, #1e4f8a) 25%, var(--erw-primary, #1e4f8a) 75%, transparent)
+    no-repeat;
+  background-size: 40% 100%;
+  opacity: 0;
+  animation: erw-busy-in 0.2s linear 0.4s forwards, erw-busy-slide 1.2s linear 0.4s infinite;
+}
+@keyframes erw-busy-in { to { opacity: 1; } }
+@keyframes erw-busy-slide { from { background-position: -70% 0; } to { background-position: 170% 0; } }
+@media (prefers-reduced-motion: reduce) {
+  ._dash-loading-callback { background: var(--erw-primary, #1e4f8a); animation: erw-busy-in 0.2s linear 0.4s forwards; }
+}

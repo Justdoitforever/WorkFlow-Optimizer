@@ -226,6 +226,8 @@ def panel(stage: StageId, work_area: Any = None, inputs_in_work_area: bool = Fal
         ),
         agent_body,
         dcc.Store(id=pid("agent-open", stage), data=False, storage_type="session"),
+        # The run this panel was last drawn for (app/pages/research.py): its buttons act on that run only.
+        dcc.Store(id=pid("shown-run", stage), data=None),
     ]
     head = html.Div(head_children, className="erw-card erw-stage-card")
 

@@ -9,7 +9,9 @@ description = "Equity Research Workbench: AI-assisted research workflow with six
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "dash>=2.17",
+    # 4.5.1 fixes a slow-down in 4.5.0's page engine: redrawing a long list (the agent panel's proposals)
+    # fired a no-op reset per component, which froze the browser for tens of seconds (docs/perf/README.md).
+    "dash>=4.5.1",
     "dash-bootstrap-components>=1.6",
     "pydantic>=2.6",
     "sqlalchemy>=2.0",

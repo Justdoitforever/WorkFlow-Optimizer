@@ -24,7 +24,8 @@ import json
 from typing import Any
 
 import dash_bootstrap_components as dbc
-from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html, no_update
+import plotly.utils
+from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html, no_update, set_props
 
 from app.components import driver_rank, driver_tree, street_chip
 from app.components.stage_panel import pid
@@ -990,6 +991,7 @@ def work_area() -> html.Div:
                 ],
                 className="mb-2",
             ),
+            dcc.Store(id=f"{P}-rows-sent", data={}),
             html.Div(id=f"{P}-checks", className="erw-fc-checks mb-3"),
             settings_bar(),
             inputs_panel(),
@@ -1068,6 +1070,50 @@ def work_area() -> html.Div:
     )
 
 
+MENU_SENT = "__add_menu__"  # key in the ``fc-rows-sent`` store for the "Add slider" menu
+
+
+def unsent(
+    menu: list[Any],
+    hints: list[Any],
+    styles: list[dict[str, str]],
+    props: dict[str, list[Any]],
+    sent: dict[str, str] | None,
+) -> tuple[Any, list[tuple[dict[str, str], dict[str, Any]]], dict[str, str]]:
+    """What the browser does not show yet: (menu or no_update, [(component id, props)], new ``sent``).
+
+    Per-row settings (range, marks, lock, hint, label, shown or hidden) rarely change, and nothing listens
+    to them. Declared as callback outputs they made the sync callback touch about 500 properties, which
+    the browser walks before every action near Stage 4 (docs/perf/README.md). They are sent with
+    ``set_props`` instead, and only for rows whose settings differ from what was last sent (``sent``, the
+    ``fc-rows-sent`` store, which resets with the page). The "Add slider" menu is skipped the same way.
+    """
+    sent = dict(sent or {})
+    menu_sig = json.dumps(menu, cls=plotly.utils.PlotlyJSONEncoder)
+    out_menu: Any = no_update if sent.get(MENU_SENT) == menu_sig else menu
+    sent[MENU_SENT] = menu_sig
+    updates: list[tuple[dict[str, str], dict[str, Any]]] = []
+    for i, k in enumerate(KEYS):
+        slider = {n: props[n][i] for n in ("min", "max", "step", "marks", "disabled")}
+        sig = json.dumps([hints[i], styles[i], slider, props["label"][i]], default=str)
+        if sent.get(k) == sig:
+            continue
+        sent[k] = sig
+        updates += [
+            ({"type": HINT, "key": k}, {"children": hints[i]}),
+            ({"type": ROW, "key": k}, {"style": styles[i]}),
+            ({"type": SL, "key": k}, slider),
+            ({"type": BX, "key": k}, {"disabled": props["disabled"][i]}),
+            ({"type": LBL, "key": k}, {"children": props["label"][i]}),
+        ]
+    return out_menu, updates, sent
+
+
+def _same_value(new: Any, old: Any) -> bool:
+    """True when the browser already shows this slider/box value (so it need not be sent again)."""
+    return type(new) is type(old) and new == old
+
+
 def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     payload_id = pid("payload", STAGE)
 
@@ -1083,18 +1129,10 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Output(f"{P}-basis", "value"),
         Output({"type": SL, "key": ALL}, "value"),
         Output({"type": BX, "key": ALL}, "value"),
-        Output({"type": HINT, "key": ALL}, "children"),
-        Output({"type": ROW, "key": ALL}, "style"),
-        Output({"type": SL, "key": ALL}, "min"),
-        Output({"type": SL, "key": ALL}, "max"),
-        Output({"type": SL, "key": ALL}, "step"),
-        Output({"type": SL, "key": ALL}, "marks"),
-        Output({"type": SL, "key": ALL}, "disabled"),
-        Output({"type": BX, "key": ALL}, "disabled"),
-        Output({"type": LBL, "key": ALL}, "children"),
         Output(f"{P}-add-menu", "children"),
         Output(f"{P}-wacc", "children"),
         Output(f"{P}-warn", "children"),
+        Output(f"{P}-rows-sent", "data"),
         Input(payload_id, "value"),
         Input(f"{P}-case", "value"),
         Input(f"{P}-grid", "data_timestamp"),
@@ -1104,9 +1142,10 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Input(f"{P}-mincash", "value"),
         Input(f"{P}-basis", "value"),
         State(f"{P}-grid", "data"),
+        State(f"{P}-rows-sent", "data"),
         prevent_initial_call=True,
     )
-    def _sync(payload_text, case, _ts, sliders, boxes, years, min_cash, basis, grid):  # type: ignore[no-untyped-def]
+    def _sync(payload_text, case, _ts, sliders, boxes, years, min_cash, basis, grid, sent):  # type: ignore[no-untyped-def]
         payload = _load(payload_text)
         case = case or "base"
         trig = ctx.triggered_id
@@ -1133,6 +1172,9 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         props = slider_props(fresh, case)
         settings = settings_of(fresh)
         n_years = len(((fresh.get("schedules") or {}).get("base") or {}).get("periods") or []) or None
+        menu, row_updates, sent = unsent(add_menu(fresh), hints, row_styles(fresh), props, sent)
+        for component_id, new_props in row_updates:
+            set_props(component_id, new_props)
         return (
             write,
             rows,
@@ -1143,20 +1185,12 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             n_years,
             settings.get("min_cash"),
             settings.get("interest_basis") or "opening",
-            sl,
-            bx,
-            hints,
-            row_styles(fresh),
-            props["min"],
-            props["max"],
-            props["step"],
-            props["marks"],
-            props["disabled"],
-            props["disabled"],
-            props["label"],
-            add_menu(fresh),
+            [no_update if _same_value(v, old) else v for v, old in zip(sl, sliders, strict=True)],
+            [no_update if _same_value(v, old) else v for v, old in zip(bx, boxes, strict=True)],
+            menu,
             readout(fresh),
             warn_view(fresh),
+            sent,
         )
 
     @app.callback(
