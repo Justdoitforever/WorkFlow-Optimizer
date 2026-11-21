@@ -93,7 +93,13 @@ def render(payload: dict[str, Any]) -> Any:
                     ),
                     html.Td(f"{c.get('score', 0):.0f}"),
                     html.Td(
-                        f"{sens['delta']:+.2f} ({_pct(sens.get('delta_pct'))})" if "delta" in sens else "–"
+                        (
+                            f"EV {_pct(sens.get('delta_pct'))}"
+                            if sens.get("measure") == "enterprise_value"
+                            else f"{sens['delta']:+.2f} ({_pct(sens.get('delta_pct'))})"
+                        )
+                        if "delta" in sens
+                        else "–"
                     ),
                     html.Td(", ".join(ev.get("brokers") or []) or "–"),
                     html.Td(detail),

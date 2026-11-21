@@ -21,6 +21,7 @@ functions: the service (:mod:`erw.services.driver_rank`) gathers the evidence.
 from __future__ import annotations
 
 import copy
+import math
 import re
 from dataclasses import asdict, dataclass, field
 from typing import Any
@@ -286,7 +287,9 @@ def model_drivers(
     return [], ""
 
 
-def _value(forecast: dict[str, Any], inputs: dict[str, Any]) -> float | None:
+def _value(forecast: dict[str, Any], inputs: dict[str, Any]) -> tuple[float, str] | None:
+    """(value, what it is): value per share, or enterprise value when Stage 5 has no shares or bridge yet
+    (a % move in either ranks drivers the same way)."""
     from erw.engine import valuation as V
 
     try:
@@ -297,7 +300,10 @@ def _value(forecast: dict[str, Any], inputs: dict[str, Any]) -> float | None:
     v = base.get("blended")
     if v is None:
         v = (base.get("values") or {}).get("dcf_perpetuity")
-    return float(v) if isinstance(v, (int, float)) else None
+    measure = "per_share"
+    if v is None:
+        v, measure = ((base.get("dcf") or {}).get("perpetuity") or {}).get("ev"), "enterprise_value"
+    return (float(v), measure) if isinstance(v, (int, float)) and math.isfinite(v) else None
 
 
 def prepare(
@@ -325,25 +331,29 @@ def prepare(
 def sensitivity(
     forecast: dict[str, Any], inputs: dict[str, Any], drivers: list[str], step: float = STEP
 ) -> dict[str, Any] | None:
-    """Value per share before and after moving ``drivers`` by ``step`` every year (base case)."""
+    """Value per share (or enterprise value, see ``_value``) before and after moving ``drivers`` by ``step``
+    every year (base case)."""
     from erw.engine import forecast as F
 
     if not drivers:
         return None
-    v0 = _value(F.recalc(copy.deepcopy(forecast)), inputs)
-    if v0 is None:
+    r0 = _value(F.recalc(copy.deepcopy(forecast)), inputs)
+    if r0 is None:
         return None
+    v0, measure = r0
     bumped = copy.deepcopy(forecast)
     for a in bumped.get("assumptions") or []:
         if a.get("driver") in drivers and a.get("case", "base") == "base":
             a["values"] = {
                 p: float(x) + step for p, x in (a.get("values") or {}).items() if isinstance(x, (int, float))
             }
-    v1 = _value(F.recalc(bumped), inputs)
-    if v1 is None:
+    r1 = _value(F.recalc(bumped), inputs)
+    if r1 is None or r1[1] != measure:
         return None
+    v1 = r1[0]
     return {
         "step": step,
+        "measure": measure,
         "value": round(v0, 4),
         "bumped": round(v1, 4),
         "delta": round(v1 - v0, 4),
@@ -396,7 +406,11 @@ def _reason(c: Candidate, n_brokers: int) -> str:
     bits = []
     sens = ev.get("sensitivity") or {}
     if sens.get("delta") is not None:
-        bits.append(f"+1 pt moves value by {sens['delta']:+.2f}/share ({(sens.get('delta_pct') or 0):+.1%})")
+        pct = f"{(sens.get('delta_pct') or 0):+.1%}"
+        if sens.get("measure") == "enterprise_value":
+            bits.append(f"+1 pt moves enterprise value by {pct} (no shares in Stage 5 yet)")
+        else:
+            bits.append(f"+1 pt moves value by {sens['delta']:+.2f}/share ({pct})")
     if ev.get("brokers"):
         bits.append(f"modelled by {len(ev['brokers'])} of {n_brokers} brokers")
     rev = ev.get("revisions") or {}

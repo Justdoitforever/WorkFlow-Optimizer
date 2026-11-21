@@ -194,3 +194,16 @@ def test_panel_renders_the_ranking(run):
     assert ticks["seg.cloud_service"] == ["ok"] and ticks["gross_margin"] == []
     assert "Not drivers (outcomes of the model): eps" in html
     assert "Not ranked yet" in str(panel.render(stage4()))
+
+
+def test_no_shares_ranks_on_enterprise_value(tmp_path, monkeypatch):
+    """Stage 5 not filled in (no shares, so no value per share): sensitivity is the % move in EV."""
+    from erw.engine import valuation as V
+
+    monkeypatch.setattr(docs, "root", lambda: tmp_path)
+    monkeypatch.setattr(V, "per_share", lambda ev, inp: None)
+    by = {c["key"]: c for c in svc.rank("empty", stage4())["candidates"]}
+    sens = by["gross_margin"]["evidence"]["sensitivity"]
+    assert sens["measure"] == "enterprise_value" and sens["delta_pct"] > 0
+    assert "enterprise value" in by["gross_margin"]["reason"]
+    assert by["gross_margin"]["score"] > 0
