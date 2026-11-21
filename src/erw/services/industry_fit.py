@@ -210,6 +210,20 @@ def _reported(measures: list[Any]) -> list[Any]:
     ]
 
 
+# one-word segment words that are everyday words too (besides kpi_templates.COMMON_WORDS)
+EVERYDAY = frozenset(
+    "office production search social memory property properties claims license licenses compute networking "
+    "graphics analog drug store stores platform subscription applications productivity cars trucks "
+    "vehicle vehicles".split()
+)
+
+
+def _common(word: str) -> bool:
+    from erw.ingest.kpi_templates import COMMON_WORDS
+
+    return " " not in word and "-" not in word and (word in COMMON_WORDS or word in EVERYDAY)
+
+
 def _score(
     seg: Segment, mod: lib.Module, reported: list[Any], sic_module: str, only_segment: bool
 ) -> tuple[float, list[str]]:
@@ -217,8 +231,12 @@ def _score(
     score = 0.0
     name_hits = _word_hits(mod.segment_words, seg.name) if seg.name else []
     if name_hits:
-        score += NAME_POINTS
-        why.append(f"its name says {', '.join(repr(w) for w in name_hits[:3])}")
+        # one everyday word alone ("Cloud", "Production", "Office") does not name an industry: it
+        # counts like a description word and needs other evidence to assign the module
+        strong = len(name_hits) >= 2 or any(not _common(w) for w in name_hits)
+        score += NAME_POINTS if strong else DESC_POINTS
+        shown = ", ".join(repr(w) for w in name_hits[:3])
+        why.append(f"its name says {shown}" + ("" if strong else " (a common word: weak on its own)"))
     desc_hits = _word_hits(mod.segment_words, seg.description) if seg.description else []
     desc_hits = [w for w in desc_hits if w not in name_hits]
     if desc_hits:

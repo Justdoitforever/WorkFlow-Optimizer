@@ -192,3 +192,25 @@ def test_coverage_is_only_judged_once_measures_are_known():
         sic="5311",
     )
     assert known.measures_known == 1 and known.coverage["retail"]["reported"] == 1
+
+
+def test_one_everyday_word_in_a_name_does_not_decide():
+    # "Production" alone is not an oil company; "Cloud" alone is not an internet platform
+    for name in ("Production", "Cloud", "Office"):
+        result = fit.fit(
+            [
+                fit.Segment(name, 100, 0.5, source="filing"),
+                fit.Segment("Other Things", 100, 0.5, source="filing"),
+            ]
+        )
+        assert by_segment(result)[name] == "", name
+        assert "weak on its own" in " ".join(result.modules[0].why) or result.modules[0].why[0].startswith(
+            "no module"
+        )
+    # ... but it counts with other evidence: a second word, or the description, or what the company reports
+    assert by_segment(fit.fit([fit.Segment("Retail Stores", 1, 1.0)]))["Retail Stores"] == "retail"
+    described = fit.Segment(
+        "Production", 1, 1.0, description="Upstream exploration of crude oil and natural gas."
+    )
+    assert by_segment(fit.fit([described]))["Production"] == "oil_gas_ep"
+    assert by_segment(fit.fit([fit.Segment("Consumer Banking", 1, 1.0)]))["Consumer Banking"] == "banks"
