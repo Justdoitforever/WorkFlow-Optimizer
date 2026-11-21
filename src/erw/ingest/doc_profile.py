@@ -35,6 +35,7 @@ NOTE_TYPES = {
     "earnings_call": "Earnings-call transcript",
     "conference_transcript": "Conference transcript",
     "company_presentation": "Company presentation",
+    "own_report": "Your own report or notes",
     "other": "Other",
 }
 # how much a note's numbers count next to another's of the same age (a fresh full model beats a read-through)
@@ -199,6 +200,8 @@ def note_type(pages: list[str], doc_type: str, scope: str = "", n_pages: int = 0
         return doc_type, ""
     if doc_type == "industry_report":
         return "industry_deep_dive", "industry report"
+    if doc_type == "own_report":
+        return "own_report", "no broker's name or disclosures"
     head = _head(pages, 18)
     first = pages[0] if pages else ""
     tests: list[tuple[str, str]] = [

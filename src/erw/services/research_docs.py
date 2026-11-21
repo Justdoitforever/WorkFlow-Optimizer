@@ -52,6 +52,7 @@ DOC_TYPE_LABEL = {
     "conference_transcript": "Conference transcript",
     "industry_report": "Industry report",
     "company_presentation": "Company presentation",
+    "own_report": "Your own report or notes",
     "other": "Other",
 }
 # document type -> the Stage 2 reader's type (erw.agents.stage2_sources.UserDoc.doc_type)
@@ -61,6 +62,7 @@ STAGE2_TYPE = {
     "earnings_call": "earnings_call",
     "conference_transcript": "earnings_call",
     "company_presentation": "user_upload",
+    "own_report": "user_upload",
     "other": "user_upload",
 }
 # file-name hints for the broker, used only when the text does not name one
@@ -280,7 +282,22 @@ def add_document(
 
 def _refresh_view(rec: dict[str, Any]) -> None:
     """Fill DCF inputs a stored broker view is missing (and where each was read) from the stored page
-    text, after the reading rules improved. Values already there are kept."""
+    text, after the reading rules improved. Values already there are kept. A stored "broker report"
+    that nothing shows a broker published (the analyst's own report citing one) becomes an own report:
+    kept as text, its rating, target and numbers no longer a broker's."""
+    if rec.get("doc_type") == "broker_report" and rec.get("text"):
+        from erw.ingest.pdf_pages import read_text as _read_text
+
+        stored = _read_text("\f".join(rec["text"])).pages
+        if not rx.published(stored, rec.get("filename", "")):
+            rec["doc_type"], rec["broker"], rec["values"] = "own_report", "", []
+            rec["view"] = asdict(rx.View())
+            note = (
+                "Read as your own report or notes: no broker's name heads it and it has no research-report "
+                "disclosures. Used as text only, not as a broker's view."
+            )
+            rec["notes"] = [*(rec.get("notes") or []), note]
+            rec["profile"] = _profile(rec)
     if rec.get("doc_type") == "broker_report" and rec.get("view") is not None:
         view = rx.View(**{k: val for k, val in rec["view"].items() if k in rx.View.__dataclass_fields__})
         pages = rec.get("text") or []

@@ -68,7 +68,7 @@ def test_stored_documents_follow_rule_fixes(tmp_path, monkeypatch):
         "company": "Widget Corp",
         "ticker": "WDGT",
         "doc_type": "broker_report",
-        "text": ["Widget Corp (WDGT)"],
+        "text": ["XYZ Securities\nWidget Corp (WDGT)"],
         "values": [
             {"metric": "kpi.book_value_per_share", "label": "Book value per share"},
             {"metric": "kpi.accounts_payable", "label": "Accounts payable"},
@@ -102,7 +102,7 @@ def test_stored_views_gain_missing_dcf_inputs_and_pages(tmp_path, monkeypatch):
         "doc_type": "broker_report",
         "scope": "company",
         "text": [
-            "Widget Corp (WDGT) Rating: Hold. Price target $260.",
+            "XYZ Securities\nWidget Corp (WDGT) Rating: Hold. Price target $260.",
             "Our DCF is based on a WACC of 12%. We use a terminal growth rate of 2%.",
         ],
         "values": [],

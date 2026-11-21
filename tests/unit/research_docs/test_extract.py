@@ -128,7 +128,7 @@ def test_model_page_actuals_and_change_columns():
 
 def test_view_rating_target_and_method():
     text = (
-        "Widget Corp\nRating: Neutral\n"
+        "XYZ Securities\nWidget Corp\nRating: Neutral\n"
         "Given peer re-rating we raise our PT to $255 from $225, based on an assumed CY28e FCF multiple of 7x. "
         "Our DCF uses a WACC of 9.5% and a terminal growth rate of 3%. "
         "Downside risks include slower seat growth and pricing pressure."
@@ -146,7 +146,7 @@ def test_view_rating_target_and_method():
 
 def test_sector_note_reads_only_the_company():
     text = (
-        "Software Sector Update\nRatings and targets across our coverage.\n"
+        "XYZ Securities\nSoftware Sector Update\nRatings and targets across our coverage.\n"
         "OTHR: Upgrading to Overweight; Raise PT to $400 (from $335).\n"
         "THRD: Reiterate Equal Weight; PT $90.\n"
         "WDGT: Downgrading to Underweight; Lower PT to $225 (from $270). "

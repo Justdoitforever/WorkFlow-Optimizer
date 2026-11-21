@@ -1184,6 +1184,47 @@ def content_pages(pages: list[Page]) -> list[Page]:
     return out
 
 
+# wording only a published research report carries (its certification and disclosure sections)
+PUBLISHER_WORDS = re.compile(
+    r"analyst certification|important disclosures|required disclosures|disclosure appendix|"
+    r"regulation ac\b|reg ac\b|research analysts?[^.]{0,60}certif|conflicts? of interest|"
+    r"not registered/qualified as research analysts|this (?:report|research) (?:is|has been) "
+    r"(?:prepared|produced|issued|distributed) by",
+    re.I,
+)
+GENERIC_BROKER = re.compile(
+    r"\b([A-Z][\w.&'-]+(?: [A-Z][\w.&'-]+){0,2}) (?:Securities|Equity Research|Capital Markets|Research)\b"
+)
+
+
+def published(pages: list[Page], filename: str = "") -> bool:
+    """Whether a broker published the document: its name heads the first page, the text carries a
+    research report's certification / disclosure wording, or the file is named after a broker.
+
+    A report or model the analyst wrote that *cites* a broker ("per Deutsche Bank...") has none of these;
+    it must not be read as that broker's view."""
+    if not pages:
+        return False
+    # a masthead: a short line near the top carrying the broker's name (a sentence that mentions a
+    # broker, "Deutsche Bank expects revenue growth of 9%", is a citation, not a masthead)
+    for row in pages[0].rows[:25]:
+        low = row.text.lower()
+        named = any(k in low for keys in BROKERS.values() for k in keys) or (
+            re.search(r"\bwells\b", low) and re.search(r"\bfargo\b", low)
+        )
+        if named and (len(low.split()) <= 8 or re.search(r"research|securities|global markets", low)):
+            return True
+    if any(GENERIC_BROKER.search(r.text) and len(r.text.split()) <= 8 for r in pages[0].rows[:12]):
+        return True
+    if any(PUBLISHER_WORDS.search(p.text) for p in pages):
+        return True
+    if filename:
+        from erw.services.research_docs import broker_from_filename
+
+        return bool(broker_from_filename(filename))
+    return False
+
+
 def find_broker(pages: list[Page]) -> str:
     text = " ".join(p.text for p in pages).lower()
     counts = {b: sum(text.count(k) for k in keys) for b, keys in BROKERS.items()}
@@ -1220,7 +1261,8 @@ def classify(pages: list[Page], filename: str = "") -> str:
     text = " ".join(p.text for p in pages[:4]).lower()
     rating_or_pt = re.search(r"price target|target price|analyst certification|rating[:\s]|\bpt\b", text)
     if rating_or_pt and (find_broker(pages) or re.search(rf"\b(?:{RATING_WORDS})\b", text, re.I)):
-        return "broker_report"
+        # a rating and a target, but nothing says a broker published it: the analyst's own report
+        return "broker_report" if published(pages, filename) else "own_report"
     if re.search(r"forward-looking statements", text) and re.search(
         r"investor (?:day|presentation)|non-gaap reconciliation", text
     ):
@@ -1302,7 +1344,7 @@ DCF_PATTERNS = {
     "terminal_growth": r"(?:terminal|perpetu\w*|long[- ]term) (?:fcf |cash flow )?growth(?: rate)?(?: of)?[^.%]{0,15}?(\d(?:\.\d+)?)\s?%|(\d(?:\.\d+)?)\s?% (?:terminal|perpetu\w*) growth",  # noqa: E501
     "exit_multiple": r"(?:exit|terminal) (?:ev/\w+ )?multiple(?: of)? (\d+(?:\.\d+)?)x",
 }
-VIEW_RULES = 2  # bump when DCF_PATTERNS change: stored documents fill missing inputs on read
+VIEW_RULES = 3  # bump when DCF_PATTERNS change: stored documents fill missing inputs on read
 
 
 def dcf_inputs(v: View, sents: list[tuple[int, str]], only_missing: bool = False) -> None:
@@ -1885,7 +1927,16 @@ def _extract(
         ex.statements = transcript_statements(body) if ex.doc_type == "earnings_call" else []
         ex.points = _points(body, company_re, False)
         return _finish(ex)
-    ex.broker = find_broker(pages)
+    if ex.doc_type == "own_report":
+        # read as text (Stage 2 can use it); its rating, target and numbers are the analyst's own, so
+        # they are not a broker's view or estimate
+        ex.points = _points(body, company_re, False)
+        ex.notes.append(
+            "Read as your own report or notes: it gives a rating or target, but no broker's name heads "
+            "it and it has no research-report disclosures. Used as text only, not as a broker's view."
+        )
+        return _finish(ex)
+    ex.broker = find_broker(pages) if published(pages, filename) else ""
     top = " ".join(r.text for r in pages[0].rows[:8])
     share = sum(bool(company_re.search(p.text)) for p in body) / max(len(body), 1)
     body_text = " ".join(p.text for p in body)
