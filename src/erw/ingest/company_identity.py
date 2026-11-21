@@ -279,13 +279,15 @@ TOTAL_LIKE = re.compile(
 
 def segment_members(facts: list[dict[str, Any]]) -> tuple[str, ...]:
     """The company's segment / product / geography member names from Stage 3 facts (``co.segments.*``
-    lines; labels like "Digital Media: Revenue" or "Data Center")."""
-    from erw.engine.history import SEGMENT_PREFIX
+    lines; labels like "Digital Media: Revenue" or "Data Center"), and segment revenue lines imported from
+    a model (``user.segments.revenue.*``). Other lines on the Segments & KPIs tab are KPIs ("Net interest
+    margin"), not businesses."""
+    from erw.engine.history import SEGMENT_PREFIX, USER_SEGMENT_REVENUE
 
     out: dict[str, str] = {}
     for f in facts:
         item = str(f.get("line_item") or "")
-        if not item.startswith(SEGMENT_PREFIX) and f.get("statement") != "segments":
+        if not item.startswith((SEGMENT_PREFIX, USER_SEGMENT_REVENUE)):
             continue
         label = str(f.get("line_label") or "")
         member = re.split(r"\s*[:|–—]\s*|\s+-\s+", label)[0].strip()

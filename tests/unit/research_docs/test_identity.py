@@ -176,3 +176,21 @@ def test_former_names_count_whole_and_totals_are_not_members():
         for label in ("United States", "Net sales", "Membership fees", "Total international", "Canada")
     ]
     assert ci.segment_members(facts) == ("United States", "Canada")
+
+
+def test_kpi_lines_on_the_segments_tab_are_not_members():
+    facts = [
+        {
+            "line_item": "co.segments.segment.revenues.a",
+            "line_label": "Card Services: Revenue",
+            "statement": "segments",
+        },
+        {
+            "line_item": "doc.segments.net_interest_margin",
+            "line_label": "Net interest margin",
+            "statement": "segments",
+        },
+        {"line_item": "user.segments.revenue.wealth", "line_label": "Wealth", "statement": "segments"},
+        {"line_item": "user.segments.kpi.branches", "line_label": "Branches", "statement": "segments"},
+    ]
+    assert ci.segment_members(facts) == ("Card Services", "Wealth")
