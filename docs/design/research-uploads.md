@@ -50,6 +50,11 @@ other industries is left out with the reason ("ARR is a Software & SaaS measure;
 and does not report it"). A measure no family knows is kept when a broker forecasts it or the company
 states it at least twice. Add a family when a new industry's measures show up under several names.
 
+"The company reports it" is decided in one place, `erw.services.company_measures`: the company's
+filing lines in Stage 3 (its XBRL segments and company lines, and lines the analyst accepted) and what it
+states in its own calls and decks; never a broker's table. A measure it reports applies whatever the
+industry, and brings the other wordings of its family with it.
+
 Keeping it general (so one company's reports don't shape what another gets):
 
 - An unknown label is a financial line (`fin.*`) by default; it is a KPI only when it reads like an

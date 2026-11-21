@@ -89,13 +89,10 @@ def _industry(ctx: AgentContext) -> str:
 
 
 def _filed_measures(facts: list[dict[str, Any]]) -> set[str]:
-    """Measures the company's own filings already give (Stage 3 facts), as kpi./fin. keys."""
-    out = set()
-    for f in facts:
-        key = kv.canonical(str(f.get("line_label") or ""))
-        if key:
-            out.add(key)
-    return out
+    """Measures the company's own filings already give (Stage 3 facts), as seg./kpi./fin. keys."""
+    from erw.services import company_measures as cm
+
+    return cm.reported_keys(cm.build(facts))
 
 
 def _doc_notes(ctx: AgentContext, industry: str, reported: set[str] | None = None) -> None:

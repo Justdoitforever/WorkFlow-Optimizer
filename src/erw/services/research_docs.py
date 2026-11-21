@@ -547,31 +547,59 @@ def relevance(
 ) -> dict[str, kv.Decision]:
     """For every ``kpi.`` / ``fin.`` measure in the run's own documents: does it apply to this company?
 
-    ``industry``: the Stage 2 industry pack id ("" when unknown); ``reported``: measures the company's own
-    filings give (Stage 3 facts). A measure the company states itself counts as reported when it is a known
-    measure, or when it comes up at least twice (one passing mention is not enough)."""
+    ``industry``: the Stage 2 industry pack id ("" when unknown). Whether the company reports a measure
+    comes from its measure set (:mod:`erw.services.company_measures`: its filings in Stage 3, and what it
+    states on its calls and in its decks; a broker's "actual" column is not the company's word).
+    ``reported``: measure keys the caller already knows the company files (an agent's Stage 3 facts);
+    when not given, the run's Stage 3 facts are read from its stage outputs."""
+    from erw.services import company_measures as cm
+
     recs = own_documents(run_id, base, with_text=False)
-    said: dict[str, int] = {}
+    facts = cm.stage3_facts(run_id) if reported is None and base is None else []
+    measures = {m.key: m for m in cm.build(facts, recs)}
+    company = {k for k, m in measures.items() if m.status == "reported"} | {
+        cm.base_key(k) for k in reported or set()
+    }
+    families: dict[str, str] = {}  # family key -> a reported measure of that family
+    for k in sorted(company):
+        fam_k = kv.family_of(k)
+        if fam_k:
+            families.setdefault(fam_k.key, k)
     brokers: dict[str, set[str]] = {}
+    seen: set[str] = set()
     for rec in recs:
-        if _is_company_doc(rec):  # the company's own words (a broker's "actual" column is not)
-            for st in rec.get("statements", []):
-                m = re.sub(r"_growth$", "", st["metric"])
-                said[m] = said.get(m, 0) + 1
+        seen |= {cm.base_key(st["metric"]) for st in rec.get("statements", [])}
         for v in rec.get("values", []):
-            m = re.sub(r"_growth$", "", v["metric"])
+            m = cm.base_key(v["metric"])
+            seen.add(m)
             if v["role"] == "own":
                 brokers.setdefault(m, set()).add(rec.get("broker") or rec["doc_id"])
-            elif v["role"] == "actual":
-                said.setdefault(m, 0)
     out: dict[str, kv.Decision] = {}
-    for m in {*said, *brokers}:
+    for m in seen:
         if not m.startswith(("kpi.", "fin.")):
             continue
-        known = kv.family_of(m) is not None
-        company = m in (reported or set()) or said.get(m, 0) >= (1 if known else 2)
-        out[m] = kv.applies(m, industry, company_reports=company, brokers=len(brokers.get(m, set())))
+        # the company reporting one measure of a family ("vehicle deliveries", "AI-first ARR") makes
+        # the family's other wordings its own too ("deliveries", "ARR")
+        fam = kv.family_of(m)
+        via = m if m in company else (families.get(fam.key, "") if fam else "")
+        d = kv.applies(m, industry, company_reports=bool(via), brokers=len(brokers.get(m, set())))
+        if via and via in measures:
+            what = "" if via == m else f" ({measures[via].label})"
+            d = kv.Decision(True, f"the company reports it{what}: {measures[via].why()}")
+        out[m] = d
     return out
+
+
+def company_measures(
+    run_id: str | None, base: Path | None = None, facts: list[dict[str, Any]] | None = None
+) -> list[dict[str, Any]]:
+    """The measures the company itself reports (key, label, status reported | mentioned, where seen):
+    see :mod:`erw.services.company_measures`."""
+    from erw.services import company_measures as cm
+
+    if facts is None and base is not None:
+        facts = []  # a store outside the app (tests, scripts): no run database to read
+    return [m.to_dict() for m in cm.for_run(run_id, facts=facts, base=base)]
 
 
 def _fits(metric: str, rel: dict[str, kv.Decision] | None) -> bool:
@@ -1061,6 +1089,7 @@ __all__ = [
     "broker_estimates",
     "broker_history",
     "broker_views",
+    "company_measures",
     "doc_weight",
     "documents",
     "breakdown_checks",

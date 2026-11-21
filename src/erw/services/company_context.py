@@ -48,7 +48,15 @@ def identity_from_payloads(parts: dict[str, dict[str, Any]], sec: Any = None) ->
         name = ""
     facts = (parts.get("history") or {}).get("facts") or []
     members = ci.segment_members(facts)
-    ident = ci.CompanyIdentity(name=name, ticker=ticker, cik=str(company.get("cik") or ""), members=members)
+    from erw.services import company_measures as cm
+
+    ident = ci.CompanyIdentity(
+        name=name,
+        ticker=ticker,
+        cik=str(company.get("cik") or ""),
+        members=members,
+        measures=tuple(sorted(cm.reported_keys(cm.build(facts)))),
+    )
     business = parts.get("business") or {}
     sic_text = str(
         (business.get("business_map") or {}).get("industry_sic") or business.get("industry_sic") or ""

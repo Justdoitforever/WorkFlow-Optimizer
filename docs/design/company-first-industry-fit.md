@@ -1,6 +1,7 @@
 # Company-first KPIs, with industry knowledge as a per-segment library
 
-Status: design, 2026-11-20. Nothing here is built yet beyond what "What exists" lists.
+Status: design, 2026-11-20. **Step 1 is built** (`erw.services.company_measures`, see Rollout);
+steps 2-6 are not.
 Rule it serves (`AGENTS.md`, Design principles): any company, any industry; recognise what applies,
 exclude what doesn't, and say why.
 
@@ -168,9 +169,14 @@ items).
 
 ## Rollout (each step ships on its own)
 
-1. **Measure set from what exists**: XBRL segments and extension concepts + uploaded calls ->
+1. **Measure set from what exists** (built 2026-11-20): XBRL segments and extension concepts + uploaded calls ->
    `company_measures`; `kpi_vocab.applies` / `research_docs.relevance` use it for "company reports it".
    Removes most strict-fallback misses at once.
+   As built: `company_measures.build(facts, recs)` gives each measure its key, label, where it was seen
+   and `reported` / `mentioned`; `research_docs.relevance` takes "the company reports it" from it (a
+   reported measure also brings its family: "Vehicle deliveries" filed makes a broker's "Deliveries"
+   apply) and reads the run's Stage 3 facts itself when a caller passes none;
+   `research_docs.company_measures(run_id)` lists the set; `CompanyIdentity.measures` carries the keys.
 2. **MD&A and earnings-release KPI reader** (10-K, 10-Q, 8-K exhibit 99.1 through the existing SEC
    client, cached like other filings).
 3. **One library file**: move packs, templates and families into `industry_library.json` behind the

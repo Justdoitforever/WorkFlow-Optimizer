@@ -104,6 +104,9 @@ class CompanyIdentity:
     sic_description: str = ""
     members: tuple[str, ...] = ()  # the company's own segment / product member names
     extra_names: tuple[str, ...] = ()  # names the analyst or the run gave (e.g. the run title)
+    # keys of the measures the company itself reports (erw.services.company_measures); not used for
+    # naming, which ``members`` drives
+    measures: tuple[str, ...] = ()
     names: tuple[str, ...] = field(default=(), compare=False)  # derived: every name variant, longest first
 
     def __post_init__(self) -> None:
@@ -176,7 +179,11 @@ class CompanyIdentity:
             self.sic_description,
             keep,
             self.extra_names,
+            self.measures,
         )
+
+    def with_measures(self, measures: list[str] | tuple[str, ...] | set[str]) -> CompanyIdentity:
+        return CompanyIdentity(**{**_fields(self), "measures": tuple(sorted({m for m in measures if m}))})
 
     # ------------------------------------------------------------------ storage
     def to_dict(self) -> dict[str, Any]:
@@ -201,6 +208,7 @@ class CompanyIdentity:
             str(d.get("sic_description") or ""),
             tup("members"),
             tup("extra_names"),
+            tup("measures"),
         )
 
 
