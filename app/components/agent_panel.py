@@ -751,7 +751,22 @@ def field_options(current: StageOutput | None) -> list[dict[str, str]]:
 def history_view(wf: Any, run_id: str, stage: StageId) -> Any:
     info = ar.last_run(wf, run_id, stage)
     if info is None:
-        return html.Span("Not run yet for this stage.", className="erw-muted")
+        new_docs = docs_notice(wf, run_id, stage)  # an approved version made by hand, then new documents
+        return html.Div(
+            [
+                html.Span("Not run yet for this stage.", className="erw-muted"),
+                *(
+                    [
+                        html.Span(
+                            [html.I(className="bi bi-file-earmark-plus me-1"), new_docs],
+                            className="erw-ap-rerun",
+                        )
+                    ]
+                    if new_docs
+                    else []
+                ),
+            ]
+        )
     parts: list[Any] = [
         html.Span(
             f"Last run {info.ran_at:%Y-%m-%d %H:%M} UTC · {info.agent_id} · {info.proposals} "
@@ -780,8 +795,24 @@ def history_view(wf: Any, run_id: str, stage: StageId) -> Any:
                 className="erw-ap-rerun",
             )
         )
+    new_docs = docs_notice(wf, run_id, stage)
+    if new_docs:
+        parts.append(
+            html.Span([html.I(className="bi bi-file-earmark-plus me-1"), new_docs], className="erw-ap-rerun")
+        )
     notes = [html.Li(n) for n in info.notes]
     return html.Div([html.Div(parts), html.Ul(notes, className="erw-ap-notes") if notes else None])
+
+
+def docs_notice(wf: Any, run_id: str, stage: StageId) -> str:
+    """'N new documents since this version ... re-run the agent' (erw.services.doc_flow), or ""."""
+    try:
+        from erw.services import doc_flow
+
+        seen = doc_flow.last_seen(wf, run_id, stage)
+        return doc_flow.notice(doc_flow.new_since(run_id, int(stage), seen)) if seen else ""
+    except Exception:  # noqa: BLE001 - the notice is a hint; the panel works without it
+        return ""
 
 
 def learn_view(wf: Any, stage: StageId) -> Any:

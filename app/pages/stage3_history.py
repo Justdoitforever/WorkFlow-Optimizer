@@ -1018,6 +1018,13 @@ def import_upload(
         tables = pdf_history.from_documents([add_document(run_id, filename, data, stage=3)])
     else:
         tables = read_file(data, filename)
+        if run_id:  # listed with the run's documents too, so every stage sees it was added
+            try:
+                from erw.services.research_docs import add_document
+
+                add_document(run_id, filename, data, stage=3)
+            except Exception:  # noqa: BLE001 - the import itself does not depend on the store
+                pass
     if not tables:
         if pdf:
             return [], [
@@ -1036,10 +1043,13 @@ def import_documents(
 ) -> tuple[list[Any], list[str]]:
     """Proposals from the reported figures in the run's stored research documents."""
     from erw.ingest import pdf_history
-    from erw.services.research_docs import documents
+    from erw.services.doc_flow import sheet_tables
+    from erw.services.research_docs import documents, used
 
-    records = documents(run_id, with_text=False)
-    tables = pdf_history.from_documents(records)
+    records = [r for r in documents(run_id, with_text=False) if used(r)]
+    tables = pdf_history.from_documents([r for r in records if not r.get("sheets")])
+    for rec in records:  # spreadsheets uploaded at any stage (broker models, your own exports)
+        tables += sheet_tables(rec)
     if not tables:
         return [], [
             f"{len(records)} research document(s) on this run; none has reported (actual) figures to use."

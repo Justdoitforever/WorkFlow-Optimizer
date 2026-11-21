@@ -333,9 +333,10 @@ def _register(app, reader: Reader) -> None:  # type: ignore[no-untyped-def]
         Input(sid_("upload"), "contents"),
         State(sid_("upload"), "filename"),
         State(sid_("source"), "value"),
+        State("research-run", "value"),
         prevent_initial_call=True,
     )
-    def _upload(contents, filename, source):  # type: ignore[no-untyped-def]
+    def _upload(contents, filename, source, run_id):  # type: ignore[no-untyped-def]
         if not contents:
             return no_update, no_update, no_update
         try:
@@ -343,6 +344,13 @@ def _register(app, reader: Reader) -> None:  # type: ignore[no-untyped-def]
         except Exception as exc:  # noqa: BLE001 - shown to the analyst
             return no_update, no_update, f"Could not read {filename}: {exc}"
         loaded = f"Loaded {filename} ({len(text):,} characters)"
+        if run_id:  # one store per run: the transcript also informs every stage's agent
+            try:
+                from app.components.doc_store import add_files
+
+                loaded += ". " + add_files(run_id, 2, [contents], [filename or "transcript.txt"])
+            except Exception:  # noqa: BLE001 - sentiment works without the store
+                pass
         return text, source or (filename or "").rsplit(".", 1)[0], loaded
 
     @app.callback(

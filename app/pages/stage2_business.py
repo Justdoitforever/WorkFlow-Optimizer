@@ -32,6 +32,7 @@ from erw.agents.stage2_research import ResearchAgent
 from erw.agents.stage2_sources import text_fragment_url
 from erw.domain.models import ClaimType, Decision, ReasonCode, StageId
 from erw.domain.stages.stage2_business import Peer, SourceRef
+from erw.ingest.doc_formats import ACCEPT as DOC_ACCEPT
 from erw.services import WorkflowError
 
 STAGE = StageId.BUSINESS
@@ -510,10 +511,13 @@ def research_inputs() -> html.Div:
                 children=html.Div(
                     [
                         html.I(className="bi bi-file-earmark-arrow-up"),
-                        html.Span(" Drop a .pdf or .txt report, or click to choose"),
+                        html.Span(
+                            " Drop a report, transcript, deck, Word file or spreadsheet "
+                            "(.pdf, .docx, .txt, .md, .xlsx, .csv), or click to choose"
+                        ),
                     ]
                 ),
-                accept=".pdf,.txt,.md",
+                accept=DOC_ACCEPT,
                 className="erw-drop",
             ),
             html.Div(id=sid("upload-msg"), className="erw-hint"),

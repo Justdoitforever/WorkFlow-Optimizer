@@ -127,6 +127,12 @@ def run_agent(wf: StageWorkflow, run_id: str, stage: StageId) -> tuple[str, Agen
             props += extra.propose(ctx)
         except Exception as exc:  # noqa: BLE001 - an upload reader problem must not block the stage agent
             ctx.notes.append(f"Uploaded documents could not be read ({type(exc).__name__}: {exc}).")
+    try:  # citations of the run's uploaded documents: doc id, page and where it was uploaded
+        from erw.services import doc_flow
+
+        doc_flow.cite_pages(run_id, props)
+    except Exception:  # noqa: BLE001 - a citation detail must not block the agent run
+        pass
     kept, skipped = suppress(props, rejected_before(wf, run_id, stage))
     pending = {
         (p.agent_id, field_of(p.target_path), value_key(p.proposed_value))

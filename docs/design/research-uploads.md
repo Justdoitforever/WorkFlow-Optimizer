@@ -6,7 +6,9 @@ industry (see "Design principles" in `AGENTS.md`).
 
 ## Pipeline
 
-1. **Upload** (every stage's "Add inputs" card, and Stage 2's report drop): `.pdf` / `.txt`.
+1. **Upload** (every stage's "Add inputs" card, Stage 2's report drop, the call-sentiment and Stage 3
+   import drops): `.pdf`, `.docx`, `.txt`, `.md`, `.xlsx`, `.xlsm`, `.csv` (`erw.ingest.doc_formats`; see
+   `document-flow.md` for the stage-by-stage map and how later uploads flag stages).
 2. **Read** (`erw.ingest.pdf_pages`): text layer via pypdfium2. Pages with no text (reports "printed to PDF"
    as images) go through OCR: the Windows built-in engine (`winocr`, ~0.5 s a page), or RapidOCR if
    installed. Licence banners ("provided for the exclusive use of ...") and analyst e-mails / phone numbers
@@ -72,10 +74,12 @@ Keeping it general (so one company's reports don't shape what another gets):
 
 | Stage | Agent (`erw.agents.doc_agents`) | Proposes | Claim type |
 |---|---|---|---|
+| 1 | `doc-brief` (`erw.agents.doc_agents_flow`) | key questions from the brokers' split, debates, risks and guidance | analyst_judgment |
 | 2 | `stage2_research` | drivers, KPIs, talking points from the documents' text (related-company notes labelled "context only") | analyst_judgment |
 | 3 | `doc-extract` | KPI / segment lines not in XBRL, for the company's industry, as `facts[]` on Segments & KPIs, same shape as the spreadsheet import; skips segments the filing already gives | reported_fact |
 | 4 | `doc-street` | `street_estimates[]`: each forecast line with every broker's numbers by year, against your base case, sources with note type and weight; `guidance_track[]` | consensus / guidance |
 | 5 | `doc-valuation` | `street_views[]`: each broker's latest rating, PT (vs your share price), upgrade / downgrade, history, staleness, method, multiple, WACC, terminal growth | consensus |
+| 6 | `doc-report` (`erw.agents.doc_agents_flow`) | market view, one consensus claim per broker, risks the brokers name | consensus |
 | 4/5 chips | `erw.services.street` | `broker_estimates(ticker, run_id)` feeds the Street consensus chips | consensus |
 
 Each agent leaves run-history notes for uploads not used (and why) and measures left out for industry

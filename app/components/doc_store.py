@@ -1,21 +1,26 @@
 """The run's research documents, in every stage's "Add inputs" card.
 
-Drop broker reports, earnings-call transcripts or conference material (.pdf / .txt) once, at any stage:
-each file is read once (OCR for scanned pages), classified and stored for the run
-(:mod:`erw.services.research_docs`), and every stage's agent reads it on its next run. The list shows what
-each file gave (note type, broker, date, rating and target, forecast lines, guidance, KPIs), whether it is
+Drop broker reports, earnings-call transcripts, conference material, Word files or spreadsheets once, at
+any stage (the same box on every stage): each file is read once (OCR for scanned pages), classified and
+stored for the run (:mod:`erw.services.research_docs`), and every stage's agent reads it on its next run.
+Spreadsheets go to the importer that fits them (:func:`add_files`). The list shows, per document, what it
+gave (note type, broker, date, subject company, rating and target, forecast lines, guidance, KPIs), the
+stage it was added at, the stages that can use it and the stages whose proposals cite it, whether it is
 used, context only (about a related company) or left out, and why; "Include" / "Exclude" overrides that.
-A second copy of a file already in the run is linked to it, not stored again.
+A second copy of a file already in the run is linked to it, not stored again. Stages that already have a
+version are told about documents added since (:mod:`erw.services.doc_flow`): flagged, never made stale.
 """
 
 from __future__ import annotations
 
 import base64
+import re
 from typing import Any
 
 from dash import ALL, MATCH, Input, Output, State, callback_context, dcc, html, no_update
 
 from app.components.stage_panel import pid
+from erw.ingest.doc_formats import ACCEPT
 
 
 def doc_box(stage: Any, drop: bool = True) -> html.Div:
@@ -30,10 +35,13 @@ def doc_box(stage: Any, drop: bool = True) -> html.Div:
                 children=html.Div(
                     [
                         html.I(className="bi bi-file-earmark-arrow-up"),
-                        html.Span(" Drop broker reports, call transcripts or decks (.pdf, .txt), or click"),
+                        html.Span(
+                            " Drop broker reports, call transcripts, decks, Word files or spreadsheets "
+                            "(.pdf, .docx, .txt, .md, .xlsx, .csv), or click"
+                        ),
                     ]
                 ),
-                accept=".pdf,.txt,.md",
+                accept=ACCEPT,
                 multiple=True,
                 className="erw-drop",
             )
@@ -71,8 +79,67 @@ def _identity(run_id: str | None) -> Any:
         return None
 
 
+STAT_CELL = re.compile(
+    r"^(?:.{0,40}?\s[-–(:]\s*)?(mean|median|high|low|std\.? ?dev(?:iation)?|"
+    r"(?:#|no\.?|num(?:ber)?) ?(?:of )?(?:estimates|est\.?|analysts|brokers))\)?$",
+    re.I,
+)
+
+
+def looks_like_consensus(grids: dict[str, list[list[str]]]) -> bool:
+    """A consensus export labels rows or columns with the statistics of the estimates alone ("Mean",
+    "Median", "High", "Low", "# of Estimates", or "Revenue - Mean"); a financial model or a broker's own
+    model does not. At least three of them are needed, so a model's own forecasts never become "the
+    Street" (a sentence like "low end of the target" is not a label)."""
+    found = set()
+    for rows in grids.values():
+        for r in rows[:300]:
+            for c in r:
+                m = STAT_CELL.match(c.strip()) if c else None
+                if m:
+                    word = m.group(1).lower()
+                    found.add("n" if word[0] in "#n" else word[:3])
+    return len(found) >= 3
+
+
+def route_sheet(ticker: str, data: bytes, name: str) -> str:
+    """Send a spreadsheet to the importer it belongs to. Returns what it was imported as ("" when it is
+    not a consensus or terminal export: then it is stored as a document, and Stage 3 reads its tables)."""
+    from erw.ingest import doc_formats
+    from erw.services import street
+
+    if not ticker:
+        return ""
+    grids = doc_formats.sheets_of(data, name)
+    sheets = {k.lower().replace(" ", "").replace("_", "") for k in grids}
+    if "company" in sheets and sheets & {"consensus", "peers", "multiplehistory"}:
+        try:  # the filled terminal-export template (Bloomberg / Capital IQ / FactSet)
+            snap = street.import_terminal(ticker, data, name)
+            return f"a terminal export ({snap.get('label') or 'consensus'}) for the Stage 5 Street chips"
+        except ValueError:
+            pass
+    if not looks_like_consensus(grids):  # a model or your own export: stored as a document
+        return ""
+    try:
+        from erw.ingest import street_ciq
+
+        parsed = street_ciq.parse(data, name)
+        if len(parsed["summary"]["metrics"]) >= 2:
+            street.import_ciq(ticker, data, name)
+            return "a Capital IQ consensus export for the Street chips (Stages 4 and 5)"
+    except Exception:  # noqa: BLE001 - not that layout: stored as a document
+        pass
+    return ""
+
+
 def add_files(run_id: str, stage: int, contents: list[str], filenames: list[str]) -> str:
-    """Store uploaded files for the run; a one-line result per file."""
+    """Store uploaded files for the run; a one-line result per file, then which stages to re-run.
+
+    Every supported file goes into the run's one document store. A spreadsheet that is a Capital IQ or
+    terminal export is also imported where it belongs (the Street chips) and listed, but not read again as
+    a document. Unsupported types, unreadable files and scans without text get a message saying why."""
+    from erw.ingest.doc_formats import UnsupportedFile, kind_of
+    from erw.services import doc_flow
     from erw.services import research_docs as docs
 
     company, ticker = _run(run_id)
@@ -80,12 +147,21 @@ def add_files(run_id: str, stage: int, contents: list[str], filenames: list[str]
         company = ""
     identity = _identity(run_id)
     out = []
+    added: list[dict[str, Any]] = []
     for content, name in zip(contents, filenames, strict=False):
         try:
             data = base64.b64decode(content.split(",", 1)[1])
+            kind = kind_of(name, data)
+            routed = route_sheet(ticker, data, name) if kind == "sheet" else ""
             rec = docs.add_document(
                 run_id, name, data, company=company, ticker=ticker, stage=stage, identity=identity
             )
+            if routed and not rec.get("duplicate"):
+                docs.set_routed(run_id, rec["doc_id"], routed)
+                rec["routed"] = routed
+        except UnsupportedFile as exc:
+            out.append(f"{name}: {exc}")
+            continue
         except Exception as exc:  # noqa: BLE001 - shown to the analyst
             out.append(f"{name}: could not read it ({exc}).")
             continue
@@ -94,12 +170,67 @@ def add_files(run_id: str, stage: int, contents: list[str], filenames: list[str]
             out.append(
                 f"{name}: {same} as {rec.get('filename', 'a file')} already in this run; linked to it."
             )
-        else:
-            out.append(f"{name}: {docs.summary(rec)}.")
+            continue
+        added.append(rec)
+        line = f"{name}: {docs.summary(rec)}"
+        if rec.get("routed"):
+            line += f"; imported as {rec['routed']}"
+        elif kind == "sheet":
+            line += "; its tables are offered in Stage 3 (Import financials, from documents)"
+        state, why = docs.status(rec)
+        if state != "used" and not rec.get("routed"):
+            line += f" [{'context only' if state == 'related' else 'not used'}: {why}]"
+        out.append(line + ".")
     from erw.services import street
 
     street.clear_memo()
-    return " ".join(out) + " Run the agent at each stage to use them."
+    tail = " Run the agent at each stage to use them."
+    try:  # stages that already have a version: flag them (approved data is never changed)
+        from app.services import workflow
+
+        flagged = sorted(doc_flow.pending(workflow(), run_id))
+        if flagged and added:
+            tail = (
+                " Stages with a version that can use the new document(s): "
+                + ", ".join(f"{s} ({doc_flow.STAGE_NAMES[s]})" for s in flagged)
+                + ". Each shows a notice; re-run its agent to get proposals (approved data is unchanged)."
+            )
+    except Exception:  # noqa: BLE001 - the hint is optional
+        pass
+    return " ".join(out) + tail
+
+
+def _subject(rec: dict[str, Any]) -> str:
+    subs = (rec.get("profile") or {}).get("subjects") or []
+    names = [s.get("ticker") or s.get("name") or "" for s in subs[:3]]
+    return ", ".join(n for n in names if n)
+
+
+def _used_by(run_id: str) -> dict[str, list[int]]:
+    try:
+        from app.services import workflow
+        from erw.services import doc_flow
+
+        return doc_flow.used_by(workflow(), run_id)
+    except Exception:  # noqa: BLE001 - the list works without it
+        return {}
+
+
+def doc_meta(rec: dict[str, Any], cited: list[int]) -> str:
+    """'added at Stage 1 · about ADBE · can inform Stage 1, 2, 4, 5, 6 · cited in Stage 2, 4'."""
+    from erw.services import doc_flow
+
+    bits = []
+    if rec.get("added_stage"):
+        bits.append(f"added at Stage {rec['added_stage']}")
+    subject = _subject(rec)
+    if subject:
+        bits.append(f"about {subject}")
+    can = doc_flow.stages_for(rec)
+    if can:
+        bits.append("can inform Stage " + ", ".join(str(s) for s in can))
+    bits.append(("cited in Stage " + ", ".join(str(s) for s in cited)) if cited else "not cited yet")
+    return " · ".join(bits)
 
 
 def doc_items(run_id: str | None, stage: Any = 0) -> list[Any]:
@@ -108,6 +239,7 @@ def doc_items(run_id: str | None, stage: Any = 0) -> list[Any]:
     recs = docs.documents(run_id, with_text=False)
     if not recs:
         return [html.Li("None yet.", className="erw-muted")]
+    cited = _used_by(run_id or "")
     items = []
     for rec in recs:
         notes = list(rec.get("notes") or [])
@@ -125,6 +257,7 @@ def doc_items(run_id: str | None, stage: Any = 0) -> list[Any]:
                 [
                     html.Strong(rec.get("filename", "")),
                     html.Span(" - " + docs.summary(rec)),
+                    html.Div(doc_meta(rec, cited.get(rec["doc_id"], [])), className="erw-hint"),
                     html.Span(
                         f" [{badge}" + (f": {why}" if why else "") + "]",
                         className="erw-muted" if state != "used" else "erw-hint",

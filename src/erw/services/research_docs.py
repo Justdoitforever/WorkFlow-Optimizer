@@ -39,10 +39,11 @@ from pathlib import Path
 from typing import Any
 
 from erw.ingest import company_identity as ci
+from erw.ingest import doc_formats
 from erw.ingest import doc_profile as dp
 from erw.ingest import kpi_vocab as kv
 from erw.ingest import research_extract as rx
-from erw.ingest.pdf_pages import PdfRead, read_pdf, read_text
+from erw.ingest.pdf_pages import PdfRead, read_pdf
 
 ROLE_KIND = {"own": "broker", "consensus": "aggregator", "guidance": "guidance"}
 DOC_TYPE_LABEL = {
@@ -120,11 +121,24 @@ def parse(
     ticker: str = "",
     identity: ci.CompanyIdentity | None = None,
 ) -> tuple[PdfRead, rx.Extraction]:
-    if filename.lower().endswith(".pdf") or data[:5] == b"%PDF-":
+    if doc_formats.kind_of(filename, data) == "pdf":
         read = read_pdf(data)
-    else:
-        read = read_text(data.decode("utf-8", errors="replace"))
+    else:  # text, Word, spreadsheet: pages of text (erw.ingest.doc_formats); other types raise
+        read = doc_formats.read_upload(data, filename)[0]
     return read, rx.extract(read.pages, filename, company, ticker, identity)
+
+
+def no_text_message(read: PdfRead, filename: str) -> str:
+    """Why an upload gave no text at all ("" when it has some)."""
+    if any(p.text.strip() for p in read.pages):
+        return ""
+    if read.unreadable_pages:
+        return (
+            f"No text found in {filename}: its {len(read.unreadable_pages)} page(s) are images (a scan) and "
+            "no OCR engine is installed. On Windows, `uv sync` installs the built-in OCR (winocr); or upload "
+            "a text version."
+        )
+    return f"No text found in {filename}: the file is empty or has only images."
 
 
 def identity_of(rec: dict[str, Any]) -> ci.CompanyIdentity:
@@ -189,9 +203,15 @@ def add_document(
         _link_alias(path, old, filename, sha, 1.0)
         return {**old, "duplicate": True, "duplicate_of": doc_id, "similarity": 1.0}
     read, ex = parse(data, filename, company, ticker, identity)
+    empty = no_text_message(read, filename)
+    if empty:
+        raise ValueError(empty)
     texts = [p.text for p in read.pages]
     sig = dp.text_sig(texts)
-    for other in documents(run_id, base):
+    # a spreadsheet is a duplicate only when it is the same file: two versions of one model share most
+    # cells (labels, formats) but are different numbers
+    others = [] if doc_formats.kind_of(filename, data) == "sheet" else documents(run_id, base)
+    for other in others:
         sim = dp.sig_similarity(sig, other.get("text_sig") or dp.text_sig(other.get("text") or []))
         if sim >= dp.NEAR_DUPLICATE:  # the same report saved again (another file name, re-printed PDF)
             opath = folder / f"{other['doc_id']}.json"
@@ -236,7 +256,17 @@ def add_document(
         "industry": ex.industry,
         "unmatched": ex.unmatched,
         "checks": ex.checks,
+        "file_kind": doc_formats.kind_of(filename, data),
     }
+    if rec["file_kind"] == "sheet":  # the user's own export: rows kept for the spreadsheet importers
+        rec["sheets"] = doc_formats.sheets_of(data, filename)
+        # A spreadsheet is a model or an export, often the analyst's own: its forecasts are not a broker's
+        # (they would show as "the Street"). Its tables go to Stage 3; its text still informs Stage 2.
+        rec.update(doc_type="other", broker="", values=[], statements=[], view=asdict(rx.View()))
+        rec["notes"].append(
+            "Spreadsheet: its tables are offered in Stage 3 (Import financials, from documents); its "
+            "forecasts are not read as a broker's, since it may be your own model."
+        )
     if read.unreadable_pages:
         rec["notes"].append(
             f"{len(read.unreadable_pages)} page(s) are images and no OCR engine is installed; they were not read."  # noqa: E501
@@ -340,6 +370,18 @@ def _link_alias(path: Path, rec: dict[str, Any], filename: str, sha: str, simila
     path.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
 
 
+def set_routed(run_id: str, doc_id: str, routed: str, base: Path | None = None) -> bool:
+    """Mark a spreadsheet that went to its own importer (a Capital IQ or terminal export): it is listed
+    with the other documents but its numbers are not read again here (they would count twice)."""
+    path = _dir(run_id, base) / f"{re.sub(r'[^A-Za-z0-9_]', '', doc_id)}.json"
+    if not path.exists():
+        return False
+    rec = json.loads(path.read_text(encoding="utf-8"))
+    rec["routed"] = routed
+    path.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+    return True
+
+
 def set_include(run_id: str, doc_id: str, include: bool | None, base: Path | None = None) -> bool:
     """The analyst includes (True) or excludes (False) a document, or hands it back to the rules (None)."""
     path = _dir(run_id, base) / f"{re.sub(r'[^A-Za-z0-9_]', '', doc_id)}.json"
@@ -423,6 +465,8 @@ def status(rec: dict[str, Any]) -> tuple[str, str]:
     """(used | related | excluded, why) for a document."""
     prof = rec.get("profile") or {}
     rel, why = prof.get("relation", "own"), prof.get("relation_reason", "")
+    if rec.get("routed"):
+        return "excluded", f"imported as {rec['routed']}; its numbers are read there, not again here"
     if rec.get("include") is True:
         return "used", "included by you" + (f" ({why})" if why and rel != "own" else "")
     if rec.get("include") is False:
@@ -473,6 +517,9 @@ def _runs_for_ticker(ticker: str, base: Path | None = None) -> list[str]:
 def summary(rec: dict[str, Any]) -> str:
     """One line on what a document gave."""
     kind = note_label(rec) or DOC_TYPE_LABEL.get(rec.get("doc_type", ""), "Document")
+    if rec.get("file_kind") == "sheet":
+        n = len(rec.get("sheets") or {})
+        kind = f"Spreadsheet ({n} sheet{'s' if n != 1 else ''})"
     who = f" by {rec['broker']}" if rec.get("broker") else ""
     when = f", {rec['report_date']}" if rec.get("report_date") else ""
     bits = []
