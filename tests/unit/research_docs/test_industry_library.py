@@ -133,3 +133,14 @@ def test_adding_an_industry_is_a_data_change(tmp_path, monkeypatch):
         for c in caches:
             c.cache_clear()
     assert lib.module_for_sic("1040") is None
+
+
+def test_a_key_shared_by_modules_has_one_unit_and_kind():
+    """Modules can share a measure (comparable sales for retail and restaurants). When modules are
+    combined the first one's definition is used, so a different unit would change values."""
+    seen: dict[str, tuple[str, str, str]] = {}
+    for m in MODULES:
+        for x in m.measures:
+            first = seen.setdefault(x["key"], (x["unit"], x["kind"], m.id))
+            assert (x["unit"], x["kind"]) == first[:2], f"{x['key']}: {m.id} differs from {first[2]}"
+            assert x.get("label"), x["key"]  # its own label, not the first module's

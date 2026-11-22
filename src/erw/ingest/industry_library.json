@@ -569,7 +569,7 @@
         {"key": "kpi.system_sales", "label": "System-wide sales", "wordings": ["system sales", "system-wide sales", "systemwide sales", "franchised sales", "system sales growth"], "unit": "usd_m", "kind": "flow"},
         {"key": "kpi.average_unit_volume", "label": "Average unit volume", "wordings": ["average unit volume", "average unit volumes", "auv", "auvs", "average restaurant sales"], "unit": "usd_m", "kind": "rate"},
         {"key": "kpi.restaurant_margin", "label": "Restaurant-level margin", "wordings": ["restaurant margin", "restaurant-level margin", "restaurant level operating margin", "company-operated margin", "store-level margin"], "unit": "pct", "kind": "rate"},
-        {"key": "kpi.average_ticket", "label": "Average check", "wordings": ["average check", "average ticket", "check growth"], "unit": "usd", "kind": "rate"}
+        {"key": "kpi.average_ticket", "label": "Average check", "wordings": ["average check", "average ticket", "check growth"], "unit": "pct", "kind": "rate"}
       ],
       "pack": {
         "name": "Restaurants",

@@ -449,18 +449,22 @@ def for_parts(
 
 def modules_for(business: dict[str, Any] | None, segment: str | None = None) -> list[str]:
     """The module ids assigned in a Stage 2 payload (``industry_fit.modules``): all of them, or a
-    segment's. Falls back to the run's single industry (``industry_pack_id`` / SIC) when no per-segment
-    fit has been accepted."""
+    segment's (matched on its name, any case). Every item is one module id.
+
+    With an accepted fit, a segment it does not list (or lists with no module) gives ``[]``: nothing
+    is known about that segment. Without an accepted fit, the run's single industry
+    (``industry_pack_id``, else the SIC code's module) is the answer for the company and any segment."""
     rows = ((business or {}).get("industry_fit") or {}).get("modules") or []
+    want = None if segment is None else segment.strip().lower()
     ids = [
         str(r.get("module_id"))
         for r in rows
-        if r.get("module_id") and (segment is None or str(r.get("segment") or "") == segment)
+        if r.get("module_id") and (want is None or str(r.get("segment") or "").strip().lower() == want)
     ]
-    if ids:
+    if ids or any(r.get("module_id") for r in rows):
         return list(dict.fromkeys(ids))
-    single = kv.industry_of(business or {})
-    return [single] if single and single != lib.GENERIC_ID else []
+    single = kv.industry_of(business or {})  # no fit rows: one id, never the "+"-joined form
+    return [i for i in single.split("+") if i and i != lib.GENERIC_ID]
 
 
 __all__ = [

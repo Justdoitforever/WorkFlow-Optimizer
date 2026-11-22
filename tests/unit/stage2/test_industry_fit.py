@@ -214,3 +214,19 @@ def test_one_everyday_word_in_a_name_does_not_decide():
     )
     assert by_segment(fit.fit([described]))["Production"] == "oil_gas_ep"
     assert by_segment(fit.fit([fit.Segment("Consumer Banking", 1, 1.0)]))["Consumer Banking"] == "banks"
+
+
+def test_modules_for_a_segment_the_fit_does_not_list():
+    business = {
+        "industry_pack_id": "retail",
+        "industry_fit": {
+            "modules": [
+                {"segment": "Consumer Banking", "module_id": "banks"},
+                {"segment": "Other", "module_id": ""},
+            ]
+        },
+    }
+    assert fit.modules_for(business, "consumer banking") == ["banks"]  # any case
+    assert fit.modules_for(business, "Unlisted Segment") == []  # never the joined "banks+retail"
+    assert fit.modules_for(business, "Other") == []
+    assert all("+" not in i for i in fit.modules_for(business))
