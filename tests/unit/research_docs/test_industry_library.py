@@ -29,6 +29,15 @@ def test_the_file_is_well_formed():
             assert x["key"].startswith(("kpi.", "fin.", "seg.")), x["key"]
             assert x["unit"] in kt.UNITS and x["kind"] in kt.KINDS, x["key"]
             assert x.get("wordings"), x["key"]
+            # "<key>_growth" means "growth of <key>", so a measure's own key must not end that way
+            assert not x["key"].endswith("_growth"), x["key"]
+            # every wording the module lists must find its own measure
+            tpl = kt.template_by_id(m.id)
+            for w in x["wordings"]:
+                if not re.fullmatch(r"[a-z0-9 /.'-]+", w):
+                    continue  # symbols ("&", ">", "$") are normalised away before matching; known gap
+                got = tpl.match(w) if tpl else None
+                assert got is not None, f"{m.id}: {w!r} matches nothing"
         if m.pack is not None:
             assert m.pack["name"] and isinstance(m.pack["kpis"], list)
     known = set(ids) | {kv.ANY}
@@ -52,20 +61,26 @@ def test_a_sic_code_is_one_industry_for_every_reader(prefix, module):
 
 
 def test_cases_the_separate_lists_got_wrong():
-    # an insurer: measures but no Stage 2 pack yet -> general pack, yet still "insurance" to the filter
-    assert packs.pack_for_sic("6331").pack_id == "generic"
+    # an insurer: the same industry for the Stage 2 pack, the reader's template and the filter
+    assert packs.pack_for_sic("6331").pack_id == "insurance"
     assert kt.template_for_sic("6331").id == "insurance"  # type: ignore[union-attr]
+    # a module with a pack but no measures yet (pharma): a pack, no template, still its industry
+    assert packs.pack_for_sic("2834").pack_id == "pharma_biotech" and kt.template_for_sic("2834") is None
+    assert kv.industry_of({"industry_sic": "2834 PHARMACEUTICAL PREPARATIONS"}) == "pharma_biotech"
     assert kv.industry_of({"industry_sic": "6331 FIRE, MARINE & CASUALTY INSURANCE"}) == "insurance"
     # computer services / information retrieval: internet to both readers (were software to one)
     for code in ("7370", "7375"):
         assert packs.pack_for_sic(code).pack_id == "internet_platforms"
         assert kt.template_for_sic(code).id == "internet_platforms"  # type: ignore[union-attr]
-    # a bank holding company and a restaurant now get their industry in Stage 2 too
+    # a bank holding company gets its industry in Stage 2 too
     assert packs.pack_for_sic("6712").pack_id == "banks"
-    assert packs.pack_for_sic("5812").pack_id == "retail"
+    assert packs.pack_for_sic("5311").pack_id == "retail"
+    # the longest prefix wins: restaurants (5812) inside retail's "58", health plans apart from insurers
+    assert packs.pack_for_sic("5812").pack_id == "restaurants"
+    assert packs.pack_for_sic("6324").pack_id == "managed_care"
     # a code nobody covers
-    assert lib.module_for_sic("4512") is None and packs.pack_for_sic("4512").pack_id == "generic"
-    assert kt.template_for_sic("4512") is None
+    assert lib.module_for_sic("1040") is None and packs.pack_for_sic("1040").pack_id == "generic"
+    assert kt.template_for_sic("1040") is None
 
 
 def test_packs_and_templates_come_from_the_library():
@@ -84,14 +99,14 @@ def test_adding_an_industry_is_a_data_change(tmp_path, monkeypatch):
     data["modules"].insert(
         0,
         {
-            "id": "airlines",
-            "label": "Airlines",
-            "sic": ["4512"],
+            "id": "gold_mining",
+            "label": "Gold mining",
+            "sic": ["1040"],
             "measures": [
                 {
-                    "key": "kpi.load_factor",
-                    "label": "Load factor",
-                    "wordings": ["load factor", "passenger load factor"],
+                    "key": "kpi.ore_grade",
+                    "label": "Ore grade",
+                    "wordings": ["ore grade", "average ore grade"],
                     "unit": "pct",
                     "kind": "rate",
                 }
@@ -106,15 +121,15 @@ def test_adding_an_industry_is_a_data_change(tmp_path, monkeypatch):
     for c in caches:
         c.cache_clear()
     try:
-        assert lib.module_for_sic("4512").id == "airlines"  # type: ignore[union-attr]
-        tpl = kt.template_for_sic("4512")
-        assert tpl is not None and tpl.match("Passenger load factor").key == "kpi.load_factor"  # type: ignore[union-attr]
-        fam = kv.family_of("kpi.load_factor")
-        assert fam is not None and fam.industries == ("airlines",)
-        assert not kv.applies("kpi.load_factor", "banks", brokers=2).applies
-        assert kv.applies("kpi.load_factor", "airlines", brokers=1).applies
+        assert lib.module_for_sic("1040").id == "gold_mining"  # type: ignore[union-attr]
+        tpl = kt.template_for_sic("1040")
+        assert tpl is not None and tpl.match("Average ore grade").key == "kpi.ore_grade"  # type: ignore[union-attr]
+        fam = kv.family_of("kpi.ore_grade")
+        assert fam is not None and fam.industries == ("gold_mining",)
+        assert not kv.applies("kpi.ore_grade", "banks", brokers=2).applies
+        assert kv.applies("kpi.ore_grade", "gold_mining", brokers=1).applies
     finally:
         monkeypatch.undo()
         for c in caches:
             c.cache_clear()
-    assert lib.module_for_sic("4512") is None
+    assert lib.module_for_sic("1040") is None

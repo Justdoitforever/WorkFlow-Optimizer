@@ -83,8 +83,8 @@ def test_a_stale_sic_code_is_flagged():
 
 
 def test_no_module_no_guess():
-    segs = fit.segments_from_facts([seg_fact("Passenger Airline", 900), seg_fact("Loyalty Program", 100)])
-    result = fit.fit(segs, sic="4512")  # no module covers airlines
+    segs = fit.segments_from_facts([seg_fact("Gold Mining", 900), seg_fact("Royalty Streams", 100)])
+    result = fit.fit(segs, sic="1040")  # no module covers gold mining
     assert set(by_segment(result).values()) == {""}
     assert result.primary == "" and "no_module" in kinds(result)
     assert "only what the company reports" in result.flags[-1]["text"]
@@ -94,7 +94,7 @@ def test_one_business_and_only_a_sic_code():
     result = fit.fit([], sic="6021")  # no segments, no measures: the code decides
     (m,) = result.modules
     assert (m.segment, m.module_id) == ("", "banks") and "SIC code" in m.why[0]
-    assert fit.fit([], sic="4512").modules[0].module_id == ""  # ... unless no module covers the code
+    assert fit.fit([], sic="1040").modules[0].module_id == ""  # ... unless no module covers the code
 
 
 def test_the_segments_description_and_measures_count():
@@ -141,9 +141,9 @@ def test_fit_check_flags_a_pack_that_does_not_fit_and_uncovered_measures():
 
 
 def test_measures_no_module_covers_are_listed_and_still_used():
-    measures = cm.build([kpi_fact("Load factor"), kpi_fact("Comparable sales")])
+    measures = cm.build([kpi_fact("Mine output"), kpi_fact("Comparable sales")])
     result = fit.fit([fit.Segment("Retail Stores", 100, 1.0, source="filing")], measures, sic="5311")
-    assert [u["label"] for u in result.uncovered] == ["Load factor"]
+    assert [u["label"] for u in result.uncovered] == ["Mine output"]
     assert "uncovered_measures" in kinds(result)
 
 

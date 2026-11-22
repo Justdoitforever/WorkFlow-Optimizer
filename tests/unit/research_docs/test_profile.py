@@ -176,8 +176,8 @@ def test_industry_fit():
     assert kv.applies("kpi.arr", "banks", company_reports=True).applies
     assert not kv.applies("fin.loans", "software_saas").applies
     assert kv.applies("kpi.rpo", "banks").applies  # any industry
-    assert kv.applies("kpi.load_factor", "", brokers=1).applies
-    assert not kv.applies("kpi.load_factor", "").applies
+    assert kv.applies("kpi.pallet_turns", "", brokers=1).applies
+    assert not kv.applies("kpi.pallet_turns", "").applies
     assert kv.industry_of({"business_map": {"industry_sic": "6022 STATE COMMERCIAL BANKS"}}) == "banks"
     assert kv.industry_of({"industry_pack_id": "retail"}) == "retail"
 

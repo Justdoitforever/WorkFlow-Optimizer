@@ -1,6 +1,6 @@
 # Company-first KPIs, with industry knowledge as a per-segment library
 
-Status: design, 2026-11-20. **Steps 1 to 4 are built, and most of step 5** (`erw.services.company_measures`,
+Status: design, 2026-11-20. **Steps 1 to 4 and 6 are built, and most of step 5** (`erw.services.company_measures`,
 `erw.ingest.filing_kpis`; `erw.ingest.industry_library`, `erw.services.industry_fit`; see Rollout); steps 5-6 are not.
 Rule it serves (`AGENTS.md`, Design principles): any company, any industry; recognise what applies,
 exclude what doesn't, and say why.
@@ -234,6 +234,20 @@ items).
 6. **New modules for common US sectors**: industrials / capital goods, airlines, utilities, P&C and life
    insurance, restaurants, media and entertainment, telecom, healthcare services / managed care, payments,
    asset managers, transport and logistics, consumer staples. Each with its test company.
+   As built (2026-11-21), data only, in `industry_library.json`: Airlines, Transport & logistics,
+   Regulated utilities, Telecom & cable, Media & entertainment, Restaurants, Managed care, Healthcare
+   providers & services, Payments, Asset managers, Industrials & capital goods and Consumer staples, each
+   with SIC codes, segment words, the measures brokers model and a Stage 2 pack (drivers, KPIs, external
+   factors, starter peers). Insurance gained its Stage 2 pack. SIC 6324 (health plans) moved from
+   Insurance to Managed care; restaurants (5810 / 5812) take precedence over Retail's "58".
+   `tests/unit/research_docs/test_sector_modules.py` runs a made-up company of each kind. Rules the tests
+   enforce when adding a module: a measure's key must not end in `_growth` (that suffix means "growth of
+   a measure"); avoid a bare everyday word as a wording or a one-word label ("volume", "orders",
+   "attendance"), because every wording also names the measure for companies outside the module.
+   Not covered yet: Visa / Mastercard-type companies file under SIC 7389 (business services), too broad
+   to give to Payments, so they reach it through their segments and measures instead; brokers and
+   investment banks (6211), homebuilders, hotels and lodging, mining and chemicals have no module;
+   Pharma and Autos still have a pack but no broker measures.
 
 ## Who builds what
 

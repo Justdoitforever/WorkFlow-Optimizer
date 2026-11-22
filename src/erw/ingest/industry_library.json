@@ -46,7 +46,7 @@
     {
       "id": "insurance",
       "label": "Insurance",
-      "sic": ["6311", "6321", "6324", "6331", "6351", "6361", "6399", "6411"],
+      "sic": ["6311", "6321", "6331", "6351", "6361", "6399", "6411"],
       "segment_words": ["insurance", "reinsurance", "underwriting", "property and casualty", "property & casualty", "casualty", "life insurance", "annuities", "premiums", "claims"],
       "measures": [
         {"key": "kpi.combined_ratio", "label": "Combined ratio", "wordings": ["combined ratio", "underlying combined ratio", "core combined ratio", "accident year combined ratio"], "unit": "pct", "kind": "rate"},
@@ -59,7 +59,32 @@
         {"key": "fin.book_value_per_share", "label": "Book value per share", "wordings": ["book value per share", "bvps", "book value per share ex aoci", "tangible book value per share"], "unit": "usd", "kind": "stock"},
         {"key": "kpi.policies_in_force", "label": "Policies in force", "wordings": ["policies in force", "pif", "members", "medical members"], "unit": "count", "kind": "stock"}
       ],
-      "pack": null
+      "pack": {
+        "name": "Insurance",
+        "revenue_drivers": [
+          {"name": "Premiums: policies x rate", "definition": "Policies in force times premium per policy; rate increases earn in over the policy term.", "keywords": ["premiums", "rate increases", "policies in force"]},
+          {"name": "Net investment income", "definition": "Yield on the invested float.", "keywords": ["net investment income", "investment portfolio"]},
+          {"name": "Fees on assets and annuities", "definition": "For life and retirement businesses.", "keywords": ["annuities", "fee income"]}
+        ],
+        "cost_drivers": [
+          {"name": "Losses and loss adjustment expenses", "definition": "Claims frequency and severity, including catastrophes.", "keywords": ["losses", "loss adjustment", "catastrophe"]},
+          {"name": "Acquisition and underwriting expense", "definition": "Commissions and operating expense.", "keywords": ["acquisition costs", "underwriting expenses"]},
+          {"name": "Reserve development", "definition": "Changes to estimates of prior-year claims.", "keywords": ["reserve development", "prior year"]}
+        ],
+        "kpis": [
+          {"name": "Combined ratio", "definition": "Losses plus expenses as a share of earned premiums.", "keywords": ["combined ratio"], "unit": "%", "why": "Underwriting profitability."},
+          {"name": "Net premiums written growth", "definition": "Growth in premiums written.", "keywords": ["premiums written"], "unit": "%", "why": "Volume and rate."},
+          {"name": "Catastrophe losses", "definition": "Losses from catastrophe events.", "keywords": ["catastrophe"], "unit": "$", "why": "The main source of volatility."},
+          {"name": "Book value per share", "definition": "Equity per share.", "keywords": ["book value per share"], "unit": "$", "why": "What the stock is valued on."}
+        ],
+        "external": [
+          {"name": "Catastrophes and weather", "definition": "Hurricanes, wildfires and convective storms.", "keywords": ["catastrophe", "weather"], "direction": "-", "category": "event"},
+          {"name": "Interest rates", "definition": "Higher reinvestment yields raise investment income.", "keywords": ["interest rates"], "direction": "+", "category": "macro"},
+          {"name": "Pricing cycle", "definition": "Hard and soft markets in commercial and personal lines.", "keywords": ["pricing", "rate"], "direction": "mixed", "category": "competition"}
+        ],
+        "sample_peers": ["PGR", "ALL", "TRV", "CB", "AIG", "MET", "PRU"],
+        "notes": ""
+      }
     },
     {
       "id": "reits",
@@ -255,7 +280,7 @@
       "id": "internet_platforms",
       "label": "Internet platforms",
       "sic": ["7370", "7375", "4899"],
-      "segment_words": ["advertising", "search", "social", "marketplace", "streaming", "family of apps", "google services", "youtube", "online advertising", "digital advertising", "third-party seller services", "subscription services"],
+      "segment_words": ["advertising", "search", "social", "marketplace", "family of apps", "google services", "youtube", "online advertising", "digital advertising", "third-party seller services", "subscription services"],
       "measures": [
         {"key": "kpi.dau", "label": "Daily active users", "wordings": ["daily active users", "dau", "daus", "daily active people", "dap", "daps", "family daily active people", "daily actives", "daily active uniques"], "unit": "count", "kind": "stock"},
         {"key": "kpi.mau", "label": "Monthly active users", "wordings": ["monthly active users", "mau", "maus", "monthly active people", "map", "maps", "family monthly active people", "monthly actives", "logged-in users"], "unit": "count", "kind": "stock"},
@@ -336,6 +361,468 @@
         ],
         "external": [],
         "sample_peers": ["TSLA", "GM", "F", "TM", "RIVN"],
+        "notes": ""
+      }
+    },
+    {
+      "id": "airlines",
+      "label": "Airlines",
+      "sic": ["4512", "4522"],
+      "segment_words": ["airline", "airlines", "passenger", "mainline", "regional carriers", "air travel", "loyalty program", "cargo"],
+      "measures": [
+        {"key": "kpi.asm", "label": "Available seat miles", "wordings": ["available seat miles", "asms", "capacity (asms)", "consolidated capacity"], "unit": "count", "kind": "flow"},
+        {"key": "kpi.rpm", "label": "Revenue passenger miles", "wordings": ["revenue passenger miles", "rpms", "passenger traffic"], "unit": "count", "kind": "flow"},
+        {"key": "kpi.load_factor", "label": "Load factor", "wordings": ["load factor", "passenger load factor", "consolidated load factor"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.rasm", "label": "Revenue per available seat mile", "wordings": ["rasm", "trasm", "prasm", "total revenue per asm", "passenger revenue per asm", "unit revenue"], "unit": "usd", "kind": "rate"},
+        {"key": "kpi.casm_ex_fuel", "label": "Cost per available seat mile ex fuel", "wordings": ["casm-ex", "casm ex", "casm ex fuel", "casm-ex fuel", "cost per asm excluding fuel", "non-fuel unit cost", "casm"], "unit": "usd", "kind": "rate"},
+        {"key": "kpi.passenger_yield", "label": "Passenger yield", "wordings": ["passenger yield", "yield per passenger mile", "passenger mile yield"], "unit": "usd", "kind": "rate"},
+        {"key": "kpi.fuel_price_per_gallon", "label": "Fuel price per gallon", "wordings": ["fuel price per gallon", "average fuel price per gallon", "economic fuel price per gallon", "fuel cost per gallon"], "unit": "usd", "kind": "rate"}
+      ],
+      "pack": {
+        "name": "Airlines",
+        "revenue_drivers": [
+          {"name": "Capacity x load factor x yield", "definition": "Available seat miles times load factor times passenger yield.", "keywords": ["available seat miles", "load factor", "yield"]},
+          {"name": "Unit revenue (RASM)", "definition": "Revenue per available seat mile across passenger, cargo and loyalty.", "keywords": ["unit revenue", "rasm"]},
+          {"name": "Loyalty and co-brand card revenue", "definition": "Miles sold to card partners and other loyalty income.", "keywords": ["loyalty", "co-brand", "credit card"]}
+        ],
+        "cost_drivers": [
+          {"name": "Jet fuel", "definition": "Fuel price per gallon times gallons consumed.", "keywords": ["fuel", "gallon"]},
+          {"name": "Labor contracts", "definition": "Pilot, flight attendant and ground wages under union contracts.", "keywords": ["pilots", "collective bargaining", "labor"]},
+          {"name": "Non-fuel unit cost (CASM-ex)", "definition": "Cost per available seat mile excluding fuel.", "keywords": ["casm", "unit cost"]}
+        ],
+        "kpis": [
+          {"name": "Load factor", "definition": "Share of seat miles flown that were sold.", "keywords": ["load factor"], "unit": "%", "why": "How full the planes fly."},
+          {"name": "Unit revenue (RASM)", "definition": "Revenue per available seat mile.", "keywords": ["rasm", "unit revenue"], "unit": "cents", "why": "Pricing and mix per unit of capacity."},
+          {"name": "Non-fuel unit cost (CASM-ex)", "definition": "Cost per available seat mile excluding fuel.", "keywords": ["casm"], "unit": "cents", "why": "Cost control per unit of capacity."},
+          {"name": "Capacity growth", "definition": "Year-on-year change in available seat miles.", "keywords": ["capacity", "available seat miles"], "unit": "%", "why": "Supply the airline adds."}
+        ],
+        "external": [
+          {"name": "Jet fuel price", "definition": "Crude oil and refining margins set the largest variable cost.", "keywords": ["fuel", "crude"], "direction": "-", "category": "commodity"},
+          {"name": "Travel demand and the economy", "definition": "Leisure and corporate travel follow income and business activity.", "keywords": ["demand", "corporate travel"], "direction": "+", "category": "demand"}
+        ],
+        "sample_peers": ["DAL", "UAL", "AAL", "LUV", "ALK", "JBLU"],
+        "notes": ""
+      }
+    },
+    {
+      "id": "transport_logistics",
+      "label": "Transport & logistics",
+      "sic": ["4011", "4013", "4213", "4215", "4731", "4513", "44"],
+      "segment_words": ["railroad", "rail", "freight", "trucking", "truckload", "less-than-truckload", "ltl", "intermodal", "logistics", "package", "parcel", "express", "ground", "supply chain", "shipping"],
+      "measures": [
+        {"key": "kpi.carloads", "label": "Carloads / volume", "wordings": ["carloads", "revenue carloads", "total carloads", "units and carloads", "intermodal units"], "unit": "count", "kind": "flow"},
+        {"key": "kpi.operating_ratio", "label": "Operating ratio", "wordings": ["operating ratio", "adjusted operating ratio"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.revenue_per_unit", "label": "Revenue per unit", "wordings": ["revenue per carload", "average revenue per car", "revenue per unit", "revenue per piece", "revenue per shipment", "revenue per hundredweight", "revenue per package"], "unit": "usd", "kind": "rate"},
+        {"key": "kpi.average_daily_volume", "label": "Average daily volume", "wordings": ["average daily volume", "average daily package volume", "average daily shipments"], "unit": "count", "kind": "flow"},
+        {"key": "kpi.tonnage", "label": "Tonnage", "wordings": ["tonnage", "tons per day", "ltl tons per day", "gross ton miles", "revenue ton miles"], "unit": "count", "kind": "flow"},
+        {"key": "kpi.train_velocity", "label": "Train velocity", "wordings": ["train velocity", "train speed", "terminal dwell"], "unit": "count", "kind": "rate"}
+      ],
+      "pack": {
+        "name": "Transport & logistics",
+        "revenue_drivers": [
+          {"name": "Volume x revenue per unit", "definition": "Carloads, shipments or packages times revenue per unit.", "keywords": ["carloads", "volume", "revenue per"]},
+          {"name": "Pricing and fuel surcharge", "definition": "Core price increases plus fuel surcharge revenue.", "keywords": ["pricing", "fuel surcharge"]},
+          {"name": "Freight mix", "definition": "Mix between bulk, industrial, intermodal, or between ground and express.", "keywords": ["mix", "intermodal"]}
+        ],
+        "cost_drivers": [
+          {"name": "Labor", "definition": "Wages and benefits of crews, drivers and sorters.", "keywords": ["compensation", "labor", "wages"]},
+          {"name": "Fuel", "definition": "Diesel and jet fuel price times consumption.", "keywords": ["fuel", "diesel"]},
+          {"name": "Network efficiency", "definition": "Velocity, dwell and asset utilisation that set cost per unit.", "keywords": ["velocity", "dwell", "productivity"]}
+        ],
+        "kpis": [
+          {"name": "Operating ratio", "definition": "Operating expenses as a share of revenue.", "keywords": ["operating ratio"], "unit": "%", "why": "The sector's standard efficiency measure."},
+          {"name": "Volume growth", "definition": "Year-on-year change in carloads, shipments or packages.", "keywords": ["carloads", "volume"], "unit": "%", "why": "Demand for freight."},
+          {"name": "Revenue per unit", "definition": "Average revenue per carload, shipment or package.", "keywords": ["revenue per"], "unit": "$", "why": "Pricing and mix."}
+        ],
+        "external": [
+          {"name": "Industrial production and consumer spending", "definition": "Freight volumes follow goods output and retail demand.", "keywords": ["industrial production", "consumer"], "direction": "+", "category": "demand"},
+          {"name": "Fuel price", "definition": "Raises cost, partly passed on through surcharges with a lag.", "keywords": ["fuel"], "direction": "mixed", "category": "commodity"}
+        ],
+        "sample_peers": ["UNP", "CSX", "NSC", "UPS", "FDX", "JBHT", "ODFL"],
+        "notes": ""
+      }
+    },
+    {
+      "id": "utilities",
+      "label": "Regulated utilities",
+      "sic": ["4911", "4924", "4931", "4932", "4941", "4991"],
+      "segment_words": ["utility", "utilities", "electric", "regulated", "transmission", "distribution", "generation", "gas distribution", "water", "power delivery", "renewables"],
+      "measures": [
+        {"key": "kpi.rate_base", "label": "Rate base", "wordings": ["rate base", "regulated rate base", "total rate base", "year-end rate base", "average rate base"], "unit": "usd_m", "kind": "stock"},
+        {"key": "kpi.allowed_roe", "label": "Allowed / earned ROE", "wordings": ["allowed roe", "authorized roe", "earned roe", "regulatory roe", "allowed return on equity"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.electric_sales_volume", "label": "Electric sales volume", "wordings": ["retail sales volume", "mwh sales", "kwh sales", "gwh sales", "weather-normalized sales", "electric deliveries", "retail electric sales"], "unit": "count", "kind": "flow"},
+        {"key": "fin.capital_plan", "label": "Capital plan", "wordings": ["capital plan", "capital investment plan", "capital expenditure plan", "regulated capital investment"], "unit": "usd_m", "kind": "flow"},
+        {"key": "kpi.customer_count", "label": "Customers", "wordings": ["customer count", "retail customers", "electric customers", "customer accounts"], "unit": "count", "kind": "stock"}
+      ],
+      "pack": {
+        "name": "Regulated utilities",
+        "revenue_drivers": [
+          {"name": "Rate base x allowed return", "definition": "Regulated asset base times the return regulators allow on equity and debt.", "keywords": ["rate base", "allowed return", "return on equity"]},
+          {"name": "Rate cases and riders", "definition": "Outcomes of rate cases and tracker mechanisms that reset revenue.", "keywords": ["rate case", "rider", "tariff"]},
+          {"name": "Sales volume and customer growth", "definition": "Weather-normalised energy sales and new customers.", "keywords": ["sales volume", "customers", "weather"]}
+        ],
+        "cost_drivers": [
+          {"name": "Fuel and purchased power", "definition": "Usually passed through to customers; affects working capital and bills.", "keywords": ["fuel", "purchased power"]},
+          {"name": "Operations and maintenance", "definition": "Controllable operating cost between rate cases.", "keywords": ["operation and maintenance", "o&m"]},
+          {"name": "Financing cost", "definition": "Interest on the debt that funds the capital plan.", "keywords": ["interest", "financing"]}
+        ],
+        "kpis": [
+          {"name": "Rate base growth", "definition": "Growth in the regulated asset base.", "keywords": ["rate base"], "unit": "%", "why": "The main source of earnings growth."},
+          {"name": "Allowed and earned ROE", "definition": "Return on equity regulators allow, and what was earned.", "keywords": ["return on equity", "roe"], "unit": "%", "why": "Regulatory lag shows in the gap."},
+          {"name": "Capital plan", "definition": "Planned regulated investment over the next years.", "keywords": ["capital plan", "capital investment"], "unit": "$", "why": "Sets future rate base."}
+        ],
+        "external": [
+          {"name": "Regulatory decisions", "definition": "State commissions and FERC set allowed returns and cost recovery.", "keywords": ["commission", "regulatory"], "direction": "mixed", "category": "regulation"},
+          {"name": "Interest rates", "definition": "Raise financing cost and lower the relative appeal of the dividend.", "keywords": ["interest rates"], "direction": "-", "category": "macro"},
+          {"name": "Weather", "definition": "Mild or extreme weather moves sales volume in a quarter.", "keywords": ["weather"], "direction": "mixed", "category": "demand"}
+        ],
+        "sample_peers": ["NEE", "DUK", "SO", "D", "AEP", "EXC", "XEL"],
+        "notes": ""
+      }
+    },
+    {
+      "id": "telecom",
+      "label": "Telecom & cable",
+      "sic": ["4812", "4813", "4822", "4841"],
+      "segment_words": ["wireless", "mobility", "broadband", "cable", "wireline", "fiber", "postpaid", "prepaid", "connectivity", "residential connectivity", "business wireline", "communications"],
+      "measures": [
+        {"key": "kpi.postpaid_phone_net_adds", "label": "Postpaid phone net adds", "wordings": ["postpaid phone net adds", "postpaid phone net additions", "postpaid net adds", "postpaid net additions", "phone net adds"], "unit": "count", "kind": "flow"},
+        {"key": "kpi.broadband_net_adds", "label": "Broadband net adds", "wordings": ["broadband net adds", "broadband net additions", "internet net adds", "fiber net adds", "fixed wireless net adds"], "unit": "count", "kind": "flow"},
+        {"key": "kpi.churn", "label": "Churn", "wordings": ["churn", "postpaid phone churn", "postpaid churn", "monthly churn"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.arpu", "label": "ARPU / ARPA", "wordings": ["arpu", "arpa", "postpaid phone arpu", "postpaid arpa", "average revenue per account", "average revenue per user"], "unit": "usd", "kind": "rate"},
+        {"key": "kpi.connections", "label": "Connections / customer relationships", "wordings": ["wireless connections", "total connections", "retail connections", "customer relationships", "postpaid phone subscribers", "broadband subscribers"], "unit": "count", "kind": "stock"}
+      ],
+      "pack": {
+        "name": "Telecom & cable",
+        "revenue_drivers": [
+          {"name": "Subscribers x ARPU", "definition": "Connections or customer relationships times average revenue per user or account.", "keywords": ["subscribers", "arpu", "customer relationships"]},
+          {"name": "Net adds and churn", "definition": "New subscribers less those who leave.", "keywords": ["net additions", "churn"]},
+          {"name": "Broadband and convergence", "definition": "Fiber, fixed wireless and bundles with mobile.", "keywords": ["broadband", "fiber", "fixed wireless"]}
+        ],
+        "cost_drivers": [
+          {"name": "Network capex and spectrum", "definition": "Network build, upgrades and spectrum purchases.", "keywords": ["capital expenditures", "spectrum", "network"]},
+          {"name": "Device subsidies and promotions", "definition": "Handset promotions and retention offers.", "keywords": ["promotions", "equipment", "device"]},
+          {"name": "Content and programming", "definition": "Programming cost for video.", "keywords": ["programming"]}
+        ],
+        "kpis": [
+          {"name": "Postpaid phone net adds", "definition": "Net new postpaid phone subscribers.", "keywords": ["postpaid phone", "net additions"], "unit": "thousands", "why": "Share of the most valuable customers."},
+          {"name": "Churn", "definition": "Share of subscribers who leave per month.", "keywords": ["churn"], "unit": "%", "why": "Retention and competitive pressure."},
+          {"name": "ARPU / ARPA", "definition": "Average revenue per user or account.", "keywords": ["arpu", "arpa"], "unit": "$", "why": "Pricing and plan mix."},
+          {"name": "Broadband net adds", "definition": "Net new broadband customers.", "keywords": ["broadband", "net additions"], "unit": "thousands", "why": "Growth outside mobile."}
+        ],
+        "external": [
+          {"name": "Competition and promotions", "definition": "Promotional intensity among the few national carriers and cable.", "keywords": ["competition", "promotional"], "direction": "-", "category": "competition"},
+          {"name": "Spectrum and regulation", "definition": "FCC rules and spectrum auctions.", "keywords": ["fcc", "spectrum"], "direction": "mixed", "category": "regulation"}
+        ],
+        "sample_peers": ["VZ", "T", "TMUS", "CMCSA", "CHTR"],
+        "notes": ""
+      }
+    },
+    {
+      "id": "media_entertainment",
+      "label": "Media & entertainment",
+      "sic": ["7812", "7822", "7841", "4832", "4833", "2711", "2721", "2731", "7990", "7996"],
+      "segment_words": ["entertainment", "streaming", "studios", "direct-to-consumer", "linear networks", "networks", "parks", "experiences", "sports", "content", "theatrical", "filmed entertainment", "publishing", "broadcasting", "live events"],
+      "measures": [
+        {"key": "kpi.paid_subscribers", "label": "Paid subscribers", "wordings": ["paid subscribers", "paid memberships", "paid streaming memberships", "streaming subscribers", "direct-to-consumer subscribers", "paid net additions", "paid net adds"], "unit": "count", "kind": "stock"},
+        {"key": "kpi.arpu", "label": "ARPU / ARM", "wordings": ["arpu", "average revenue per membership", "average monthly revenue per paid subscriber", "average revenue per user"], "unit": "usd", "kind": "rate"},
+        {"key": "kpi.park_attendance", "label": "Park attendance", "wordings": ["park attendance", "theme park attendance", "attendance growth", "domestic parks attendance"], "unit": "count", "kind": "flow"},
+        {"key": "kpi.per_capita_spending", "label": "Per capita guest spending", "wordings": ["per capita spending", "per capita guest spending", "guest spending per capita"], "unit": "usd", "kind": "rate"},
+        {"key": "kpi.box_office", "label": "Box office", "wordings": ["box office", "worldwide box office", "domestic box office", "theatrical revenue"], "unit": "usd_m", "kind": "flow"},
+        {"key": "kpi.content_spend", "label": "Content spend", "wordings": ["content spend", "cash content spend", "content investment", "programming and production costs"], "unit": "usd_m", "kind": "flow"}
+      ],
+      "pack": {
+        "name": "Media & entertainment",
+        "revenue_drivers": [
+          {"name": "Subscribers x ARPU", "definition": "Paid streaming subscribers times average revenue per subscriber.", "keywords": ["subscribers", "memberships", "average revenue per"]},
+          {"name": "Advertising", "definition": "Advertising on linear networks and ad-supported streaming.", "keywords": ["advertising"]},
+          {"name": "Affiliate and distribution fees", "definition": "Fees from distributors of linear networks.", "keywords": ["affiliate", "distribution"]},
+          {"name": "Parks, experiences and live events", "definition": "Attendance times per capita spending.", "keywords": ["attendance", "per capita", "parks"]}
+        ],
+        "cost_drivers": [
+          {"name": "Content and programming", "definition": "Production and licensed content, amortised over its use.", "keywords": ["content", "programming", "production costs"]},
+          {"name": "Sports rights", "definition": "Multi-year sports rights contracts.", "keywords": ["sports rights"]},
+          {"name": "Marketing", "definition": "Title and subscriber acquisition marketing.", "keywords": ["marketing"]}
+        ],
+        "kpis": [
+          {"name": "Paid subscribers", "definition": "Paying streaming subscribers at period end.", "keywords": ["subscribers", "memberships"], "unit": "millions", "why": "Scale of the direct business."},
+          {"name": "ARPU", "definition": "Average monthly revenue per paid subscriber.", "keywords": ["average revenue per"], "unit": "$", "why": "Pricing, ad tier and mix."},
+          {"name": "Streaming operating income", "definition": "Profit of the direct-to-consumer business.", "keywords": ["direct-to-consumer"], "unit": "$", "why": "Whether streaming replaces linear profit."},
+          {"name": "Content spend", "definition": "Cash spent on content in the period.", "keywords": ["content"], "unit": "$", "why": "The main investment decision."}
+        ],
+        "external": [
+          {"name": "Cord cutting", "definition": "Decline of pay-TV households lowers affiliate and ad revenue.", "keywords": ["pay-tv", "linear"], "direction": "-", "category": "demand"},
+          {"name": "Advertising market", "definition": "Ad budgets follow the economy.", "keywords": ["advertising market"], "direction": "+", "category": "macro"}
+        ],
+        "sample_peers": ["DIS", "NFLX", "WBD", "PARA", "FOXA", "LYV"],
+        "notes": ""
+      }
+    },
+    {
+      "id": "restaurants",
+      "label": "Restaurants",
+      "sic": ["5810", "5812"],
+      "segment_words": ["restaurants", "restaurant", "franchise", "company-operated", "franchised", "dining", "quick-service", "coffee", "licensed stores", "pizza"],
+      "measures": [
+        {"key": "kpi.comparable_sales", "label": "Comparable sales", "wordings": ["comparable sales", "comparable restaurant sales", "same-store sales", "same store sales", "comparable store sales", "system-wide comparable sales", "comps", "global comparable sales"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.store_count", "label": "Restaurant count", "wordings": ["restaurant count", "system restaurants", "total restaurants", "systemwide restaurants", "company-operated restaurants", "net new restaurants", "net new units", "net unit growth", "store count"], "unit": "count", "kind": "stock"},
+        {"key": "kpi.system_sales", "label": "System-wide sales", "wordings": ["system sales", "system-wide sales", "systemwide sales", "franchised sales", "system sales growth"], "unit": "usd_m", "kind": "flow"},
+        {"key": "kpi.average_unit_volume", "label": "Average unit volume", "wordings": ["average unit volume", "average unit volumes", "auv", "auvs", "average restaurant sales"], "unit": "usd_m", "kind": "rate"},
+        {"key": "kpi.restaurant_margin", "label": "Restaurant-level margin", "wordings": ["restaurant margin", "restaurant-level margin", "restaurant level operating margin", "company-operated margin", "store-level margin"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.average_ticket", "label": "Average check", "wordings": ["average check", "average ticket", "check growth"], "unit": "usd", "kind": "rate"}
+      ],
+      "pack": {
+        "name": "Restaurants",
+        "revenue_drivers": [
+          {"name": "Restaurants x average unit volume", "definition": "Number of restaurants times average sales per restaurant.", "keywords": ["restaurants", "average unit volume", "units"]},
+          {"name": "Comparable sales: traffic x check", "definition": "Guest counts times average check at existing restaurants.", "keywords": ["comparable sales", "traffic", "check"]},
+          {"name": "Franchise royalties and fees", "definition": "Royalty rate on franchised sales, plus rent and fees.", "keywords": ["royalties", "franchise"]}
+        ],
+        "cost_drivers": [
+          {"name": "Food and paper", "definition": "Commodity cost of ingredients and packaging.", "keywords": ["food and paper", "commodity", "cost of sales"]},
+          {"name": "Restaurant labor", "definition": "Crew wages and benefits.", "keywords": ["labor", "wage"]},
+          {"name": "Occupancy and delivery fees", "definition": "Rent and third-party delivery commissions.", "keywords": ["occupancy", "delivery"]}
+        ],
+        "kpis": [
+          {"name": "Comparable sales growth", "definition": "Sales growth at restaurants open more than a year.", "keywords": ["comparable sales", "same-store"], "unit": "%", "why": "Organic demand."},
+          {"name": "Net unit growth", "definition": "Restaurants opened less closed.", "keywords": ["net new", "unit growth"], "unit": "%", "why": "Growth of the system."},
+          {"name": "Restaurant-level margin", "definition": "Profit of company-operated restaurants before overhead.", "keywords": ["restaurant margin", "restaurant-level"], "unit": "%", "why": "Unit economics."},
+          {"name": "Average unit volume", "definition": "Average annual sales per restaurant.", "keywords": ["average unit volume"], "unit": "$", "why": "Productivity of a unit."}
+        ],
+        "external": [
+          {"name": "Food commodity and wage inflation", "definition": "Beef, chicken, dairy and minimum wages.", "keywords": ["commodity", "wage"], "direction": "-", "category": "cost"},
+          {"name": "Consumer spending", "definition": "Low-income consumers trade down or visit less.", "keywords": ["consumer"], "direction": "+", "category": "demand"}
+        ],
+        "sample_peers": ["MCD", "SBUX", "CMG", "YUM", "DRI", "DPZ", "WEN"],
+        "notes": ""
+      }
+    },
+    {
+      "id": "managed_care",
+      "label": "Managed care",
+      "sic": ["6324"],
+      "segment_words": ["health benefits", "health plans", "managed care", "medicare advantage", "medicaid", "commercial risk", "pharmacy benefit", "health services", "care delivery", "insurance segment"],
+      "measures": [
+        {"key": "kpi.loss_ratio", "label": "Medical care ratio", "wordings": ["medical care ratio", "mcr", "medical loss ratio", "mlr", "medical benefit ratio", "benefit expense ratio", "health benefits ratio"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.medical_membership", "label": "Medical membership", "wordings": ["medical membership", "total medical membership", "medical members", "people served", "total membership", "medicare advantage membership", "medicaid membership", "commercial membership"], "unit": "count", "kind": "stock"},
+        {"key": "kpi.operating_cost_ratio", "label": "Operating cost ratio", "wordings": ["operating cost ratio", "sg&a ratio", "administrative expense ratio", "adjusted sg&a expense ratio"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.days_claims_payable", "label": "Days claims payable", "wordings": ["days claims payable", "days in claims payable"], "unit": "count", "kind": "stock"},
+        {"key": "kpi.adjusted_scripts", "label": "Adjusted scripts", "wordings": ["adjusted scripts", "adjusted pharmacy scripts", "pharmacy claims processed", "adjusted claims"], "unit": "count", "kind": "flow"}
+      ],
+      "pack": {
+        "name": "Managed care",
+        "revenue_drivers": [
+          {"name": "Members x premium per member", "definition": "Medical membership by line of business times premium per member per month.", "keywords": ["membership", "premium", "per member per month"]},
+          {"name": "Government programs", "definition": "Medicare Advantage and Medicaid rates and enrolment.", "keywords": ["medicare advantage", "medicaid", "rate notice"]},
+          {"name": "Health services and pharmacy", "definition": "Care delivery, pharmacy benefit and data services sold to plans.", "keywords": ["pharmacy", "care delivery", "services"]}
+        ],
+        "cost_drivers": [
+          {"name": "Medical cost trend", "definition": "Utilisation and unit cost of care against what was priced.", "keywords": ["medical cost", "utilization", "cost trend"]},
+          {"name": "Administrative cost", "definition": "Selling and administrative cost per member.", "keywords": ["operating cost", "administrative"]}
+        ],
+        "kpis": [
+          {"name": "Medical care ratio", "definition": "Medical costs as a share of premiums.", "keywords": ["medical care ratio", "medical loss ratio", "benefit ratio"], "unit": "%", "why": "The main profitability measure."},
+          {"name": "Medical membership", "definition": "People covered, by line of business.", "keywords": ["membership", "members"], "unit": "millions", "why": "Scale and mix."},
+          {"name": "Days claims payable", "definition": "Reserves relative to daily medical cost.", "keywords": ["days claims payable"], "unit": "days", "why": "Reserve adequacy."}
+        ],
+        "external": [
+          {"name": "Medicare Advantage and Medicaid rates", "definition": "Annual government rate notices and redeterminations.", "keywords": ["rate notice", "cms"], "direction": "mixed", "category": "regulation"},
+          {"name": "Utilisation of care", "definition": "Higher use of services than priced raises the care ratio.", "keywords": ["utilization"], "direction": "-", "category": "cost"}
+        ],
+        "sample_peers": ["UNH", "ELV", "CI", "HUM", "CNC", "MOH", "CVS"],
+        "notes": ""
+      }
+    },
+    {
+      "id": "healthcare_services",
+      "label": "Healthcare providers & services",
+      "sic": ["80"],
+      "segment_words": ["hospitals", "hospital operations", "ambulatory", "surgery centers", "acute care", "behavioral health", "laboratory", "diagnostics", "dialysis", "home health", "physician", "outpatient"],
+      "measures": [
+        {"key": "kpi.admissions", "label": "Admissions", "wordings": ["admissions", "same facility admissions", "equivalent admissions", "same facility equivalent admissions", "adjusted admissions"], "unit": "count", "kind": "flow"},
+        {"key": "kpi.revenue_per_admission", "label": "Revenue per equivalent admission", "wordings": ["revenue per equivalent admission", "same facility revenue per equivalent admission", "net revenue per adjusted admission"], "unit": "usd", "kind": "rate"},
+        {"key": "kpi.patient_days", "label": "Patient days", "wordings": ["patient days", "adjusted patient days", "average length of stay"], "unit": "count", "kind": "flow"},
+        {"key": "kpi.requisition_volume", "label": "Requisition volume", "wordings": ["requisition volume", "organic requisition volume", "test volume"], "unit": "count", "kind": "flow"},
+        {"key": "kpi.revenue_per_requisition", "label": "Revenue per requisition", "wordings": ["revenue per requisition", "price per requisition", "revenue per test"], "unit": "usd", "kind": "rate"},
+        {"key": "kpi.treatments", "label": "Dialysis treatments", "wordings": ["dialysis treatments", "total treatments", "treatments per day", "revenue per treatment"], "unit": "count", "kind": "flow"}
+      ],
+      "pack": {
+        "name": "Healthcare providers & services",
+        "revenue_drivers": [
+          {"name": "Volume x revenue per unit", "definition": "Admissions, visits, tests or treatments times net revenue per unit.", "keywords": ["admissions", "volume", "revenue per"]},
+          {"name": "Payer mix", "definition": "Share of commercial, Medicare, Medicaid and self-pay patients.", "keywords": ["payer mix", "commercial", "medicare"]},
+          {"name": "Acuity and service mix", "definition": "More complex cases and outpatient shift change revenue per case.", "keywords": ["acuity", "outpatient"]}
+        ],
+        "cost_drivers": [
+          {"name": "Labor", "definition": "Nurses, physicians and contract labor.", "keywords": ["salaries", "contract labor", "labor"]},
+          {"name": "Supplies and drugs", "definition": "Medical supplies and pharmaceuticals.", "keywords": ["supplies"]}
+        ],
+        "kpis": [
+          {"name": "Same-facility admissions growth", "definition": "Growth in admissions at facilities owned over a year.", "keywords": ["admissions", "same facility"], "unit": "%", "why": "Demand for care."},
+          {"name": "Revenue per equivalent admission", "definition": "Net revenue per unit of volume.", "keywords": ["revenue per equivalent admission"], "unit": "$", "why": "Pricing, acuity and payer mix."},
+          {"name": "Labor cost ratio", "definition": "Salaries and benefits as a share of revenue.", "keywords": ["salaries and benefits"], "unit": "%", "why": "The largest cost."}
+        ],
+        "external": [
+          {"name": "Reimbursement rates", "definition": "Medicare and Medicaid rates and commercial contracts.", "keywords": ["reimbursement", "medicare"], "direction": "mixed", "category": "regulation"},
+          {"name": "Labor market for nurses", "definition": "Wage pressure and use of contract labor.", "keywords": ["nurses", "contract labor"], "direction": "-", "category": "cost"}
+        ],
+        "sample_peers": ["HCA", "THC", "UHS", "CYH", "DGX", "LH", "DVA"],
+        "notes": ""
+      }
+    },
+    {
+      "id": "payments",
+      "label": "Payments",
+      "sic": ["6099"],
+      "segment_words": ["payments", "payment", "merchant", "merchant solutions", "issuer solutions", "card network", "payment network", "processing", "merchant acquiring", "money transfer", "transaction processing"],
+      "measures": [
+        {"key": "kpi.payment_volume", "label": "Payment volume", "wordings": ["payments volume", "payment volume", "total payment volume", "tpv", "gross dollar volume", "gdv", "purchase volume", "billed business", "network volumes"], "unit": "usd_m", "kind": "flow"},
+        {"key": "kpi.processed_transactions", "label": "Processed transactions", "wordings": ["processed transactions", "switched transactions", "payment transactions", "transactions processed", "total transactions"], "unit": "count", "kind": "flow"},
+        {"key": "kpi.cross_border_volume", "label": "Cross-border volume", "wordings": ["cross-border volume", "cross-border volume growth", "cross border volume", "cross-border"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.active_accounts", "label": "Active accounts", "wordings": ["active accounts", "active customer accounts", "monthly active accounts", "cards in force", "active cards"], "unit": "count", "kind": "stock"},
+        {"key": "kpi.take_rate", "label": "Take rate", "wordings": ["take rate", "transaction take rate", "net revenue yield", "transaction margin", "discount rate"], "unit": "pct", "kind": "rate"}
+      ],
+      "pack": {
+        "name": "Payments",
+        "revenue_drivers": [
+          {"name": "Payment volume x take rate", "definition": "Value of payments handled times revenue per dollar of volume.", "keywords": ["payment volume", "take rate", "yield"]},
+          {"name": "Transactions x fee per transaction", "definition": "Processed transactions times the fee on each.", "keywords": ["transactions", "processing"]},
+          {"name": "Cross-border and value-added services", "definition": "Higher-yield international volume and services sold on top.", "keywords": ["cross-border", "value-added services"]}
+        ],
+        "cost_drivers": [
+          {"name": "Client incentives and rebates", "definition": "Payments to issuers and merchants, netted against revenue.", "keywords": ["incentives", "rebates"]},
+          {"name": "Processing and technology", "definition": "Cost of running the network.", "keywords": ["technology", "processing"]},
+          {"name": "Credit and transaction losses", "definition": "For firms that lend or carry transaction risk.", "keywords": ["transaction losses", "credit losses"]}
+        ],
+        "kpis": [
+          {"name": "Payment volume growth", "definition": "Growth in the value of payments, in constant currency.", "keywords": ["payment volume", "payments volume"], "unit": "%", "why": "Underlying activity."},
+          {"name": "Processed transactions", "definition": "Number of transactions handled.", "keywords": ["transactions"], "unit": "billions", "why": "Usage of the network."},
+          {"name": "Cross-border volume growth", "definition": "Growth in international volume.", "keywords": ["cross-border"], "unit": "%", "why": "The highest-yield volume."},
+          {"name": "Take rate", "definition": "Revenue as a share of payment volume.", "keywords": ["take rate", "yield"], "unit": "%", "why": "Pricing and mix."}
+        ],
+        "external": [
+          {"name": "Consumer spending", "definition": "Volumes follow nominal consumer spending.", "keywords": ["consumer spending"], "direction": "+", "category": "macro"},
+          {"name": "Interchange and network regulation", "definition": "Fee caps and routing rules.", "keywords": ["interchange", "regulation"], "direction": "-", "category": "regulation"}
+        ],
+        "sample_peers": ["V", "MA", "PYPL", "FI", "GPN", "AXP", "FIS"],
+        "notes": ""
+      }
+    },
+    {
+      "id": "asset_managers",
+      "label": "Asset managers",
+      "sic": ["6282"],
+      "segment_words": ["asset management", "investment management", "private equity", "credit", "real assets", "alternatives", "wealth solutions", "advisory services", "fund management"],
+      "measures": [
+        {"key": "kpi.aum", "label": "Assets under management", "wordings": ["aum", "assets under management", "total aum", "ending aum", "average aum", "assets under supervision"], "unit": "usd_m", "kind": "stock"},
+        {"key": "kpi.net_flows", "label": "Net flows", "wordings": ["net flows", "long-term net flows", "net inflows", "total net flows", "net new assets", "organic asset growth"], "unit": "usd_m", "kind": "flow"},
+        {"key": "kpi.fee_earning_aum", "label": "Fee-earning AUM", "wordings": ["fee-earning aum", "fee earning aum", "fee-paying aum", "fee paying aum", "feaum"], "unit": "usd_m", "kind": "stock"},
+        {"key": "kpi.fee_rate", "label": "Fee rate", "wordings": ["effective fee rate", "base fee rate", "fee yield", "net revenue yield", "management fee rate"], "unit": "pct", "kind": "rate"},
+        {"key": "fin.performance_fees", "label": "Performance fees", "wordings": ["performance fees", "incentive fees", "realized performance revenues", "carried interest"], "unit": "usd_m", "kind": "flow"},
+        {"key": "kpi.dry_powder", "label": "Dry powder", "wordings": ["dry powder", "capital available for investment", "uncalled commitments"], "unit": "usd_m", "kind": "stock"}
+      ],
+      "pack": {
+        "name": "Asset managers",
+        "revenue_drivers": [
+          {"name": "AUM x fee rate", "definition": "Average assets under management times the management fee rate.", "keywords": ["assets under management", "fee rate", "management fees"]},
+          {"name": "Net flows and market movement", "definition": "New client money plus market appreciation change AUM.", "keywords": ["net flows", "market appreciation"]},
+          {"name": "Performance fees", "definition": "Fees earned on returns above a hurdle.", "keywords": ["performance fees", "carried interest"]}
+        ],
+        "cost_drivers": [
+          {"name": "Compensation", "definition": "Usually a ratio of revenue.", "keywords": ["compensation", "employee compensation"]},
+          {"name": "Distribution and servicing", "definition": "Payments to distributors of funds.", "keywords": ["distribution"]}
+        ],
+        "kpis": [
+          {"name": "Assets under management", "definition": "Client assets managed at period end.", "keywords": ["assets under management", "aum"], "unit": "$", "why": "The revenue base."},
+          {"name": "Net flows", "definition": "Client inflows less outflows.", "keywords": ["net flows", "net inflows"], "unit": "$", "why": "Organic growth."},
+          {"name": "Fee rate", "definition": "Management fees as a share of average AUM.", "keywords": ["fee rate"], "unit": "bps", "why": "Pricing and mix shift to passive or alternatives."},
+          {"name": "Fee-related earnings", "definition": "Profit from recurring fees, for alternatives managers.", "keywords": ["fee-related earnings"], "unit": "$", "why": "The stable part of earnings."}
+        ],
+        "external": [
+          {"name": "Market levels", "definition": "Equity and bond markets move AUM directly.", "keywords": ["markets", "market appreciation"], "direction": "+", "category": "macro"},
+          {"name": "Fee pressure", "definition": "Shift to low-cost passive products.", "keywords": ["fee pressure", "passive"], "direction": "-", "category": "competition"}
+        ],
+        "sample_peers": ["BLK", "TROW", "BEN", "IVZ", "BX", "KKR", "APO"],
+        "notes": ""
+      }
+    },
+    {
+      "id": "industrials",
+      "label": "Industrials & capital goods",
+      "sic": ["352", "353", "354", "355", "356", "358", "359", "3621", "372", "3743", "3760", "3812"],
+      "segment_words": ["machinery", "equipment", "aerospace", "defense", "construction industries", "resource industries", "energy and transportation", "industrial automation", "building technologies", "commercial airplanes", "engines", "aftermarket", "electrical", "agriculture"],
+      "measures": [
+        {"key": "kpi.backlog", "label": "Backlog", "wordings": ["backlog", "order backlog", "total backlog", "funded backlog", "remaining performance obligations backlog"], "unit": "usd_m", "kind": "stock"},
+        {"key": "kpi.orders", "label": "New orders", "wordings": ["new orders", "order intake", "orders received", "organic orders", "net orders", "orders growth"], "unit": "usd_m", "kind": "flow"},
+        {"key": "kpi.book_to_bill", "label": "Book-to-bill", "wordings": ["book-to-bill", "book to bill", "book-to-bill ratio"], "unit": "x", "kind": "rate"},
+        {"key": "kpi.organic_sales", "label": "Organic growth", "wordings": ["organic growth", "organic sales growth", "organic revenue growth", "core growth", "core sales growth"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.price_realization", "label": "Price realization", "wordings": ["price realization", "favorable price realization", "price contribution"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.deliveries", "label": "Deliveries", "wordings": ["aircraft deliveries", "commercial deliveries", "airplane deliveries", "unit deliveries"], "unit": "count", "kind": "flow"},
+        {"key": "kpi.dealer_inventory", "label": "Dealer inventory", "wordings": ["dealer inventory", "dealer inventories", "channel inventory"], "unit": "usd_m", "kind": "stock"}
+      ],
+      "pack": {
+        "name": "Industrials & capital goods",
+        "revenue_drivers": [
+          {"name": "Orders -> backlog -> sales", "definition": "Orders received build backlog that converts into sales.", "keywords": ["orders", "backlog"]},
+          {"name": "Volume and price realization", "definition": "Units sold and the price increase realised.", "keywords": ["sales volume", "price realization"]},
+          {"name": "Aftermarket and services", "definition": "Parts and services on the installed base, at higher margin.", "keywords": ["aftermarket", "services", "installed base"]},
+          {"name": "End-market cycles", "definition": "Construction, mining, agriculture, aerospace and energy capital spending.", "keywords": ["end markets", "construction", "mining"]}
+        ],
+        "cost_drivers": [
+          {"name": "Materials and components", "definition": "Steel, components and freight.", "keywords": ["material costs", "steel", "manufacturing costs"]},
+          {"name": "Factory utilisation", "definition": "Fixed cost absorption as volume changes.", "keywords": ["absorption", "utilization", "production"]},
+          {"name": "Labor and supply chain", "definition": "Wages, shortages and expediting.", "keywords": ["labor", "supply chain"]}
+        ],
+        "kpis": [
+          {"name": "Organic growth", "definition": "Sales growth excluding acquisitions and currency.", "keywords": ["organic"], "unit": "%", "why": "Underlying demand."},
+          {"name": "Backlog", "definition": "Orders not yet delivered.", "keywords": ["backlog"], "unit": "$", "why": "Visibility of future sales."},
+          {"name": "Book-to-bill", "definition": "Orders received relative to sales.", "keywords": ["book-to-bill", "orders"], "unit": "x", "why": "Above 1 means backlog is growing."},
+          {"name": "Segment margin", "definition": "Operating margin of each segment.", "keywords": ["segment margin", "segment profit"], "unit": "%", "why": "Price, cost and mix."}
+        ],
+        "external": [
+          {"name": "Capital spending cycle", "definition": "Customers' capital spending follows the economy and commodity prices.", "keywords": ["capital spending", "cycle"], "direction": "+", "category": "macro"},
+          {"name": "Input costs and tariffs", "definition": "Steel, components and trade measures.", "keywords": ["tariffs", "steel"], "direction": "-", "category": "cost"}
+        ],
+        "sample_peers": ["CAT", "DE", "HON", "GE", "ETN", "EMR", "ITW", "RTX", "BA"],
+        "notes": ""
+      }
+    },
+    {
+      "id": "consumer_staples",
+      "label": "Consumer staples",
+      "sic": ["20", "21", "2840", "2842", "2844"],
+      "segment_words": ["beverages", "snacks", "foods", "food", "beauty", "grooming", "health care", "fabric and home care", "baby, feminine and family care", "tobacco", "smoke-free", "household", "personal care", "confectionery", "pet nutrition"],
+      "measures": [
+        {"key": "kpi.organic_sales", "label": "Organic sales growth", "wordings": ["organic sales growth", "organic revenue growth", "organic net sales growth", "organic growth", "organic sales"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.organic_volume", "label": "Organic volume", "wordings": ["organic volume", "volume growth", "unit volume", "case volume", "unit case volume", "volume/mix"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.price_mix", "label": "Price / mix", "wordings": ["price/mix", "price mix", "pricing and mix", "net price realization", "effective net pricing"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.market_share", "label": "Market share", "wordings": ["market share", "value share", "volume share", "share of market"], "unit": "pct", "kind": "rate"},
+        {"key": "kpi.shipment_volume", "label": "Shipment volume", "wordings": ["shipment volume", "cigarette shipment volume", "heated tobacco unit shipment volume", "shipments volume"], "unit": "count", "kind": "flow"}
+      ],
+      "pack": {
+        "name": "Consumer staples",
+        "revenue_drivers": [
+          {"name": "Organic growth = volume + price/mix", "definition": "Units sold and the price and mix realised on them.", "keywords": ["organic", "volume", "price"]},
+          {"name": "Category growth and market share", "definition": "Growth of each category and the company's share of it.", "keywords": ["market share", "category"]},
+          {"name": "Innovation and premiumisation", "definition": "New products and trade-up to premium tiers.", "keywords": ["innovation", "premium"]}
+        ],
+        "cost_drivers": [
+          {"name": "Commodity inputs", "definition": "Agricultural commodities, packaging and energy.", "keywords": ["commodity", "raw materials", "packaging"]},
+          {"name": "Advertising and promotion", "definition": "Brand support and trade spending.", "keywords": ["advertising", "marketing", "promotion"]},
+          {"name": "Productivity savings", "definition": "Cost programmes that fund reinvestment.", "keywords": ["productivity", "cost savings"]}
+        ],
+        "kpis": [
+          {"name": "Organic sales growth", "definition": "Sales growth excluding acquisitions, divestitures and currency.", "keywords": ["organic"], "unit": "%", "why": "Underlying growth."},
+          {"name": "Volume", "definition": "Change in units sold.", "keywords": ["volume"], "unit": "%", "why": "Whether growth is more than price."},
+          {"name": "Price / mix", "definition": "Contribution of pricing and mix.", "keywords": ["pricing", "price/mix"], "unit": "%", "why": "Pricing power."},
+          {"name": "Gross margin", "definition": "Gross profit as a share of sales.", "keywords": ["gross margin"], "unit": "%", "why": "Commodity cost against pricing."}
+        ],
+        "external": [
+          {"name": "Commodity and packaging costs", "definition": "Agricultural, resin, aluminium and energy prices.", "keywords": ["commodity", "input costs"], "direction": "-", "category": "cost"},
+          {"name": "Private label and retailer power", "definition": "Trade-down and shelf negotiations.", "keywords": ["private label", "retailers"], "direction": "-", "category": "competition"},
+          {"name": "Currency", "definition": "Large overseas sales translated to dollars.", "keywords": ["foreign currency", "exchange rates"], "direction": "mixed", "category": "macro"}
+        ],
+        "sample_peers": ["PG", "KO", "PEP", "CL", "MDLZ", "GIS", "PM", "MO", "EL"],
         "notes": ""
       }
     },
