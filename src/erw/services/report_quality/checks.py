@@ -918,7 +918,7 @@ def consistency(c: Ctx, p: dict[str, Any]) -> list[CheckResult] | Outcome:
             "Approve Stage 5.",
             stage=StageId.VALUATION.key,
         )
-    bad = rd.number_mismatches(c.view, c.valuation, c.forecast)
+    bad = rd.number_mismatches(c.view, c.valuation, c.forecast)  # type: ignore[attr-defined,unused-ignore]
     if not bad:
         return Outcome(PASS, "Every per-share value in the text matches an approved Stage 5 figure.")
     title, amount = bad[0]

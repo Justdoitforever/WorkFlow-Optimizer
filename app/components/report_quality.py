@@ -467,7 +467,9 @@ def register_callbacks(
             return empty, [], [], [], [], rq.default_id(inherited), None, ""
         data = exv.report_data(inherited, view, run_id) if inherited else None
         ticker = str(((inherited.get(StageId.BRIEF.key) or {}).get("company") or {}).get("ticker") or "")
-        q = rq.evaluate(view, inherited, data=data, prior_reports=prior_reports(ticker, run_id))
+        q = rq.evaluate(
+            view, inherited, data=data, prior_reports=prior_reports(ticker, run_id), run_id=run_id
+        )
         s = rq.chosen(view, inherited)
         return (
             scorecard(q),

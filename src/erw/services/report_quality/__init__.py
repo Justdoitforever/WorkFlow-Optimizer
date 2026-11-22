@@ -216,38 +216,61 @@ class Quality:
 
 
 # ------------------------------------------------------------------ evaluation
-def _consistency(view: dict[str, Any], inherited: dict[str, Any]) -> list[CheckResult] | None:
+SKIP_GROUPS = ("claims",)  # the rubric has its own evidence criterion
+
+
+def _consistency(
+    view: dict[str, Any], inherited: dict[str, Any], run_id: str | None = None
+) -> list[CheckResult] | None:
     """Results of the report-versus-model checks (``erw.services.report_checks``), one line per group.
-    None when that module is not installed; the rubric then falls back to the editor's number check."""
+    None when that module is not installed; the rubric then falls back to the editor's number check.
+
+    Reads ``report_checks.results(view, inherited, run_id) -> list[CheckResult]``; an older
+    ``run(view, inherited)`` whose items carry ``level`` (error / warning / unverified / pass) is read
+    too. Any fail makes the group a fail, partials alone a partial; "judgment" (a number that could not
+    be verified) is counted in the evidence and never scored."""
     try:
         from erw.services import report_checks as rc  # type: ignore[attr-defined,unused-ignore]
 
-        report = rc.run(view, inherited)
+        if hasattr(rc, "results"):
+            items = list(rc.results(view, inherited, run_id))
+        else:
+            items = list(getattr(rc.run(view, inherited), "items", None) or [])
     except Exception:  # noqa: BLE001 - absent or failing provider: use the fallback
         return None
-    groups: dict[str, list[Any]] = {}
-    for item in getattr(report, "items", None) or []:
-        if str(getattr(item, "group", "")) != "claims":
-            groups.setdefault(str(getattr(item, "group", "") or "consistency"), []).append(item)
+    level = {"error": FAIL, "warning": PARTIAL, "unverified": JUDGMENT, "pass": PASS}
+    groups: dict[str, list[tuple[str, Any]]] = {}
+    for item in items:
+        group = str(getattr(item, "group", "") or "Consistency")
+        if group.lower().startswith(SKIP_GROUPS):
+            continue
+        status = str(getattr(item, "status", "") or level.get(str(getattr(item, "level", "")), ""))
+        groups.setdefault(group, []).append((status, item))
     out = []
-    for group, items in groups.items():
-        errors = [i for i in items if getattr(i, "level", "") == "error"]
-        warns = [i for i in items if getattr(i, "level", "") == "warning"]
-        unverified = [i for i in items if getattr(i, "level", "") == "unverified"]
-        worst = (errors or warns or [None])[0]
-        status = FAIL if errors else PARTIAL if warns else PASS
-        ev = f"{len(errors)} errors, {len(warns)} warnings" + (
+    for group, rows in groups.items():
+        fails = [i for s, i in rows if s == FAIL]
+        partials = [i for s, i in rows if s == PARTIAL]
+        unverified = [i for s, i in rows if s == JUDGMENT]
+        worst = (fails or partials or [None])[0]
+        ev = f"{len(fails)} errors, {len(partials)} warnings" + (
             f", {len(unverified)} figures that could not be verified." if unverified else "."
         )
+        fix = ""
+        if worst is not None:
+            fix = str(getattr(worst, "fix", "") or "") if isinstance(getattr(worst, "fix", ""), str) else ""
+            fix = fix or str(getattr(worst, "evidence", "") or getattr(worst, "text", "") or "")
+            fix = fix or str(getattr(worst, "title", ""))
         out.append(
             CheckResult(
-                f"consistency.{group}",
-                status,
-                f"Report agrees with the model: {group}",
+                f"consistency.{group.lower().replace(' ', '_')}",
+                FAIL if fails else PARTIAL if partials else PASS,
+                f"Report agrees with the model: {group[:1].lower() + group[1:]}",
                 ev if worst is not None else "No disagreements found.",
-                str(getattr(worst, "text", "")) if worst is not None else "",
+                fix,
                 "view",
-                str(getattr(worst, "section_id", "") or "sections") if worst is not None else "",
+                str(getattr(worst, "target", "") or getattr(worst, "section_id", "") or "sections")
+                if worst is not None
+                else "",
                 group=group,
             )
         )
@@ -261,6 +284,7 @@ def evaluate(
     rubric: str | None = None,
     data: Any = None,
     prior_reports: int | None = None,
+    run_id: str | None = None,
 ) -> Quality:
     """Score a Stage 6 draft. ``view`` is the payload as the editor sees it (with ``sections``);
     ``inherited`` the approved Stage 1-5 payloads by stage key; ``data`` the exhibit layer's ReportData
@@ -271,7 +295,7 @@ def evaluate(
     rid = rubric if rubric in rubrics() else settings["rubric"]
     r = rubrics()[rid]
     ctx = ck.Ctx(view=view, inherited=inherited, topics=topics(), data=data, prior_reports=prior_reports)
-    ext = _consistency(view, inherited)
+    ext = _consistency(view, inherited, run_id)
     if ext is not None:
         ctx.external["consistency"] = ext
     cats = []
@@ -389,7 +413,9 @@ def summary_line(
 
     try:
         return str(
-            summary(evaluate(rd.ensure_sections(view), inherited or {}, rubric=rubric, data=data))["text"]
+            summary(
+                evaluate(rd.ensure_sections(view), inherited or {}, rubric=rubric, data=data, run_id=run_id)
+            )["text"]
         )
     except Exception:  # noqa: BLE001 - an information line must never break its host
         return None

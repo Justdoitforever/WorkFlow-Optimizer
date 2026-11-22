@@ -418,6 +418,35 @@ def test_report_versus_model_checks_feed_the_consistency_criterion(monkeypatch):
     assert c.score == pytest.approx(0.25)
     assert next(x for x in c.checks if x.group == "numbers").fix == "Target $99 is not $43.75"
 
+    # the provider's own entry point: results() -> CheckResult, grouped by its group labels
+    from erw.services.check_result import CheckResult
+
+    fake.results = lambda v, i, run_id=None: [  # type: ignore[attr-defined]
+        CheckResult(
+            "numbers.mismatch",
+            FAIL,
+            "t",
+            "found $99",
+            "Change $99 to $43.75",
+            "view",
+            "s1",
+            "",
+            "Numbers match the model",
+        ),
+        CheckResult("numbers.unverified", "judgment", "t", group="Numbers match the model"),
+        CheckResult("consistency.upside", PASS, "t", group="Internal consistency"),
+        CheckResult("claims.no_evidence", FAIL, "t", group="Claims and evidence"),
+    ]
+    c = crit(rq.evaluate(view, inh, rubric=CFA), "financials.consistency")
+    assert {x.group: x.status for x in c.checks} == {
+        "Numbers match the model": FAIL,
+        "Internal consistency": PASS,
+    }
+    numbers = next(x for x in c.checks if x.status == FAIL)
+    assert (
+        numbers.fix == "Change $99 to $43.75" and numbers.target == "s1" and "1 figures" in numbers.evidence
+    )
+
 
 # ------------------------------------------------------------------ advisory only
 def test_quality_never_changes_approval():
