@@ -1,0 +1,65 @@
+/* Stage 6 Quality tab (app/components/report_quality.py). Uses the theme tokens from theme.css. */
+
+.erw-rq-pick { width: auto; min-width: 220px; }
+.erw-rq-top { margin-bottom: 14px; }
+.erw-rq-score { display: flex; align-items: center; gap: 14px; }
+.erw-rq-big { font-family: var(--erw-serif); font-size: 40px; font-weight: 600; line-height: 1; color: var(--erw-ink); font-variant-numeric: tabular-nums; }
+.erw-rq-big-sub { font-weight: 600; color: var(--erw-ink); }
+.erw-rq-notes { margin-top: 10px; font-size: 13px; color: var(--erw-text); display: flex; flex-direction: column; gap: 4px; }
+.erw-rq-cols { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+@media (max-width: 1100px) { .erw-rq-cols { grid-template-columns: 1fr; } }
+
+.erw-rq-pass { color: var(--erw-success); }
+.erw-rq-partial { color: var(--erw-warning); }
+.erw-rq-fail { color: var(--erw-danger); }
+.erw-rq-j { color: var(--erw-claim-judgment); }
+.erw-rq-na { color: var(--erw-muted); }
+.erw-rq-ico { flex: 0 0 auto; margin-right: 6px; font-size: 13px; }
+
+/* gaps */
+.erw-rq-gaps { list-style: none; padding: 0; margin: 0; }
+.erw-rq-gap { display: flex; align-items: flex-start; padding: 9px 0; border-top: 1px solid var(--erw-border); font-size: 13px; }
+.erw-rq-gap:first-child { border-top: 0; }
+.erw-rq-gap-body { min-width: 0; flex: 1 1 auto; }
+.erw-rq-gap-head { display: flex; justify-content: space-between; gap: 10px; }
+.erw-rq-gap-title { font-weight: 600; color: var(--erw-ink); }
+.erw-rq-lost { flex: 0 0 auto; color: var(--erw-danger); font-variant-numeric: tabular-nums; font-size: 12.5px; white-space: nowrap; }
+.erw-rq-ev { color: var(--erw-muted); margin: 2px 0; overflow-wrap: anywhere; }
+.erw-rq-cat { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--erw-faint); margin-right: 4px; }
+.erw-rq-go { color: var(--erw-primary); text-decoration: none; overflow-wrap: anywhere; }
+.erw-rq-go:hover { text-decoration: underline; }
+.erw-rq-go-cue { font-weight: 600; white-space: nowrap; }
+.erw-rq-more { margin-top: 6px; font-size: 13px; }
+.erw-rq-more summary { cursor: pointer; color: var(--erw-primary); }
+.erw-rq-subhead { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--erw-border-strong); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--erw-muted); }
+
+/* categories */
+.erw-rq-cat-block { border-top: 1px solid var(--erw-border); }
+.erw-rq-cat-block:first-child { border-top: 0; }
+.erw-rq-cat-row { display: grid; grid-template-columns: minmax(60px, 1fr) auto auto auto; align-items: center; gap: 2px 10px; padding: 7px 0; font-size: 13px; cursor: pointer; }
+.erw-rq-cat-name { grid-column: 1 / -1; font-weight: 600; color: var(--erw-ink); min-width: 0; }
+.erw-rq-cat-pts { text-align: right; font-variant-numeric: tabular-nums; color: var(--erw-ink); }
+.erw-rq-cat-j, .erw-rq-cat-gaps, .erw-rq-cat-note { font-size: 12px; color: var(--erw-muted); white-space: nowrap; }
+.erw-rq-cat-gaps { color: var(--erw-danger); text-align: right; }
+.erw-rq-bar { height: 6px; background: var(--erw-stale-soft); border-radius: 3px; overflow: hidden; }
+.erw-rq-fill { height: 100%; }
+.erw-rq-good { background: var(--erw-success); }
+.erw-rq-mid { background: var(--erw-warning); }
+.erw-rq-low { background: var(--erw-danger); }
+.erw-rq-cat-body { padding: 2px 0 10px 14px; }
+.erw-rq-crit { padding: 5px 0; font-size: 12.5px; }
+.erw-rq-crit-head { display: flex; justify-content: space-between; gap: 10px; color: var(--erw-text); }
+.erw-rq-tag { flex: 0 0 auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.erw-rq-chk { display: flex; align-items: flex-start; color: var(--erw-muted); padding-left: 2px; overflow-wrap: anywhere; }
+
+/* judgment and exclusions */
+.erw-rq-self label { display: flex; align-items: flex-start; gap: 8px; padding: 7px 0; border-top: 1px solid var(--erw-border); margin: 0; }
+.erw-rq-self label:first-child { border-top: 0; }
+.erw-rq-self input { margin-top: 4px; }
+.erw-rq-j-item { font-size: 13px; }
+.erw-rq-j-text { font-weight: 600; color: var(--erw-ink); margin-right: 8px; }
+.erw-rq-guide { color: var(--erw-muted); margin-top: 2px; }
+.erw-rq-na-list { padding-left: 18px; margin: 0; font-size: 13px; color: var(--erw-muted); }
+.erw-rq-na-list b { color: var(--erw-text); font-weight: 600; }
+
+.erw-rq-flash { outline: 2px solid var(--erw-primary); outline-offset: 3px; transition: outline-color 0.4s; }

@@ -1,0 +1,250 @@
+{
+  "id": "buy_side_memo",
+  "name": "Buy-side memo",
+  "order": 3,
+  "default_for": ["buy_side"],
+  "reader": "A portfolio manager or investment committee deciding whether to own the stock",
+  "source": "Criteria follow the buy-side memo template of this workbench (recommendation and sizing, variant view, expected return, downside, exit triggers, pre-mortem). There is no published standard: the points are this workbench's defaults. Edit them here.",
+  "categories": [
+    {
+      "id": "decision",
+      "name": "Recommendation and sizing",
+      "criteria": [
+        {
+          "id": "decision.call",
+          "points": 4,
+          "text": "Recommendation, value per share, current price and expected return are stated up front",
+          "checks": [{"check": "front_page", "items": ["rating", "target", "price", "upside"]}]
+        },
+        {
+          "id": "decision.size",
+          "points": 3,
+          "text": "A position size is proposed",
+          "checks": [{"check": "front_page", "items": ["position"]}]
+        },
+        {
+          "id": "decision.section",
+          "points": 2,
+          "text": "The first section is a paragraph a portfolio manager can act on",
+          "checks": [{"check": "section", "topic": "summary", "min_words": 60}]
+        },
+        {
+          "id": "decision.judgment",
+          "points": 6,
+          "judgment": true,
+          "text": "The recommendation follows from the analysis and the size from the downside",
+          "guidance": "Tick it if the memo says what to do, how much, at what price, and the size is argued from how much the downside case would cost the portfolio."
+        }
+      ]
+    },
+    {
+      "id": "variant",
+      "name": "Variant view",
+      "criteria": [
+        {
+          "id": "variant.fields",
+          "points": 4,
+          "text": "What the price implies and where you differ are both stated",
+          "checks": [
+            {
+              "check": "fields",
+              "keys": {"market_view": "what the price implies", "variant_view": "your variant view"}
+            }
+          ]
+        },
+        {
+          "id": "variant.implied",
+          "points": 3,
+          "text": "An exhibit shows what the market prices in (reverse DCF or consensus)",
+          "checks": [
+            {
+              "check": "exhibit",
+              "charts": ["reverse_dcf", "consensus"],
+              "label": "market-implied expectations exhibit",
+              "text_any": ["implies", "implied", "priced in", "consensus"],
+              "text_topic": "variant",
+              "unavailable": "fail",
+              "unavailable_stage": "valuation",
+              "unavailable_fix": "Run the reverse DCF in Stage 5 (or upload Street estimates), then add the exhibit."
+            }
+          ]
+        },
+        {
+          "id": "variant.section",
+          "points": 3,
+          "text": "A variant-view section argues it",
+          "checks": [{"check": "section", "topic": "variant", "min_words": 100}]
+        },
+        {
+          "id": "variant.judgment",
+          "points": 10,
+          "judgment": true,
+          "text": "The variant view is real: the market is wrong about something specific, and you say why",
+          "guidance": "No variant view usually means no position. Tick it if the memo names the assumption embedded in the price, your different assumption, the evidence, and what will make the market change its mind."
+        }
+      ]
+    },
+    {
+      "id": "thesis",
+      "name": "Thesis and key questions",
+      "criteria": [
+        {
+          "id": "thesis.questions",
+          "points": 5,
+          "text": "The key questions set in the brief are answered",
+          "applies_if": "has_key_questions",
+          "checks": [{"check": "key_questions"}]
+        },
+        {
+          "id": "thesis.section",
+          "points": 3,
+          "text": "A thesis section gives the case in three or four points",
+          "checks": [{"check": "section", "topic": "thesis", "min_words": 120}]
+        },
+        {
+          "id": "thesis.judgment",
+          "points": 7,
+          "judgment": true,
+          "text": "Each thesis point is supported by evidence from the research",
+          "guidance": "Tick it if every thesis point cites a number from the approved history, forecast or valuation, or a named source."
+        }
+      ]
+    },
+    {
+      "id": "valuation",
+      "name": "Valuation and expected return",
+      "criteria": [
+        {
+          "id": "valuation.methods",
+          "points": 4,
+          "text": "The valuation uses at least two methods",
+          "checks": [{"check": "stage5", "what": "methods", "min": 2}]
+        },
+        {
+          "id": "valuation.scenarios",
+          "points": 4,
+          "text": "Base, upside and downside cases are each valued",
+          "checks": [{"check": "stage5", "what": "scenarios", "min": 3}]
+        },
+        {
+          "id": "valuation.sensitivity",
+          "points": 2,
+          "text": "A sensitivity analysis shows what the value depends on",
+          "checks": [{"check": "stage5", "what": "sensitivity"}]
+        },
+        {
+          "id": "valuation.exhibit",
+          "points": 2,
+          "text": "An exhibit shows value by case or by method",
+          "checks": [
+            {
+              "check": "exhibit",
+              "charts": ["scenario_values", "valuation_summary", "football_field"],
+              "label": "valuation summary exhibit",
+              "unavailable": "fail",
+              "unavailable_stage": "valuation",
+              "unavailable_fix": "Approve a Stage 5 valuation with a value per share for each case."
+            }
+          ]
+        },
+        {
+          "id": "valuation.consistency",
+          "points": 3,
+          "text": "The numbers in the memo agree with the approved model",
+          "checks": [{"check": "consistency"}]
+        },
+        {
+          "id": "valuation.judgment",
+          "points": 5,
+          "judgment": true,
+          "text": "The expected return is weighed against the hurdle and the case probabilities are defended",
+          "guidance": "Tick it if the memo states the probability-weighted return, compares it with the hurdle in the brief, and says why each case has the weight it has."
+        }
+      ]
+    },
+    {
+      "id": "downside",
+      "name": "Downside, risks and exit",
+      "criteria": [
+        {
+          "id": "downside.risks",
+          "points": 3,
+          "text": "At least three risks are named",
+          "checks": [{"check": "risks", "min": 3}]
+        },
+        {
+          "id": "downside.breaks",
+          "points": 4,
+          "text": "At least two thesis breaks say what would make you sell",
+          "checks": [{"check": "fields", "keys": {"thesis_breaks": "thesis breaks / exit triggers"}, "min": 2}]
+        },
+        {
+          "id": "downside.premortem",
+          "points": 3,
+          "text": "A pre-mortem says how the call would most likely fail",
+          "checks": [{"check": "fields", "keys": {"premortem": "the pre-mortem"}}]
+        },
+        {
+          "id": "downside.kpis",
+          "points": 3,
+          "text": "At least two KPIs to monitor are named",
+          "checks": [{"check": "fields", "keys": {"kpis_to_monitor": "KPIs to monitor"}, "min": 2}]
+        },
+        {
+          "id": "downside.catalysts",
+          "points": 2,
+          "text": "Catalysts have dates",
+          "checks": [{"check": "catalysts", "dated": true}]
+        },
+        {
+          "id": "downside.judgment",
+          "points": 5,
+          "judgment": true,
+          "text": "The exit triggers are measurable",
+          "guidance": "'Competition intensifies' cannot be acted on. Tick it if each thesis break names a number, a level and a period (a KPI below a level for two quarters)."
+        }
+      ]
+    },
+    {
+      "id": "evidence",
+      "name": "Evidence and sourcing",
+      "criteria": [
+        {
+          "id": "evidence.claims",
+          "points": 4,
+          "text": "Factual statements are tied to evidence",
+          "checks": [{"check": "claims", "what": "evidence"}]
+        },
+        {
+          "id": "evidence.coverage",
+          "points": 2,
+          "text": "Most written sections have at least one tagged claim",
+          "checks": [{"check": "claims", "what": "coverage", "min_share": 0.6}]
+        },
+        {
+          "id": "evidence.exhibits",
+          "points": 2,
+          "text": "Every exhibit has a source",
+          "checks": [{"check": "exhibits", "what": "sourced"}]
+        },
+        {
+          "id": "evidence.disclaimer",
+          "points": 2,
+          "text": "A disclaimer is present",
+          "checks": [{"check": "disclaimer"}]
+        }
+      ]
+    }
+  ],
+  "outline": [
+    "Recommendation and sizing",
+    "Variant view",
+    "Thesis and key questions",
+    "Expected return vs hurdle",
+    "Downside case and risk budget",
+    "Catalysts and timeline",
+    "Thesis breaks and exit triggers",
+    "Pre-mortem",
+    "KPIs to monitor"
+  ]
+}

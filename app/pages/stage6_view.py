@@ -19,6 +19,7 @@ from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
 from app.components import exhibit_view as exv
 from app.components import report_editor as ed
+from app.components import report_quality
 from app.components.plan_view import key_questions
 from app.components.plan_view import load as load_json
 from app.components.report_view import report_view
@@ -539,3 +540,6 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             exr.markdown(view, data) if view.get("sections") else (view.get("report_doc") or "")
         ).rstrip() + f"\n\n---\n\n*{view.get('disclaimer') or DEFAULT_DISCLAIMER}*\n"
         return dict(content=md, filename=f"{stem}.md", type="text/markdown")
+
+    # -------------------------------------------------- report quality (advisory; own tab)
+    report_quality.register_callbacks(app, payload, inherited_id, editor_view, dump, digest)

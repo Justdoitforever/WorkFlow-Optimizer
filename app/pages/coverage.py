@@ -341,6 +341,9 @@ def _report_card(co: cov.Company, run: cov.CompletedRun) -> list[Any]:
                         f"{run.approved_by or '-'} · run “{run.run.title}”",
                         className="erw-muted",
                     ),
+                    html.Div(
+                        _quality_line(run), className="erw-muted", title="Advisory; see Stage 6, Quality"
+                    ),
                 ]
             ),
             html.Div(
@@ -367,6 +370,19 @@ def _report_card(co: cov.Company, run: cov.CompletedRun) -> list[Any]:
         data=_report_data(run),
     )
     return [head, report, note]
+
+
+def _quality_line(run: cov.CompletedRun) -> str:
+    """The report's quality score as one line (advisory; erw.services.report_quality). "" if none."""
+    from app.components.exhibit_view import report_data
+    from erw.services import report_quality as rq
+
+    inherited = {StageId(s).key: p for s, p in run.payloads.items() if p and s != StageId.VIEW}
+    try:  # the same data the Stage 6 Quality tab scores with (Street, prices), memoised per run
+        data = report_data(inherited, run.view, run.run.run_id)
+    except Exception:  # noqa: BLE001 - context only
+        data = None
+    return rq.summary_line(run.view, inherited, run.run.run_id, data=data) or ""
 
 
 def _report_data(run: cov.CompletedRun) -> Any:

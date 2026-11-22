@@ -1,0 +1,70 @@
+{
+  "_about": "Report topics. A section belongs to a topic when its title (lower case, & read as 'and') contains one of 'any' and none of 'not'. 'label' is how checks name the topic; 'title' the heading suggested when the section is missing. Nothing here is specific to a company or an industry.",
+  "summary": {
+    "label": ["the investment summary"],
+    "title": ["Investment summary"],
+    "any": ["summary", "recommendation", "executive"]
+  },
+  "business": {
+    "label": ["the business"],
+    "title": ["Business description"],
+    "any": ["business", "company overview", "company description", "company profile"],
+    "not": ["risk"]
+  },
+  "industry": {
+    "label": ["the industry and competitive position"],
+    "title": ["Industry overview and competitive positioning"],
+    "any": ["industry", "competit", "market overview", "positioning", "moat"]
+  },
+  "thesis": {
+    "label": ["the investment thesis"],
+    "title": ["Investment thesis"],
+    "any": ["thesis", "investment case", "key debates", "key questions"],
+    "not": ["break", "exit"]
+  },
+  "variant": {
+    "label": ["the variant view"],
+    "title": ["Variant view"],
+    "any": ["variant", "market expectations", "what the market", "key debates"]
+  },
+  "financials": {
+    "label": ["financial analysis"],
+    "title": ["Financial analysis"],
+    "any": ["financial", "earnings quality", "quality of earnings", "estimate", "forecast", "outlook"]
+  },
+  "estimates": {
+    "label": ["estimates"],
+    "title": ["Estimates and changes"],
+    "any": ["estimate", "forecast", "outlook"]
+  },
+  "valuation": {
+    "label": ["valuation"],
+    "title": ["Valuation"],
+    "any": ["valuation", "expected return", "price target basis"]
+  },
+  "risks": {
+    "label": ["investment risks"],
+    "title": ["Investment risks"],
+    "any": ["risk", "pre-mortem", "premortem", "thesis break", "downside"]
+  },
+  "exit": {
+    "label": ["thesis breaks and exit triggers"],
+    "title": ["Thesis breaks and exit triggers"],
+    "any": ["thesis break", "exit trigger", "pre-mortem", "premortem"]
+  },
+  "esg": {
+    "label": ["environmental, social and governance factors"],
+    "title": ["Environmental, social and governance"],
+    "any": ["esg", "environmental", "governance", "sustainab"]
+  },
+  "catalysts": {
+    "label": ["catalysts"],
+    "title": ["Catalysts"],
+    "any": ["catalyst"]
+  },
+  "disclosures": {
+    "label": ["disclosures"],
+    "title": ["Disclosures and analyst certification"],
+    "any": ["disclos", "certification"]
+  }
+}

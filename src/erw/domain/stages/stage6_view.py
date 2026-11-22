@@ -86,6 +86,9 @@ class ViewOutput(BaseModel):
     report_title: str = ""
     sections: list[ReportSection] = Field(default_factory=list)
     exhibits: list[Exhibit] = Field(default_factory=list)
+    # report quality (erw.services.report_quality): {"rubric": id, "self": [criterion ids the analyst
+    # ticked], "excluded": [criterion ids set aside]}. Advisory only; never read by the approval rule.
+    quality: dict[str, Any] = Field(default_factory=dict)
     disclaimer: str = DEFAULT_DISCLAIMER
 
 

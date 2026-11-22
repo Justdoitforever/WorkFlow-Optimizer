@@ -1,0 +1,496 @@
+{
+  "id": "cfa_research_challenge",
+  "name": "CFA Research Challenge",
+  "order": 1,
+  "default_for": [],
+  "reader": "Graders of the CFA Institute Research Challenge written report",
+  "source": "Section headings and maximum points are the Research Report Evaluation Form in CFA Institute's written report guidelines (file dated July 2024, read November 2026): 5 / 10 / 15 / 20 / 20 / 15 / 15 = 100. How each section's points are split between criteria below is this workbench's own choice, drawn from what the official grader guidelines ask for and from the structure of seven winning reports (2020-2026). Edit the points here to change it.",
+  "categories": [
+    {
+      "id": "business",
+      "name": "Business description",
+      "criteria": [
+        {
+          "id": "business.section",
+          "points": 1.5,
+          "text": "A business description section describes the company and what it sells",
+          "checks": [
+            {
+              "check": "section",
+              "topic": "business",
+              "min_words": 120,
+              "material": "The approved Stage 2 business map, segments and drivers are the material."
+            }
+          ]
+        },
+        {
+          "id": "business.economics",
+          "points": 1,
+          "text": "It covers products or services, what drives revenue and what drives costs",
+          "checks": [
+            {
+              "check": "covers",
+              "topic": "business",
+              "groups": {
+                "products or services": ["product", "service", "offering", "customer", "sells", "platform"],
+                "revenue drivers": ["revenue", "sales", "pricing", "price", "volume", "demand", "growth"],
+                "cost drivers": ["cost", "expense", "margin", "capex", "spending", "opex"]
+              }
+            }
+          ]
+        },
+        {
+          "id": "business.segments",
+          "points": 0.5,
+          "text": "The revenue split (segments, product lines or regions) is shown",
+          "applies_if": "multi_segment",
+          "checks": [
+            {
+              "check": "exhibit",
+              "charts": ["segments_"],
+              "label": "revenue split exhibit",
+              "text_any": ["segment", "division", "product line", "region", "geograph"],
+              "text_topic": "business"
+            }
+          ]
+        },
+        {
+          "id": "business.judgment",
+          "points": 2,
+          "judgment": true,
+          "text": "The description shows a clear understanding of how the company makes money",
+          "guidance": "A reader who has never heard of the company should be able to say, after this section, what it sells, to whom, why customers buy from it, and which two or three numbers move its revenue and its costs. Tick it only if the section explains the economics, not just lists the products."
+        }
+      ]
+    },
+    {
+      "id": "industry",
+      "name": "Industry overview and competitive positioning",
+      "criteria": [
+        {
+          "id": "industry.section",
+          "points": 2,
+          "text": "A section covers the industry and where the company stands in it",
+          "checks": [
+            {
+              "check": "section",
+              "topic": "industry",
+              "min_words": 150,
+              "material": "Stage 2's peers, external factors and moat notes are the material."
+            }
+          ]
+        },
+        {
+          "id": "industry.coverage",
+          "points": 2,
+          "text": "It covers the market's size or growth, the competitors, and the company's position or advantage",
+          "checks": [
+            {
+              "check": "covers",
+              "topic": "industry",
+              "groups": {
+                "market size or growth": ["market size", "addressable", "tam", "grow", "cagr", "demand", "cycle"],
+                "competitors": ["competitor", "competition", "peer", "rival", "incumbent", "entrant"],
+                "position or advantage": ["market share", "share of", "advantage", "moat", "barrier", "switching", "scale", "differentiat", "position"]
+              }
+            }
+          ]
+        },
+        {
+          "id": "industry.peers",
+          "points": 1,
+          "text": "The company is compared with named peers",
+          "checks": [{"check": "peers", "min": 3}]
+        },
+        {
+          "id": "industry.judgment",
+          "points": 5,
+          "judgment": true,
+          "text": "The competitive analysis explains why this company wins or loses",
+          "guidance": "Winning reports use a framework (competitive forces, a peer scorecard, a value-chain map) to reach a conclusion about the company, rather than describing the industry in general. Tick it if your section ends with a clear position: who takes share from whom, and why that will or will not last."
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "name": "Investment summary",
+      "criteria": [
+        {
+          "id": "summary.front",
+          "points": 3,
+          "text": "Recommendation, target price, current price with its date, and the upside are stated up front",
+          "checks": [{"check": "front_page", "items": ["rating", "target", "price", "upside", "date"]}]
+        },
+        {
+          "id": "summary.section",
+          "points": 2,
+          "text": "An investment summary opens the report",
+          "checks": [{"check": "section", "topic": "summary", "min_words": 120}]
+        },
+        {
+          "id": "summary.coverage",
+          "points": 2,
+          "text": "The summary touches the earnings forecast, the valuation and the main risk",
+          "checks": [
+            {
+              "check": "covers",
+              "topic": "summary",
+              "groups": {
+                "the forecast": ["forecast", "estimate", "expect", "growth", "eps", "earnings", "revenue"],
+                "the valuation": ["valu", "target", "multiple", "dcf", "upside", "downside", "worth"],
+                "risk": ["risk", "downside", "threat", "uncertain"]
+              }
+            }
+          ]
+        },
+        {
+          "id": "summary.questions",
+          "points": 1,
+          "text": "The key questions set in the brief are answered",
+          "applies_if": "has_key_questions",
+          "checks": [{"check": "key_questions"}]
+        },
+        {
+          "id": "summary.judgment",
+          "points": 7,
+          "judgment": true,
+          "text": "The thesis is clear, specific to this company, and supported by the rest of the report",
+          "guidance": "The summary should give two to four reasons for the recommendation, each of which a later section proves with numbers. Graders are told not to reward a bold call for its own sake: they judge the research and the reasoning. Tick it if each reason could only be written about this company."
+        }
+      ]
+    },
+    {
+      "id": "valuation",
+      "name": "Valuation",
+      "criteria": [
+        {
+          "id": "valuation.methods",
+          "points": 4,
+          "text": "The valuation uses at least two methods",
+          "checks": [{"check": "stage5", "what": "methods", "min": 2}]
+        },
+        {
+          "id": "valuation.section",
+          "points": 2,
+          "text": "A valuation section explains the methods, the key assumptions and how the target is reached",
+          "checks": [{"check": "section", "topic": "valuation", "min_words": 150}]
+        },
+        {
+          "id": "valuation.sensitivity",
+          "points": 2,
+          "text": "A sensitivity analysis shows how the value moves with its key assumptions",
+          "checks": [{"check": "stage5", "what": "sensitivity"}]
+        },
+        {
+          "id": "valuation.scenarios",
+          "points": 2,
+          "text": "Upside and downside cases are valued as well as the base case",
+          "checks": [{"check": "stage5", "what": "scenarios", "min": 3}]
+        },
+        {
+          "id": "valuation.discount_rate",
+          "points": 1.5,
+          "text": "Every discount-rate input has a stated source",
+          "applies_if": "has_dcf",
+          "checks": [{"check": "stage5", "what": "discount_rate", "min": 3}]
+        },
+        {
+          "id": "valuation.multiple",
+          "points": 1.5,
+          "text": "The multiple used is supported by a peer set or the stock's own history",
+          "applies_if": "has_multiple",
+          "checks": [{"check": "stage5", "what": "multiple_support", "min": 3}]
+        },
+        {
+          "id": "valuation.exhibit",
+          "points": 1,
+          "text": "An exhibit sets the methods side by side (valuation summary or football field)",
+          "checks": [
+            {
+              "check": "exhibit",
+              "charts": ["football_field", "valuation_summary", "scenario_values"],
+              "label": "valuation summary exhibit",
+              "unavailable": "fail",
+              "unavailable_stage": "valuation",
+              "unavailable_fix": "Approve a Stage 5 valuation with a value per share for each method."
+            }
+          ]
+        },
+        {
+          "id": "valuation.judgment",
+          "points": 6,
+          "judgment": true,
+          "text": "The methods suit this business and the assumptions are defended",
+          "guidance": "Check three things by hand: the methods fit the business model (a bank is not valued on an unlevered DCF); the growth, margin and terminal assumptions are argued from the industry and financial analysis, not asserted; and the report says why the methods are weighted as they are. Tick it only if a sceptical reader could not ask 'why that number?' of your terminal growth, discount rate or target multiple."
+        }
+      ]
+    },
+    {
+      "id": "financials",
+      "name": "Financial analysis",
+      "criteria": [
+        {
+          "id": "financials.section",
+          "points": 2,
+          "text": "A financial analysis section discusses past results and the forecast",
+          "checks": [
+            {
+              "check": "section",
+              "topic": "financials",
+              "min_words": 150,
+              "material": "Use “Insert approved numbers” for the Stage 3 and Stage 4 tables."
+            }
+          ]
+        },
+        {
+          "id": "financials.history",
+          "points": 1.5,
+          "text": "At least three fiscal years of reported history stand behind it",
+          "checks": [{"check": "history", "min_years": 3}]
+        },
+        {
+          "id": "financials.forecast",
+          "points": 1.5,
+          "text": "The forecast runs at least two years",
+          "checks": [{"check": "forecast", "min_years": 2}]
+        },
+        {
+          "id": "financials.coverage",
+          "points": 3,
+          "text": "It covers growth, profitability, cash generation, the balance sheet and returns on capital",
+          "checks": [
+            {
+              "check": "covers",
+              "topic": "financials",
+              "groups": {
+                "growth": ["grow", "cagr", "increase", "decline"],
+                "profitability": ["margin", "profitab", "efficiency ratio", "combined ratio", "operating income", "net income"],
+                "cash generation": ["cash flow", "free cash", "fcf", "cash conversion", "dividend", "buyback", "capital return"],
+                "the balance sheet": ["debt", "leverage", "liquidity", "balance sheet", "capital ratio", "net cash", "coverage"],
+                "returns on capital": ["roe", "roic", "roa", "return on"]
+              }
+            }
+          ]
+        },
+        {
+          "id": "financials.table",
+          "points": 2,
+          "text": "A financial summary table shows history and estimates together",
+          "checks": [
+            {
+              "check": "exhibit",
+              "charts": ["key_financials"],
+              "label": "financial summary table",
+              "unavailable": "fail",
+              "unavailable_stage": "history",
+              "unavailable_fix": "Approve the Stage 3 history so the key financials table can be built."
+            }
+          ]
+        },
+        {
+          "id": "financials.exhibits",
+          "points": 1,
+          "text": "Charts show the trends the text relies on (revenue, margins or returns, earnings)",
+          "checks": [
+            {
+              "check": "exhibit",
+              "charts": ["revenue", "revenue_build"],
+              "label": "revenue chart",
+              "unavailable": "fail",
+              "unavailable_stage": "history",
+              "unavailable_fix": "Approve the Stage 3 history so the revenue chart can be built."
+            },
+            {
+              "check": "exhibit",
+              "charts": ["margins", "roe", "fcf", "eps", "capital_returns"],
+              "label": "profitability or earnings chart",
+              "unavailable": "na"
+            }
+          ]
+        },
+        {
+          "id": "financials.consistency",
+          "points": 3,
+          "text": "The numbers in the report agree with the approved model",
+          "checks": [{"check": "consistency"}]
+        },
+        {
+          "id": "financials.judgment",
+          "points": 6,
+          "judgment": true,
+          "text": "The analysis explains why the numbers moved and why the forecast is reasonable",
+          "guidance": "Reporting that margins rose is description; saying which cost line or mix shift caused it, and whether it continues, is analysis. Tick it if every forecast driver in the section is tied to something in the business or industry sections, and the earnings-quality points (one-offs, cash conversion, accounting choices) are dealt with."
+        }
+      ]
+    },
+    {
+      "id": "risks",
+      "name": "Investment risks",
+      "criteria": [
+        {
+          "id": "risks.count",
+          "points": 2,
+          "text": "At least three risks to the thesis are named",
+          "checks": [{"check": "risks", "min": 3}]
+        },
+        {
+          "id": "risks.section",
+          "points": 1.5,
+          "text": "A risk section discusses them",
+          "checks": [{"check": "section", "topic": "risks", "min_words": 120}]
+        },
+        {
+          "id": "risks.rated",
+          "points": 2.5,
+          "text": "Each risk has a probability and an impact",
+          "checks": [{"check": "risks_rated"}]
+        },
+        {
+          "id": "risks.mitigation",
+          "points": 2,
+          "text": "Each risk comes with what mitigates it",
+          "checks": [{"check": "risks_mitigated"}]
+        },
+        {
+          "id": "risks.matrix",
+          "points": 1,
+          "text": "A risk matrix shows the risks by probability and impact",
+          "checks": [
+            {
+              "check": "exhibit",
+              "charts": ["risk_matrix"],
+              "label": "risk matrix",
+              "unavailable": "fail",
+              "unavailable_fix": "List at least two risks (View & fields, Risks), then add the risk matrix exhibit."
+            }
+          ]
+        },
+        {
+          "id": "risks.judgment",
+          "points": 6,
+          "judgment": true,
+          "text": "The risks are specific to this company and tied to what they would do to the valuation",
+          "guidance": "Generic risks (recession, competition, regulation) earn little. The winners name the mechanism and size it: which assumption the risk hits and how far the target would fall. Tick it if each risk says what it would do to revenue, margin or the multiple."
+        }
+      ]
+    },
+    {
+      "id": "esg",
+      "name": "Environmental, social and governance",
+      "criteria": [
+        {
+          "id": "esg.section",
+          "points": 3,
+          "text": "A section covers environmental, social and governance factors",
+          "checks": [
+            {
+              "check": "section",
+              "topic": "esg",
+              "min_words": 120,
+              "material": "Stage 2's management and governance notes and material ESG factors are the material."
+            }
+          ]
+        },
+        {
+          "id": "esg.pillars",
+          "points": 3,
+          "text": "It addresses each of the three: environmental, social and governance",
+          "checks": [
+            {
+              "check": "covers",
+              "topic": "esg",
+              "groups": {
+                "environmental": ["environment", "emission", "carbon", "climate", "energy", "waste", "water"],
+                "social": ["social", "employee", "workforce", "labor", "labour", "diversity", "safety", "privacy", "community", "customer"],
+                "governance": ["governance", "board", "director", "sharehold", "compensation", "audit"]
+              }
+            }
+          ]
+        },
+        {
+          "id": "esg.governance",
+          "points": 2,
+          "text": "Governance is specific: the board, management incentives and ownership",
+          "checks": [
+            {
+              "check": "covers",
+              "topic": "esg",
+              "groups": {
+                "the board": ["board", "director", "independen", "chair"],
+                "management and pay": ["management", "ceo", "executive", "compensation", "incentive", "pay"],
+                "ownership or shareholder rights": ["owner", "sharehold", "insider", "voting", "stake", "dual-class", "dual class"]
+              }
+            }
+          ]
+        },
+        {
+          "id": "esg.stage2",
+          "points": 1,
+          "text": "The material ESG factors and governance notes were recorded in the research (Stage 2)",
+          "checks": [
+            {
+              "check": "stage2",
+              "keys": {"esg_material": "material ESG factors", "mgmt_governance": "management and governance notes"}
+            }
+          ]
+        },
+        {
+          "id": "esg.judgment",
+          "points": 6,
+          "judgment": true,
+          "text": "The ESG analysis is about what is material to this company's value, not boilerplate",
+          "guidance": "The strongest reports score the company against peers on the few ESG factors that matter in its industry and say whether they change the forecast, the discount rate or the risk list. Tick it if your section reaches a view that feeds the thesis or the valuation."
+        }
+      ]
+    },
+    {
+      "id": "requirements",
+      "name": "Report requirements",
+      "note": "Rules of the written report that carry no points on the official form. They are listed as gaps but do not change the score.",
+      "criteria": [
+        {
+          "id": "requirements.sources",
+          "points": 0,
+          "text": "Every table and chart cites its data source",
+          "checks": [{"check": "exhibits", "what": "sourced"}]
+        },
+        {
+          "id": "requirements.exhibits",
+          "points": 0,
+          "text": "The report is built around exhibits, and the text refers to them",
+          "checks": [
+            {"check": "exhibits", "what": "count", "min": 10, "partial_min": 5},
+            {"check": "exhibits", "what": "referenced", "min_share": 0.5}
+          ]
+        },
+        {
+          "id": "requirements.length",
+          "points": 0,
+          "text": "The body is within ten pages",
+          "checks": [{"check": "length", "min_pages": 4, "max_pages": 10}]
+        },
+        {
+          "id": "requirements.disclosures",
+          "points": 0,
+          "text": "A disclaimer is present",
+          "checks": [{"check": "disclaimer"}]
+        },
+        {
+          "id": "requirements.evidence",
+          "points": 0,
+          "text": "Factual statements are tied to evidence",
+          "checks": [{"check": "claims", "what": "evidence"}]
+        }
+      ]
+    }
+  ],
+  "outline": [
+    "Investment summary",
+    "Business description",
+    "Industry overview and competitive positioning",
+    "Financial analysis",
+    "Valuation",
+    "Investment risks",
+    "Environmental, social and governance"
+  ]
+}

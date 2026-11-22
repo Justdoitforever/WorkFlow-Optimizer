@@ -1,0 +1,316 @@
+{
+  "id": "sell_side_note",
+  "name": "Sell-side note",
+  "order": 2,
+  "default_for": ["sell_side"],
+  "reader": "Clients of a broker reading a company note",
+  "source": "Criteria follow the conventions common to the broker notes used as references (front-page call, thesis in bullets, estimates against consensus, price-target method, dated catalysts, risks to the target, sourced exhibits, disclosures). There is no official weighting for a broker note: the points are this workbench's defaults. Edit them here.",
+  "categories": [
+    {
+      "id": "front",
+      "name": "Front page and call",
+      "criteria": [
+        {
+          "id": "front.call",
+          "points": 5,
+          "text": "Rating, price target, current price and upside are on the front page",
+          "checks": [{"check": "front_page", "items": ["rating", "target", "price", "upside"]}]
+        },
+        {
+          "id": "front.summary",
+          "points": 2,
+          "text": "The first section gives the call and the reasons in a few lines",
+          "checks": [{"check": "section", "topic": "summary", "min_words": 60}]
+        },
+        {
+          "id": "front.bullets",
+          "points": 2,
+          "text": "The thesis is set out as bullet points",
+          "checks": [{"check": "bullets", "topic": "summary|thesis", "min": 3}]
+        },
+        {
+          "id": "front.judgment",
+          "points": 6,
+          "judgment": true,
+          "text": "A reader who stops after the first page knows the call and why now",
+          "guidance": "Broker notes are read from the top and often no further. The title should state the view, and the first paragraph the rating, the target, what changed and the two or three reasons. Tick it if the first page alone would let a client act."
+        }
+      ]
+    },
+    {
+      "id": "thesis",
+      "name": "Thesis and key debates",
+      "criteria": [
+        {
+          "id": "thesis.section",
+          "points": 3,
+          "text": "A thesis or key-debates section argues the case",
+          "checks": [{"check": "section", "topic": "thesis", "min_words": 150}]
+        },
+        {
+          "id": "thesis.questions",
+          "points": 3,
+          "text": "The key questions set in the brief are answered",
+          "applies_if": "has_key_questions",
+          "checks": [{"check": "key_questions"}]
+        },
+        {
+          "id": "thesis.variant",
+          "points": 2,
+          "text": "The report states what the market expects and where it differs",
+          "checks": [
+            {
+              "check": "fields",
+              "keys": {"market_view": "market expectations / consensus", "variant_view": "where we differ"}
+            }
+          ]
+        },
+        {
+          "id": "thesis.judgment",
+          "points": 7,
+          "judgment": true,
+          "text": "The thesis says something the market does not already believe, with evidence",
+          "guidance": "A note that agrees with consensus on everything has no reason to exist. Tick it if each thesis point names what the Street assumes, what you assume instead, and the evidence for your side."
+        }
+      ]
+    },
+    {
+      "id": "estimates",
+      "name": "Estimates",
+      "criteria": [
+        {
+          "id": "estimates.section",
+          "points": 2,
+          "text": "An estimates section explains the forecast",
+          "checks": [{"check": "section", "topic": "estimates", "min_words": 80}]
+        },
+        {
+          "id": "estimates.years",
+          "points": 2,
+          "text": "Estimates cover at least the next two fiscal years",
+          "checks": [{"check": "forecast", "min_years": 2}]
+        },
+        {
+          "id": "estimates.table",
+          "points": 3,
+          "text": "A financial summary table shows history and estimates",
+          "checks": [
+            {
+              "check": "exhibit",
+              "charts": ["key_financials"],
+              "label": "financial summary table",
+              "unavailable": "fail",
+              "unavailable_stage": "history",
+              "unavailable_fix": "Approve the Stage 3 history so the key financials table can be built."
+            }
+          ]
+        },
+        {
+          "id": "estimates.consensus",
+          "points": 4,
+          "text": "Our estimates are compared with consensus",
+          "checks": [
+            {
+              "check": "exhibit",
+              "charts": ["consensus"],
+              "label": "our estimates versus consensus exhibit",
+              "text_any": ["consensus", "street", "sell-side estimates"],
+              "text_topic": "",
+              "unavailable": "fail",
+              "unavailable_stage": "brief",
+              "unavailable_fix": "The run has no Street estimates: upload broker reports or a consensus export to the run's documents, then add the consensus exhibit."
+            }
+          ]
+        },
+        {
+          "id": "estimates.changes",
+          "points": 2,
+          "text": "Changes to estimates since the last report are shown with the reason",
+          "applies_if": "has_prior_report",
+          "checks": [{"check": "estimate_changes"}]
+        },
+        {
+          "id": "estimates.consistency",
+          "points": 3,
+          "text": "The numbers in the note agree with the approved model",
+          "checks": [{"check": "consistency"}]
+        },
+        {
+          "id": "estimates.judgment",
+          "points": 4,
+          "judgment": true,
+          "text": "Each estimate that differs from consensus is explained by a driver",
+          "guidance": "Where your number is above or below the Street, the note should say which driver (volume, price, mix, margin) accounts for the gap. Tick it if a reader could rebuild the difference from the text."
+        }
+      ]
+    },
+    {
+      "id": "valuation",
+      "name": "Valuation and price target",
+      "criteria": [
+        {
+          "id": "valuation.methods",
+          "points": 4,
+          "text": "The price target has a stated method and a cross-check",
+          "checks": [{"check": "stage5", "what": "methods", "min": 2}]
+        },
+        {
+          "id": "valuation.multiple",
+          "points": 2,
+          "text": "The target multiple is justified against peers or the stock's own history",
+          "applies_if": "has_multiple",
+          "checks": [{"check": "stage5", "what": "multiple_support", "min": 3}]
+        },
+        {
+          "id": "valuation.discount_rate",
+          "points": 2,
+          "text": "Every discount-rate input has a stated source",
+          "applies_if": "has_dcf",
+          "checks": [{"check": "stage5", "what": "discount_rate", "min": 3}]
+        },
+        {
+          "id": "valuation.section",
+          "points": 2,
+          "text": "A valuation section gives the basis of the price target",
+          "checks": [{"check": "section", "topic": "valuation", "min_words": 100}]
+        },
+        {
+          "id": "valuation.exhibit",
+          "points": 2,
+          "text": "A valuation exhibit shows the methods and the range",
+          "checks": [
+            {
+              "check": "exhibit",
+              "charts": ["football_field", "valuation_summary", "scenario_values"],
+              "label": "valuation summary exhibit",
+              "unavailable": "fail",
+              "unavailable_stage": "valuation",
+              "unavailable_fix": "Approve a Stage 5 valuation with a value per share for each method."
+            }
+          ]
+        },
+        {
+          "id": "valuation.range",
+          "points": 2,
+          "text": "Bull and bear values frame the target",
+          "checks": [{"check": "stage5", "what": "scenarios", "min": 3}]
+        },
+        {
+          "id": "valuation.judgment",
+          "points": 6,
+          "judgment": true,
+          "text": "The method fits the business and the multiple or discount rate is defended",
+          "guidance": "Brokers set the target on the multiple the market uses for that kind of business and say why the stock deserves a premium or discount to peers and to its own history. Tick it if the note answers 'why this multiple, on which year's earnings?'."
+        }
+      ]
+    },
+    {
+      "id": "catalysts",
+      "name": "Catalysts",
+      "criteria": [
+        {
+          "id": "catalysts.count",
+          "points": 3,
+          "text": "At least two catalysts are named",
+          "checks": [{"check": "catalysts", "min": 2}]
+        },
+        {
+          "id": "catalysts.dated",
+          "points": 3,
+          "text": "Every catalyst has a date",
+          "checks": [{"check": "catalysts", "dated": true}]
+        },
+        {
+          "id": "catalysts.judgment",
+          "points": 2,
+          "judgment": true,
+          "text": "The catalysts are the events that would prove the thesis right or wrong",
+          "guidance": "A results date is a catalyst only if you say what number in it matters. Tick it if each catalyst is linked to a thesis point."
+        }
+      ]
+    },
+    {
+      "id": "risks",
+      "name": "Risks to the price target",
+      "criteria": [
+        {
+          "id": "risks.count",
+          "points": 3,
+          "text": "At least three risks to the rating and target are named",
+          "checks": [{"check": "risks", "min": 3}]
+        },
+        {
+          "id": "risks.section",
+          "points": 2,
+          "text": "A risk section discusses them",
+          "checks": [{"check": "section", "topic": "risks", "min_words": 80}]
+        },
+        {
+          "id": "risks.judgment",
+          "points": 5,
+          "judgment": true,
+          "text": "The risks are specific to this company and say which way they move the target",
+          "guidance": "For a positive rating the risks are downside risks; for a negative one, upside risks. Tick it if each risk names the estimate or multiple it would change."
+        }
+      ]
+    },
+    {
+      "id": "exhibits",
+      "name": "Exhibits and sourcing",
+      "criteria": [
+        {
+          "id": "exhibits.count",
+          "points": 2,
+          "text": "The note carries its argument in exhibits",
+          "checks": [{"check": "exhibits", "what": "count", "min": 6, "partial_min": 3}]
+        },
+        {
+          "id": "exhibits.sourced",
+          "points": 3,
+          "text": "Every exhibit is numbered and has a source",
+          "checks": [{"check": "exhibits", "what": "sourced"}]
+        },
+        {
+          "id": "exhibits.referenced",
+          "points": 2,
+          "text": "The text refers to its exhibits",
+          "checks": [{"check": "exhibits", "what": "referenced", "min_share": 0.5}]
+        }
+      ]
+    },
+    {
+      "id": "disclosures",
+      "name": "Disclosures and evidence",
+      "criteria": [
+        {
+          "id": "disclosures.disclaimer",
+          "points": 2,
+          "text": "A disclaimer is present",
+          "checks": [{"check": "disclaimer"}]
+        },
+        {
+          "id": "disclosures.section",
+          "points": 2,
+          "text": "A disclosures and analyst certification section closes the note",
+          "checks": [{"check": "section", "topic": "disclosures", "min_words": 25}]
+        },
+        {
+          "id": "disclosures.evidence",
+          "points": 1,
+          "text": "Factual statements are tied to evidence",
+          "checks": [{"check": "claims", "what": "evidence"}]
+        }
+      ]
+    }
+  ],
+  "outline": [
+    "Investment summary",
+    "Key debates",
+    "Investment thesis",
+    "Estimates and changes",
+    "Valuation and price target basis",
+    "Risks to rating and price target",
+    "Catalysts",
+    "Disclosures and analyst certification"
+  ]
+}
