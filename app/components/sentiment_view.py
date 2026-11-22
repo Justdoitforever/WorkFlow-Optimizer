@@ -157,10 +157,12 @@ def quotes(title: str, items: list[dict[str, Any]]) -> html.Div:
             tone = q.get("tone")
             label = q.get("label") or ("negative" if (tone or 0) < 0 else "positive")
             meta = q.get("speaker", "")
+            if q.get("location") and meta == q.get("section"):
+                meta = ""  # written text has no speaker: the location already names the document
             if q.get("role"):
                 meta += f", {q['role']}"
             if q.get("location"):  # where in the document (erw.nlp.call_analysis)
-                meta += f" · {q['location']}"
+                meta = f"{meta} · {q['location']}" if meta else q["location"]
             elif q.get("section"):
                 meta += f" · {'Q&A' if q['section'] == 'qa' else 'Prepared remarks'}"
             why = q.get("why")

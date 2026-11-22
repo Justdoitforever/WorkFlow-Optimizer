@@ -340,7 +340,10 @@ def summarize(
     """Everything shown about one scored call. Same keys as ``TranscriptSentiment.summary()`` (so the
     existing call views, history and comparison read it), plus the kind of material, tone by speaker
     group and tone by topic."""
-    rows: list[dict[str, Any]] = record["rows"]
+    # guidance wording is re-read here, so a better rule applies to calls already scored
+    rows: list[dict[str, Any]] = [
+        {**r, "outlook": bool(finbert.OUTLOOK.search(r["text"]))} for r in record["rows"]
+    ]
     meta: dict[str, Any] = record["meta"]
     drivers = record.get("drivers") or {}
     n = len(rows)
@@ -368,15 +371,23 @@ def summarize(
     most_negative = [_quote(r, n, drivers) for r in ranked[:quotes] if r["label"] == "negative"]
     most_positive = [_quote(r, n, drivers) for r in reversed(ranked[-quotes:]) if r["label"] == "positive"]
 
-    by_topic, silent = [], []
+    by_topic: list[dict[str, Any]] = []
+    silent: list[dict[str, str]] = []
+    same: dict[frozenset[int], dict[str, Any]] = {}
     for topic in topics:
         pattern = topic.pattern()
         hit = [r for r in rows if pattern is not None and pattern.search(r["text"])]
         if not hit:
             silent.append({"name": topic.name, "origin": topic.origin})
             continue
+        where = frozenset(r["i"] for r in hit)
+        if where in same:  # two names for the same sentences ("Gross margin", "GAAP gross margin"): one row
+            same[where]["also"].append(topic.name)
+            continue
         entry = _agg(topic.name, hit, topic.origin)
         entry["origin"] = topic.origin
+        entry["also"] = []
+        same[where] = entry
         ahead = [r for r in hit if r["outlook"]]
         entry["outlook_sentences"] = len(ahead)
         entry["outlook_tone"] = round(sum(r["tone"] for r in ahead) / len(ahead), 3) if ahead else None
@@ -420,7 +431,7 @@ def summarize(
 
 def outlook_quotes(record: dict[str, Any], top: int = 3) -> dict[str, list[dict[str, Any]]]:
     """The most positive and most negative guidance-type sentences (for the forecast stage)."""
-    rows = [r for r in record["rows"] if r["outlook"]]
+    rows = [r for r in record["rows"] if finbert.OUTLOOK.search(r["text"])]
     n = len(record["rows"])
     ranked = sorted(rows, key=lambda r: r["tone"])
     return {

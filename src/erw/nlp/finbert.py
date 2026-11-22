@@ -31,7 +31,7 @@ LABELS = ("positive", "negative", "neutral")
 DEFAULT_MODEL = "ProsusAI/finbert"
 OUTLOOK = re.compile(
     r"\b(guidance|outlook|expect|expects|expected|anticipate|forecast|going forward|next (quarter|year)|"
-    r"full[- ]year|fiscal (20)?\d\d|reaffirm|raise[sd]?|lower(ed|ing)?|headwind|tailwind)\b",
+    r"full[- ]year|fiscal (20)?\d\d|reaffirm|raise[sd]?|lower(ed|ing)|headwind|tailwind)\b",
     re.I,
 )
 

@@ -50,6 +50,7 @@ RECHECK_S = 30 * 60  # a run that stays open is checked for a newer call this of
 # whole release each, so the automatic job leaves them out unless ERW_CALL_EXPLAIN is set to a count.
 EXPLAIN_TOP = int(os.environ.get("ERW_CALL_EXPLAIN") or 0)
 UNLOAD_AFTER_S = 15 * 60  # the model stays in memory this long after a job, for the next company
+FEW_SENTENCES = 30  # below this the reading is flagged as thin
 SAME_CALL_DAYS = 10  # a transcript dated within this many days of the release is that quarter's call
 UPLOAD_HINT = (
     "This is the company's written release, not the call: there is no Q&A and no analyst questions. "
@@ -636,6 +637,11 @@ def view(
     if registered and not summary.get("doc_id"):
         summary["doc_id"] = registered
     out["summary"] = summary
+    if summary["sentences"] < FEW_SENTENCES:
+        out["notes"].append(
+            f"Only {summary['sentences']} sentences could be scored: too few for the topic and section "
+            "figures to mean much. Read the quotes, and upload the call transcript for a fuller reading."
+        )
     out["outlook_quotes"] = ca.outlook_quotes(record)
     earlier = []
     for other in seen.get("series") or []:

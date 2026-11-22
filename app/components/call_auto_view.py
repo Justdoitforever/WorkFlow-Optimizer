@@ -148,7 +148,7 @@ def _topic_rows(topics: list[dict[str, Any]], key: str = "tone") -> html.Div:
     rows = [
         {
             "name": t["name"],
-            "role": t.get("origin", ""),
+            "role": t.get("origin", "") + (f" · also {', '.join(t['also'][:2])}" if t.get("also") else ""),
             "sentences": t.get("outlook_sentences" if key == "outlook_tone" else "sentences", ""),
             "tone": t.get(key) or 0.0,
             "shares": t.get("shares") if key == "tone" else None,
