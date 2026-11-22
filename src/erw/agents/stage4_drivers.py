@@ -272,18 +272,48 @@ def _hints(effective: dict[str, Any]) -> list[dict[str, Any]]:
     for k in business.get("kpis") or []:
         if p := dt.classify_text(f"{k.get('name', '')} {k.get('definition', '')}"):
             out.append({"pattern": p, "text": k.get("name", ""), "where": "Stage 2 KPI"})
-    pack_id = business.get("industry_pack_id") or ""
-    if pack_id:
-        try:
-            from erw.agents.stage2_packs import pack_by_id
+    return out
 
-            pack = pack_by_id(pack_id)
-            if pack.pack_id == pack_id:
-                for item in pack.revenue_drivers:
-                    if p := dt.classify_text(f"{item.name} {item.definition}"):
-                        out.append({"pattern": p, "text": item.name, "where": f"industry pack '{pack.name}'"})
-        except Exception:  # noqa: BLE001
-            pass
+
+def _first_upper(text: str) -> str:
+    """Capitalise the first letter only (str.capitalize would lowercase names like 'Stage 2', 'Banks')."""
+    return text[:1].upper() + text[1:]
+
+
+def segment_packs(business: dict[str, Any], label: str | None) -> tuple[list[str], bool]:
+    """(pack ids whose revenue drivers suggest builds for this segment, whether they come from the Stage 2
+    industry fit). With an accepted per-segment fit, a segment takes its own businesses' packs (a card
+    lending segment inside a retailer gets the bank pack); a segment the fit does not list, or a company
+    without a fit, takes the company's pack. ``label`` None: the company as a whole (all its businesses)."""
+    rows = [r for r in ((business.get("industry_fit") or {}).get("modules") or []) if r.get("module_id")]
+    if rows:
+        mine = [
+            str(r["module_id"])
+            for r in rows
+            if label is None or str(r.get("segment") or "").strip().lower() == label.strip().lower()
+        ]
+        if mine:
+            return list(dict.fromkeys(mine)), True
+    pack_id = str(business.get("industry_pack_id") or "")
+    return ([pack_id] if pack_id else []), False
+
+
+def _pack_hints(business: dict[str, Any], label: str | None) -> list[dict[str, Any]]:
+    """Revenue-driver hints from the industry pack(s) that apply to one segment (see segment_packs)."""
+    ids, from_fit = segment_packs(business, label)
+    out: list[dict[str, Any]] = []
+    try:
+        from erw.agents.stage2_packs import pack_by_id
+    except Exception:  # noqa: BLE001
+        return out
+    for pack_id in ids:
+        pack = pack_by_id(pack_id)
+        if pack.pack_id != pack_id:  # no pack for this industry (yet): nothing to suggest
+            continue
+        where = f"industry pack '{pack.name}'" + (" (this segment's industry in Stage 2)" if from_fit else "")
+        for item in pack.revenue_drivers:
+            if p := dt.classify_text(f"{item.name} {item.definition}"):
+                out.append({"pattern": p, "text": item.name, "where": where, "segment_scoped": from_fit})
     return out
 
 
@@ -471,11 +501,12 @@ class DriverTreeAgent:
                     else ""
                 )
             alternatives: list[dict[str, str]] = []
-            for h in hints:
-                if not _hint_matches(h, label, [x[2] for x in targets]):
+            seg_hints = _pack_hints(effective.get("business") or {}, label if seg else None)
+            for h in [*hints, *seg_hints]:
+                if not h.get("segment_scoped") and not _hint_matches(h, label, [x[2] for x in targets]):
                     continue
                 if h["pattern"] == chosen:
-                    why += f" {h['where'].capitalize()} '{h['text']}' names the same driver."
+                    why += f" {_first_upper(h['where'])} '{h['text']}' names the same driver."
                     continue
                 if any(a["pattern"] == h["pattern"] for a in alternatives):
                     continue
@@ -483,7 +514,7 @@ class DriverTreeAgent:
                 alternatives.append(
                     {
                         "pattern": h["pattern"],
-                        "reason": f"{h['where'].capitalize()} '{h['text']}' suggests "
+                        "reason": f"{_first_upper(h['where'])} '{h['text']}' suggests "
                         f"{dt.PATTERNS[h['pattern']].label.lower()}"
                         + (
                             "; the data is there: switch to it."

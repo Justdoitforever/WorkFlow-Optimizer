@@ -515,3 +515,58 @@ def test_street_rows_follow_the_current_key_rules_not_the_saved_key():
     rows, _cols = panel.grid(tree, "base", periods, street)
     srow = next(r for r in rows if r["kind"] == "street")
     assert srow[periods[0]] == 999.0 and "A, B" in srow["method"]
+
+
+# ------------------------------------------------------------------ per-segment industry hints
+def _retailer_with_card_lending() -> list[dict]:
+    facts = company(REV)
+    facts += seg(
+        "segment", "revenues", "merchandisemember", "Merchandise", {y: v * 0.8 for y, v in REV.items()}
+    )
+    facts += seg(
+        "segment", "revenues", "creditcardmember", "Credit card", {y: v * 0.2 for y, v in REV.items()}
+    )
+    return facts
+
+
+def _alts(trees: list, label: str) -> dict[str, str]:
+    t = next(t.proposed_value for t in trees if t.proposed_value["label"] == label)
+    return {a["pattern"]: a["reason"] for a in t["alternatives"]}
+
+
+def test_each_segment_takes_hints_from_its_own_industry():
+    business = {
+        "industry_pack_id": "retail",
+        "industry_fit": {
+            "modules": [
+                {"segment": "Merchandise", "module_id": "retail"},
+                {"segment": "Credit card", "module_id": "banks"},
+            ]
+        },
+    }
+    _payload, trees = propose(_retailer_with_card_lending(), business)
+    card, stores = _alts(trees, "Credit card"), _alts(trees, "Merchandise")
+    assert "balance_yield" in card and "this segment's industry in Stage 2" in card["balance_yield"]
+    assert "stores" not in card
+    assert "stores" in stores and "balance_yield" not in stores
+    # hints are alternatives only: no data for them, so both builds stay growth %
+    assert all(t.proposed_value["pattern"] == "growth" for t in trees)
+
+
+def test_without_an_industry_fit_every_segment_takes_the_company_pack():
+    _payload, trees = propose(_retailer_with_card_lending(), {"industry_pack_id": "retail"})
+    assert "stores" in _alts(trees, "Credit card") and "stores" in _alts(trees, "Merchandise")
+    assert "balance_yield" not in _alts(trees, "Credit card")
+
+
+def test_a_segment_missing_from_the_fit_falls_back_to_the_company_pack():
+    from erw.agents.stage4_drivers import segment_packs
+
+    business = {
+        "industry_pack_id": "retail",
+        "industry_fit": {"modules": [{"segment": "Credit card", "module_id": "banks"}]},
+    }
+    assert segment_packs(business, "Credit card") == (["banks"], True)
+    assert segment_packs(business, "Merchandise") == (["retail"], False)
+    assert segment_packs(business, None) == (["banks"], True)
+    assert segment_packs({}, "Merchandise") == ([], False)
