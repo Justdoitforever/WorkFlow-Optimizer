@@ -170,6 +170,8 @@ def segment_peers(
                 origin="suggested",
                 reason=f"Typical {mod.label} peer, for the {m.segment or 'company'} segment{share}.",
                 sources=[pack_source(pack, f"Starter peer list ({m.segment or 'company'})")],
+                tier="pack",  # generic: ranked after peers management or analysts name (stage2_peers)
+                named_by=[f"Industry pack: {pack.name}"],
             )
             out.append(
                 Proposal(

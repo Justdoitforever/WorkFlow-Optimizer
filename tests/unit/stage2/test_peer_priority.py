@@ -433,34 +433,29 @@ def test_the_page_sorts_by_who_names_the_peer_and_flags_pack_only_ones(tmp_path)
 
 
 def test_suggest_withdraws_waiting_generic_pack_peers():
+    pack = [{"source_type": "industry_pack"}]
+
+    def waiting(pid: str, path: str, value: dict[str, Any], agent: str = "stage2-research", decision=None):
+        return {
+            "proposal_id": pid,
+            "agent_id": agent,
+            "target_path": path,
+            "decision": decision,
+            "proposed_value": value,
+        }
+
     proposals = [
-        {
-            "proposal_id": "p1",
-            "target_path": "peers[]",
-            "decision": None,
-            "proposed_value": {"ticker": "PK1", "sources": [{"source_type": "industry_pack"}]},
-        },
-        {
-            "proposal_id": "p2",
-            "target_path": "peers[]",
-            "decision": None,
-            "proposed_value": {
-                "ticker": "ECHO",
-                "tier": "analyst",
-                "sources": [{"source_type": "analyst_report"}],
-            },
-        },
-        {
-            "proposal_id": "p3",
-            "target_path": "peers[]",
-            "decision": "rejected",
-            "proposed_value": {"ticker": "PK2", "sources": [{"source_type": "industry_pack"}]},
-        },
-        {
-            "proposal_id": "p4",
-            "target_path": "kpis[]",
-            "decision": None,
-            "proposed_value": {"name": "Seats", "sources": [{"source_type": "industry_pack"}]},
-        },
+        waiting("p1", "peers[]", {"ticker": "PK1", "sources": pack}),
+        waiting(
+            "p2",
+            "peers[]",
+            {"ticker": "ECHO", "tier": "analyst", "sources": [{"source_type": "analyst_report"}]},
+        ),
+        waiting("p3", "peers[]", {"ticker": "PK2", "sources": pack}, decision="rejected"),
+        waiting("p4", "kpis[]", {"name": "Seats", "sources": pack}),
+        # the industry fit's starter peers for a segment are another agent's: left for the analyst
+        waiting(
+            "p5", "peers[]", {"ticker": "PK3", "tier": "pack", "sources": pack}, agent="industry-fit"
+        ),
     ]
     assert page.stale_pack_proposals(proposals) == ["p1"]

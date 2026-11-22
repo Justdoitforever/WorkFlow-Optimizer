@@ -167,11 +167,13 @@ def merge_duplicate_peers(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def stale_pack_proposals(proposals: list[dict[str, Any]]) -> list[str]:
-    """Pending peer suggestions that came from the pack's generic list: a new Suggest replaces them."""
+    """Pending peer suggestions the research agent took from the pack's generic list: a new Suggest
+    replaces them. Another agent's pack peers (the industry fit's peers for a segment) are left alone."""
     return [
         p["proposal_id"]
         for p in proposals
         if p.get("decision") is None
+        and p.get("agent_id") == ResearchAgent.agent_id
         and _list_of(p.get("target_path", "")) == "peers"
         and isinstance(p.get("proposed_value"), dict)
         and stored_tier(p["proposed_value"]) == "pack"
