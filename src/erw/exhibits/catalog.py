@@ -1527,6 +1527,63 @@ def _kpi_build(d: ReportData, o: dict[str, Any]) -> Built:
     )
 
 
+# ------------------------------------------------------------------ earnings-call tone (accepted in Stage 2)
+def _call_tone(d: ReportData) -> dict[str, Any] | None:
+    """The latest accepted earnings-call tone summary that has topics (Stage 2
+    ``earnings_call_sentiment``, proposed by erw.services.call_auto and accepted by the analyst)."""
+    calls = [
+        c
+        for c in d.business.get("earnings_call_sentiment") or []
+        if isinstance(c, dict)
+        and len([t for t in c.get("by_topic") or [] if t.get("sentences", 0) >= 2]) >= 2
+    ]
+    return max(calls, key=lambda c: str(c.get("call_date") or "")) if calls else None
+
+
+def _call_applies(d: ReportData) -> str | None:
+    c = _call_tone(d)
+    if not c:
+        return None
+    n = len([t for t in c.get("by_topic") or [] if t.get("sentences", 0) >= 2])
+    source = str(c.get("source") or "the latest call")[:70]
+    return f"earnings-call tone accepted in Stage 2: {n} topics from {source}"
+
+
+def _call_build(d: ReportData, o: dict[str, Any]) -> Built:
+    c = _call_tone(d) or {}
+    topics = [t for t in c.get("by_topic") or [] if t.get("sentences", 0) >= 2][:10]
+    topics = sorted(topics, key=lambda t: float(t.get("tone") or 0.0))
+    names = [str(t["name"])[:34] for t in topics]
+    tones = [float(t.get("tone") or 0.0) for t in topics]
+    fig = go.Figure(
+        go.Bar(
+            x=tones,
+            y=names,
+            orientation="h",
+            marker_color=[S.BLUE if v >= 0 else S.ORANGE for v in tones],
+            text=[f"{v:+.2f} ({t['sentences']})" for v, t in zip(tones, topics, strict=True)],
+            textposition="outside",
+            hovertemplate="%{y}: %{x:+.2f}<extra></extra>",
+        )
+    )
+    S.apply(fig, legend=False, x_title="Net tone (-1 to +1)", height=max(300, 34 * len(names) + 90))
+    span = max([abs(v) for v in tones] + [0.3]) * 1.35
+    fig.update_xaxes(range=[-span, span], zeroline=True, zerolinecolor=S.RULE)
+    best, worst = topics[-1], topics[0]
+    written = "" if c.get("complete") else " (written release, not the full call)"
+    text = (
+        f"Tone was most positive on {best['name']} ({float(best['tone']):+.2f}) and least on "
+        f"{worst['name']} ({float(worst['tone']):+.2f}); overall {float(c.get('tone') or 0):+.2f}"
+    )
+    return Built(
+        fig=fig,
+        takeaway=text,
+        units="net tone = share of positive minus negative wording, by sentence; sentences in brackets",
+        source=f"{c.get('source') or 'Earnings call'}{written}; FinBERT sentence scores (AI-generated)",
+        note="Tone of the wording only: FinBERT does not check facts or compare results with expectations.",
+    )
+
+
 # ------------------------------------------------------------------ risk and events
 RISK_LINE = re.compile(r"^(?P<risk>.+?)\s*\|\s*(?P<p>[1-5])\s*\|\s*(?P<i>[1-5])\s*$")
 
@@ -2214,6 +2271,17 @@ _DEFS: list[ChartDef] = [
         _brokers_applies,
         _brokers_build,
         order=22,
+    ),
+    ChartDef(
+        "call_tone",
+        "Earnings-call tone by topic",
+        "other",
+        ("key debates", "earnings", "thesis", "business") + RISK,
+        "an earnings-call tone summary with topics, accepted in Stage 2",
+        _call_applies,
+        _call_build,
+        default=False,
+        order=30,
     ),
     ChartDef(
         "risk_matrix",

@@ -50,6 +50,42 @@ def _table(points: list[CallPoint]) -> html.Table:
     )
 
 
+def _automatic(ticker: str) -> list[Any]:
+    """The latest call as read automatically for the company's most recent run (erw.services.call_auto):
+    shown whether or not its proposal has been accepted, and labelled as such."""
+    try:
+        from app.components.call_auto_view import _notes, _topic_moves, _trend
+        from erw.services import call_auto
+
+        shown = call_auto.latest_for_ticker(session_factory(), ticker)
+    except Exception:  # noqa: BLE001 - the accepted history below still shows
+        return []
+    if not shown or not shown.get("summary"):
+        return []
+    summary = shown["summary"]
+    kind = "full call transcript" if summary.get("complete") else "written release, not the full call"
+    source: Any = summary.get("source") or "Latest call"
+    if summary.get("url"):
+        source = html.A(source, href=summary["url"], target="_blank", rel="noopener")
+    return [
+        html.Div(
+            [
+                html.Div(["Latest call, read automatically: ", source], className="erw-call-title"),
+                html.Small(
+                    f"{kind} · {summary.get('sentences', 0):,} sentences · {summary.get('model', '')} · "
+                    "AI-generated, shown here before review",
+                    className="erw-muted",
+                ),
+            ],
+            className="mb-3",
+        ),
+        sv.detail(summary),
+        _trend(shown.get("trend") or []),
+        _topic_moves(shown.get("change")),
+        *_notes(shown, summary),
+    ]
+
+
 def section(ticker: str) -> html.Div:
     """The company-page card. Shows an empty state until a call has been accepted."""
     points = company_calls(session_factory(), ticker)
@@ -64,6 +100,9 @@ def section(ticker: str) -> html.Div:
         ],
         className="erw-card-title",
     )
+    auto = _automatic(ticker)
+    if not points and auto:
+        return html.Div([title, *auto], className="erw-card")
     if not points:
         body: list[Any] = [
             html.Div(
@@ -84,6 +123,8 @@ def section(ticker: str) -> html.Div:
     latest = points[-1]
     previous = points[-2] if len(points) > 1 else None
     body = [
+        *auto,
+        html.Div("Accepted in a research run", className="erw-label mt-4") if auto else None,
         html.Div(
             [
                 html.Div(f"Latest call: {latest.label}", className="erw-call-title"),

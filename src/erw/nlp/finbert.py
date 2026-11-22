@@ -60,10 +60,23 @@ class FinBertBackend:
                 raise RuntimeError(
                     "FinBERT needs the 'sentiment' dependency group: run `uv sync` in the repo."
                 ) from exc
+            _limit_threads()
             self._pipe = pipeline(
-                "text-classification", model=self.model_id, top_k=None, truncation=True, max_length=512
+                "text-classification",
+                model=self.model_id,
+                top_k=None,
+                truncation=True,
+                max_length=512,
+                device=-1,  # CPU: the laptop this runs on has no usable GPU memory to spare
             )
         return self._pipe
+
+    def unload(self) -> None:
+        """Drop the model from memory (about 0.5 GB). It is loaded again on the next use."""
+        self._pipe = None
+        import gc
+
+        gc.collect()
 
     def score(self, texts: Sequence[str]) -> list[dict[str, float]]:
         if not texts:
@@ -106,6 +119,18 @@ class FinBertBackend:
             start, end = enc.word_to_chars(0, wid)
             out.append((text[start:end], value))
         return out
+
+
+def _limit_threads() -> None:
+    """Leave half the cores to the app and the browser while a call is scored (``ERW_FINBERT_THREADS``
+    overrides; at most four by default)."""
+    try:
+        import torch
+
+        wanted = int(os.environ.get("ERW_FINBERT_THREADS") or min(4, max(1, (os.cpu_count() or 2) // 2)))
+        torch.set_num_threads(max(1, wanted))
+    except Exception:  # noqa: BLE001 - a tuning step only
+        pass
 
 
 @lru_cache(maxsize=1)

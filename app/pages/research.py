@@ -9,7 +9,7 @@ import dash_bootstrap_components as dbc
 from dash import MATCH, Input, Output, State, ctx, dcc, html, no_update
 from dash.exceptions import PreventUpdate
 
-from app.components import agent_panel, delta, run_box
+from app.components import agent_panel, call_auto_view, delta, run_box
 from app.components.stage_panel import (
     ACTIONS,
     STATUS_LABEL,
@@ -170,6 +170,7 @@ def layout() -> html.Div:
                         is_open=False,
                     ),
                     html.Div(id="research-start-msg", className="erw-msg"),
+                    call_auto_view.status_bar(),
                     html.Small(
                         "Type to find a run, or to start a new one: the company is looked up on SEC EDGAR "
                         "and its brief pre-filled as a draft for you to review.",
@@ -196,6 +197,7 @@ def layout() -> html.Div:
                                 WORK_AREAS[s]() if s in WORK_AREAS else None,
                                 inputs_in_work_area=s in INPUTS_IN_WORK_AREA,
                             ),
+                            *([call_auto_view.strip(s)] if s in call_auto_view.STAGES_SHOWN else []),
                             *([TOOLS[s]()] if s in TOOLS else []),
                         ],
                     )
@@ -401,6 +403,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     stage6_view.register_callbacks(app)
     stage2_business.register_callbacks(app)
     stage2_sentiment.register_callbacks(app)
+    call_auto_view.register_callbacks(app)
 
     @app.callback(
         Output("research-find", "options"),

@@ -159,7 +159,9 @@ def quotes(title: str, items: list[dict[str, Any]]) -> html.Div:
             meta = q.get("speaker", "")
             if q.get("role"):
                 meta += f", {q['role']}"
-            if q.get("section"):
+            if q.get("location"):  # where in the document (erw.nlp.call_analysis)
+                meta += f" · {q['location']}"
+            elif q.get("section"):
                 meta += f" · {'Q&A' if q['section'] == 'qa' else 'Prepared remarks'}"
             why = q.get("why")
             lis.append(
@@ -196,6 +198,37 @@ def _sections(summary: dict[str, Any]) -> list[dict[str, Any]]:
     elif summary.get("outlook_tone") is not None:
         groups.append({"name": "Outlook language", "tone": summary["outlook_tone"], "sentences": ""})
     return groups
+
+
+def _topics(summary: dict[str, Any]) -> list[Any]:
+    """Tone by topic and by who spoke, for summaries that carry them (erw.nlp.call_analysis)."""
+    topics = [
+        {**t, "role": t.get("origin", "")} for t in summary.get("by_topic") or [] if isinstance(t, dict)
+    ]
+    groups = list(summary.get("by_group") or [])
+    if not topics and len(groups) < 2:
+        return []
+    scale = max([abs(float(g.get("tone") or 0)) for g in [*topics, *groups]] + [0.25])
+    cols = []
+    if topics:
+        cols.append(
+            dbc.Col(
+                [
+                    html.Div(
+                        "Tone by topic (the run's drivers, KPIs and industry template)", className="erw-label"
+                    ),
+                    tone_rows(topics, scale),
+                ],
+                lg=7,
+            )
+        )
+    if len(groups) >= 2:
+        cols.append(
+            dbc.Col(
+                [html.Div("Management vs analysts", className="erw-label"), tone_rows(groups, scale)], lg=5
+            )
+        )
+    return [dbc.Row(cols, className="g-4 mt-1")]
 
 
 def detail(
@@ -249,6 +282,7 @@ def detail(
                 ],
                 className="g-4 mt-1",
             ),
+            *_topics(summary),
             dbc.Row(
                 [
                     dbc.Col(

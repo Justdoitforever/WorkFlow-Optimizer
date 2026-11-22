@@ -488,6 +488,11 @@ mark.erw-hl-pos { background: rgba(47, 109, 181, 0.13); box-shadow: inset 0 -2px
 .erw-call-title { font-weight: 600; color: var(--erw-ink); }
 .erw-call-earlier { border-top: 1px solid var(--erw-border); padding: 10px 0; }
 .erw-call-earlier > summary { cursor: pointer; }
+/* the automatic earnings-call card: hidden until a call has been read for the open run */
+.erw-call-auto { margin-top: 14px; }
+.erw-call-auto:has(> .erw-call-body:empty) { display: none; }
+.erw-call-status { margin-top: 6px; min-height: 0; }
+.erw-call-status:empty { display: none; }
 .erw-tile-value.erw-text-positive { color: var(--erw-tone-pos); }
 .erw-tile-value.erw-text-negative { color: var(--erw-tone-neg); }
 
