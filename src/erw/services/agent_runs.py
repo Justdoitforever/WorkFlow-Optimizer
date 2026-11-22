@@ -340,14 +340,15 @@ def bulk_decide(
                 f"{len(risky)} of these are assumptions, judgments or AI drafts. Tick “I have reviewed "
                 "them” to accept them in bulk, or filter to facts only."
             )
-    for p in pending:
-        wf.decide_proposal(
-            run_id,
-            stage,
-            p.proposal_id,
-            decision,
-            reason_code=reason if decision == Decision.REJECTED else None,
-            note=f"bulk {decision.value}",
-        )
+    # One transaction for the whole list (StageWorkflow.decide_proposals): a feedback row and a review
+    # event per proposal, as before, without a full save and re-read of the stage for each of them.
+    wf.decide_proposals(
+        run_id,
+        stage,
+        [p.proposal_id for p in pending],
+        decision,
+        reason_code=reason if decision == Decision.REJECTED else None,
+        note=f"bulk {decision.value}",
+    )
     verb = "Accepted" if decision == Decision.ACCEPTED else "Rejected"
     return f"{verb} {len(pending)} proposal(s)."

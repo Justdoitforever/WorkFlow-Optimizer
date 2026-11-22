@@ -89,10 +89,12 @@ class StageWorkflow:
             row = repo.approved(run_id, stage)
             return repo.to_output(row) if row else None
 
-    def history(self, run_id: str, stage: StageId) -> list[StageOutput]:
+    def history(self, run_id: str, stage: StageId, *, proposals: bool = True) -> list[StageOutput]:
+        """Every version, oldest first. ``proposals=False`` leaves each version's proposals out, for a
+        list that shows only version, status, author, date and note."""
         with self.Session() as s:
             repo = Repository(s)
-            return [repo.to_output(r) for r in repo.versions(run_id, stage)]
+            return [repo.to_output(r, proposals=proposals) for r in repo.versions(run_id, stage)]
 
     def preview_input(self, run_id: str, stage: StageId) -> StageInput:
         """Inherited input a new draft would get now (raises if upstream is not approved)."""
@@ -195,52 +197,94 @@ class StageWorkflow:
         note: str = "",
         minutes_spent: float | None = None,
     ) -> StageOutput:
+        return self.decide_proposals(
+            run_id,
+            stage,
+            [proposal_id],
+            decision,
+            edited_value=edited_value,
+            reason_code=reason_code,
+            note=note,
+            minutes_spent=minutes_spent,
+        )
+
+    def decide_proposals(
+        self,
+        run_id: str,
+        stage: StageId,
+        proposal_ids: list[str],
+        decision: Decision,
+        *,
+        edited_value: Any = None,
+        reason_code: ReasonCode | None = None,
+        note: str = "",
+        notes: dict[str, str] | None = None,
+        minutes_spent: float | None = None,
+    ) -> StageOutput:
+        """The same decision on one or more proposals of the working draft, in the order given.
+
+        One transaction and one read of the draft for the whole list, so "accept all" costs about the same
+        as one decision instead of a full save and re-read of the stage per proposal. Each proposal still
+        gets its own feedback-log row and review event, exactly as if decided one at a time. If any of
+        them cannot be decided (unknown, already decided), nothing is saved. ``notes`` gives a note per
+        proposal id; ``note`` is used for the others."""
+        published: list[ReviewEvent] = []
         with self.Session.begin() as s:
             repo = Repository(s)
             row = repo.latest(run_id, stage)
             if row is None or row.status != Status.DRAFT.value:
                 raise WorkflowError("Proposals are decided on a draft.")
-            prow = repo.proposal_row(row.output_id, proposal_id)
-            if prow is None:
-                raise WorkflowError(f"Unknown proposal {proposal_id}.")
-            if prow.decision is not None:
-                raise WorkflowError("This proposal was already decided.")
             if decision != Decision.ACCEPTED and reason_code is None:
                 reason_code = ReasonCode.OTHER
-            final = prow.proposed_value if decision == Decision.ACCEPTED else edited_value
-            prow.decision = decision.value
-            prow.final_value = final if decision != Decision.REJECTED else None
-            prow.reason_code = reason_code.value if reason_code else None
-            prow.decided_at = utcnow()
-            if decision != Decision.REJECTED:
-                row.payload_json = set_path(row.payload_json, prow.target_path, final)
-                row.evidence_ids = sorted(set(row.evidence_ids) | set(prow.evidence_ids))
-            repo.log_feedback(
-                run_id=run_id,
-                output_id=row.output_id,
-                stage=stage,
-                decision=decision.value,
-                proposal_id=proposal_id,
-                agent_id=prow.agent_id,
-                reason_code=reason_code,
-                minutes_spent=minutes_spent,
-                note=note,
-            )
+            payload = row.payload_json
+            evidence_ids = set(row.evidence_ids)
+            for proposal_id in proposal_ids:
+                prow = repo.proposal_row(row.output_id, proposal_id)
+                if prow is None:
+                    raise WorkflowError(f"Unknown proposal {proposal_id}.")
+                if prow.decision is not None:
+                    raise WorkflowError("This proposal was already decided.")
+                own_note = (notes or {}).get(proposal_id, note)
+                final = prow.proposed_value if decision == Decision.ACCEPTED else edited_value
+                prow.decision = decision.value
+                prow.final_value = final if decision != Decision.REJECTED else None
+                prow.reason_code = reason_code.value if reason_code else None
+                prow.decided_at = utcnow()
+                if decision != Decision.REJECTED:
+                    payload = set_path(payload, prow.target_path, final)
+                    evidence_ids |= set(prow.evidence_ids)
+                repo.log_feedback(
+                    run_id=run_id,
+                    output_id=row.output_id,
+                    stage=stage,
+                    decision=decision.value,
+                    proposal_id=proposal_id,
+                    agent_id=prow.agent_id,
+                    reason_code=reason_code,
+                    minutes_spent=minutes_spent,
+                    note=own_note,
+                )
+                published.append(
+                    ReviewEvent(
+                        run_id=run_id,
+                        stage=stage,
+                        output_id=row.output_id,
+                        action=decision.value,
+                        proposal_id=proposal_id,
+                        agent_id=prow.agent_id,
+                        ai_value=prow.proposed_value,
+                        analyst_value=final,
+                        reason_code=reason_code,
+                        note=own_note,
+                    )
+                )
+            if decision != Decision.REJECTED and proposal_ids:
+                row.payload_json = payload
+                row.evidence_ids = sorted(evidence_ids)
             s.flush()
             out = repo.to_output(row)
-            event = ReviewEvent(
-                run_id=run_id,
-                stage=stage,
-                output_id=row.output_id,
-                action=decision.value,
-                proposal_id=proposal_id,
-                agent_id=prow.agent_id,
-                ai_value=prow.proposed_value,
-                analyst_value=final,
-                reason_code=reason_code,
-                note=note,
-            )
-        events.publish(event)
+        for event in published:
+            events.publish(event)
         return out
 
     # ------------------------------------------------------------------ gate

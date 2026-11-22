@@ -386,10 +386,11 @@ def _register(app, reader: Reader) -> None:  # type: ignore[no-untyped-def]
         Input(sid_("propose"), "n_clicks"),
         State(sid_("store"), "data"),
         State("research-run", "value"),
+        State(pid("agent-open", reader.stage), "data"),
         *compare_state,
         prevent_initial_call=True,
     )
-    def _propose(_n, summary, run_id, compare_idx=None, prior=None):  # type: ignore[no-untyped-def]
+    def _propose(_n, summary, run_id, panel_open, compare_idx=None, prior=None):  # type: ignore[no-untyped-def]
         if not summary:
             return dbc.Alert("Analyze a transcript first.", color="warning"), no_update, no_update
         if not run_id:
@@ -408,7 +409,7 @@ def _register(app, reader: Reader) -> None:  # type: ignore[no-untyped-def]
             color="success",
             duration=8000,
         )
-        return msg, proposals_view(out), gate_view(reader.stage, out, out.payload)
+        return msg, proposals_view(out, panel_open), gate_view(reader.stage, out, out.payload)
 
     if not reader.earnings:
         return

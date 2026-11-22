@@ -325,6 +325,7 @@ def accept_verified(
     props = [p for p in cur.proposals if p.proposal_id in wanted]
     checks = check_all(props, companyfacts)
     accepted, skipped = 0, [i for i in proposal_ids if i not in {p.proposal_id for p in props}]
+    notes: dict[str, str] = {}
     for p in props:
         chk = checks[p.proposal_id]
         if p.decision is not None or not chk.verified:
@@ -332,9 +333,10 @@ def accept_verified(
             continue
         n = len(chk.facts)
         figures = f"{n} figure{'s' if n != 1 else ''}"
-        note = f"{VERIFIED_NOTE} ({figures} equal SEC companyfacts, within rounding)"
-        wf.decide_proposal(run_id, stage, p.proposal_id, Decision.ACCEPTED, note=note)
+        notes[p.proposal_id] = f"{VERIFIED_NOTE} ({figures} equal SEC companyfacts, within rounding)"
         accepted += 1
+    if notes:  # one transaction; each acceptance keeps its own feedback row, note and review event
+        wf.decide_proposals(run_id, stage, list(notes), Decision.ACCEPTED, notes=notes)
     return accepted, skipped
 
 

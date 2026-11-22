@@ -27,7 +27,7 @@ from __future__ import annotations
 from typing import Any
 
 import dash_bootstrap_components as dbc
-from dash import dcc, html
+from dash import dcc, html, set_props
 
 from app.components.stage_info import info_pills
 from erw.domain.models import ClaimType, StageId, StageOutput, Status
@@ -228,6 +228,9 @@ def panel(stage: StageId, work_area: Any = None, inputs_in_work_area: bool = Fal
         dcc.Store(id=pid("agent-open", stage), data=False, storage_type="session"),
         # The run this panel was last drawn for (app/pages/research.py): its buttons act on that run only.
         dcc.Store(id=pid("shown-run", stage), data=None),
+        # Signature of the proposal list the browser shows, so a decision sends only what changed in it
+        # (app/components/delta.py). Every callback that writes pid("proposals") writes this too.
+        dcc.Store(id=pid("sent", stage), data=None),
     ]
     head = html.Div(head_children, className="erw-card erw-stage-card")
 
@@ -362,10 +365,21 @@ def _evidence_cell(evidence: list[Any]) -> Any:
     return items
 
 
-def proposals_view(current: StageOutput | None) -> Any:
-    """Proposal cards with Accept / Edit / Reject (app/components/agent_panel.py), pending first view."""
+def proposals_view(current: StageOutput | None, panel_open: Any = True) -> Any:
+    """Proposal cards with Accept / Edit / Reject (app/components/agent_panel.py), pending first view.
+
+    For a callback that writes the whole list into ``pid("proposals")``: pass it the stage's
+    ``pid("agent-open")`` as ``panel_open``, since the cards are not drawn while the agent panel is closed.
+    It also clears the list's signature (``pid("sent")``), so the next decision is not sent as a
+    difference from an older list."""
     from app.components import agent_panel  # late: agent_panel imports this module
     from erw.services.agent_runs import Filters
 
     stage = current.stage if current is not None else StageId.BRIEF
+    try:
+        set_props(pid("sent", stage), {"data": None})
+    except Exception:  # noqa: BLE001 - not inside a callback (a test, a script): nothing to clear
+        pass
+    if not panel_open:
+        return [agent_panel.closed_list()]
     return agent_panel.proposal_cards(stage, current, Filters())

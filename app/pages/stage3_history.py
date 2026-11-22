@@ -1152,9 +1152,10 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         State(f"{P}-import", "filename"),
         State("research-run", "value"),
         State(payload, "value"),
+        State(pid("agent-open", STAGE), "data"),
         prevent_initial_call=True,
     )
-    def _import(contents, docs_clicks, filename, run_id, payload_text):  # type: ignore[no-untyped-def]
+    def _import(contents, docs_clicks, filename, run_id, payload_text, panel_open):  # type: ignore[no-untyped-def]
         from app.services import workflow
         from erw.services import WorkflowError
 
@@ -1186,7 +1187,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         return (
             msg,
             json.dumps(new_payload, indent=2, default=str),
-            proposals_view(cur),
+            proposals_view(cur, panel_open),
             gate_view(STAGE, cur, new_payload),
         )
 

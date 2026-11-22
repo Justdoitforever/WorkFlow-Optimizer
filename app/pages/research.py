@@ -9,7 +9,7 @@ import dash_bootstrap_components as dbc
 from dash import MATCH, Input, Output, State, ctx, dcc, html, no_update
 from dash.exceptions import PreventUpdate
 
-from app.components import agent_panel, run_box
+from app.components import agent_panel, delta, run_box
 from app.components.stage_panel import (
     ACTIONS,
     STATUS_LABEL,
@@ -53,6 +53,18 @@ STAGE_ACTIONS = [a for a in ACTIONS if a not in agent_panel.REPLACED] + agent_pa
 # Stage tools shown under a stage's workspace (they feed the agent panel as proposals).
 TOOLS = {StageId.BUSINESS: stage2_sentiment.card, StageId.HISTORY: stage2_sentiment.earnings_card}
 
+
+# Stages whose work area lists pending suggestions (Accept / Reject on each row): it is redrawn from the
+# payload box, so a rejection, which leaves the payload as it was, must still reach it.
+SHOWS_PENDING = {StageId.BUSINESS}
+# What a decision on proposals can change, and what it cannot. A decision is made on the open draft: it
+# writes the proposal, the payload (accept, edit) and the feedback log. It never adds a version, changes
+# what the stage inherits, adds an input or runs the agent, so those five parts of the panel are left as
+# they are instead of being rebuilt and resent, which set off the inherited view, the key questions and
+# the version comparison again on every click.
+DECISIONS = ("accept", "reject", "edit", "accept-verified", "bulk-accept", "bulk-reject")
+UNTOUCHED_BY_DECISION = (2, 4, 6, 8, 10)  # inherited, inputs added, versions, agent's last run, field filter
+PAYLOAD, PROPOSALS = 3, 5  # positions in ``_render``'s result
 
 STALE_PANEL = (
     "This stage was still showing another run. It is refreshed now: check it, then repeat the action."
@@ -268,9 +280,39 @@ def _parse(text: str | None, what: str) -> Any:
         raise WorkflowError(f"{what} is not valid JSON: {exc}") from exc
 
 
+def decided_only(kind: str | None, tick: Any, failed: bool = False) -> str | None:
+    """The decision ("accept", "reject", ...) when all that happened is a recorded decision on proposals,
+    else None (anything else, or a decision that failed, redraws the whole panel)."""
+    if failed:
+        return None
+    if kind in ("bulk-accept", "bulk-reject"):
+        return kind
+    if kind == "agent-tick" and tick and tick.get("ok") and tick.get("act") in DECISIONS:
+        return str(tick["act"])
+    return None
+
+
+def lean(stage: StageId, result: tuple[Any, ...], decision: str | None) -> tuple[Any, ...]:
+    """``_render``'s result with the parts a decision cannot change left as they are in the browser."""
+    if decision is None:
+        return result
+    out = list(result)
+    for i in UNTOUCHED_BY_DECISION:
+        out[i] = no_update
+    if decision in ("reject", "bulk-reject") and stage not in SHOWS_PENDING:
+        out[PAYLOAD] = no_update  # a rejection leaves the payload alone: the stage's form is not re-synced
+    return tuple(out)
+
+
 def _render(
-    stage: StageId, run_id: str | None, msg: Any = "", filters: agent_runs.Filters | None = None
+    stage: StageId,
+    run_id: str | None,
+    msg: Any = "",
+    filters: agent_runs.Filters | None = None,
+    decision: str | None = None,
 ) -> tuple[Any, ...]:
+    """Everything the stage panel shows. ``decision``: only a decision on proposals was recorded
+    (``decided_only``), so the parts it cannot change are not rebuilt (``lean``)."""
     filters = filters or agent_runs.Filters()
     if not run_id:
         return (
@@ -297,6 +339,25 @@ def _render(
             stage_input = None
             msg = msg or dbc.Alert(str(exc), color="secondary")
         payload = STAGES[stage].empty_payload()
+    if decision is not None and current is not None:
+        skip: Any = no_update
+        return lean(
+            stage,
+            (
+                status_view(current.status.value, current),
+                msg,
+                skip,
+                json.dumps(payload, indent=2, default=str),
+                skip,
+                agent_panel.proposal_cards(stage, current, filters, wf),
+                skip,
+                gate_view(stage, current, payload),
+                skip,
+                agent_panel.learn_view(wf, stage),
+                skip,
+            ),
+            decision,
+        )
     inherited = json.dumps(stage_input.inherited, indent=2, default=str) if stage_input else ""
     uins = [
         html.Li([html.Span(u.kind, className="erw-claim erw-claim-ai_generated me-2"), str(u.content)[:200]])
@@ -313,7 +374,7 @@ def _render(
                 f" {v.author} · {v.created_at:%Y-%m-%d %H:%M} {v.note}",
             ]
         )
-        for v in wf.history(run_id, stage)
+        for v in wf.history(run_id, stage, proposals=False)  # the list shows no proposals
     ]
     return (
         status_view(wf.status(run_id, stage), current),
@@ -378,6 +439,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Output(pid("agent-learn", MATCH), "children"),
         Output(pid("flt-field", MATCH), "options"),
         Output(pid("shown-run", MATCH), "data"),
+        Output(pid("sent", MATCH), "data"),
         *[Input(pid(a, MATCH), "n_clicks") for a in STAGE_ACTIONS],
         Input("research-run", "value"),
         Input("research-stage-tabs", "value"),
@@ -395,9 +457,20 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         State(pid("bulk-confirm", MATCH), "value"),
         State(pid("payload", MATCH), "id"),
         State(pid("shown-run", MATCH), "data"),
+        State(pid("sent", MATCH), "data"),
+        State(pid("agent-open", MATCH), "data"),
     )
     def _stage(*args):  # type: ignore[no-untyped-def]
-        *args, shown_run = args
+        *args, shown_run, sent, panel_open = args
+
+        def send(result: tuple[Any, ...]) -> tuple[Any, ...]:
+            # The proposal list goes out as the difference from what the browser shows, and is not drawn
+            # at all while the agent panel is closed (agent_panel.list_for, app/components/delta.py).
+            out = list(result)
+            cards = out[PROPOSALS] if panel_open else agent_panel.closed_list()
+            out[PROPOSALS], sig = delta.changes(sent, cards if isinstance(cards, list) else [cards])
+            return *out, drawn, sig
+
         n = len(STAGE_ACTIONS)
         run_id, _tab, tick, f_type, f_field, f_status, f_missing = args[n : n + 7]
         (
@@ -425,15 +498,17 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
                 color="success" if tick.get("ok") else "danger",
                 duration=6000 if tick.get("ok") else None,
             )
-            return *_render(stage, run_id, alert, filters), drawn
+            decision = decided_only(kind, tick)
+            return send(_render(stage, run_id, alert, filters, decision))
         action = kind if kind in STAGE_ACTIONS else None
         if not run_id or action is None:
-            return *_render(stage, run_id, filters=filters), drawn
+            return send(_render(stage, run_id, filters=filters))
         if shown_run != run_id:
             # The panel was still drawn for another run (clicked in the instant before it refreshed):
             # never apply its buttons or its output text to this run.
-            return *_render(stage, run_id, dbc.Alert(STALE_PANEL, color="warning"), filters), drawn
+            return send(_render(stage, run_id, dbc.Alert(STALE_PANEL, color="warning"), filters))
         wf = workflow()
+        failed = False
         try:
             msg = _do(
                 wf,
@@ -451,8 +526,8 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             )
             alert = dbc.Alert(msg, color="success", duration=6000)
         except WorkflowError as exc:
-            alert = dbc.Alert(str(exc), color="danger")
-        return *_render(stage, run_id, alert, filters), drawn
+            alert, failed = dbc.Alert(str(exc), color="danger"), True
+        return send(_render(stage, run_id, alert, filters, decided_only(action, None, failed)))
 
 
 def _do(

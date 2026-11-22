@@ -21,9 +21,15 @@ pending list is grouped into "Needs your judgment", "Check numbers", "Low impact
 most material first; keys j / k move, a accepts, r rejects (1-5 picks the reason), e edits
 (app/assets/review_keys.js).
 
-Row decisions write ``pid("agent-tick", stage)``; the stage callback in app/pages/research.py listens to
-it and re-renders the stage, so payload, gate and proposals stay in step. Decisions go through
-``StageWorkflow.decide_proposal`` (feedback log and review events unchanged).
+Row decisions go through ``StageWorkflow.decide_proposal`` (feedback log and review events unchanged).
+The row callback sends the list back without the decided card and writes ``pid("agent-tick", stage)``;
+the stage callback in app/pages/research.py listens to that and brings the payload, the gate and the
+message in step.
+
+Speed (docs/perf/README.md, "Accept, Reject and Remove"): the cards are on the page only while the panel
+is open (``list_for``, ``_draw_list``), and the list is sent as the difference from what the browser
+shows (app/components/delta.py; its signature is kept in ``pid("sent", stage)``). The clicked card shows
+"saving" at once (app/assets/decide.js).
 """
 
 from __future__ import annotations
@@ -34,6 +40,7 @@ from typing import Any
 import dash_bootstrap_components as dbc
 from dash import ALL, MATCH, Input, Output, State, ctx, dcc, html, no_update
 
+from app.components import delta
 from app.components.stage_panel import CLAIM_LABEL, pid
 from erw.agents.llm import DisabledProvider, provider
 from erw.domain.models import ClaimType, Decision, Proposal, ReasonCode, StageId, StageOutput
@@ -586,6 +593,7 @@ def card(
                     className="erw-ap-note",
                 ),
             ],
+            # app/assets/decide.js marks this holder "saving" the moment a decision is clicked
             className="erw-ap-actions",
         )
     return html.Div(
@@ -702,6 +710,23 @@ def proposal_cards(stage: StageId, current: StageOutput | None, f: ar.Filters, w
         out.append(html.Div("Decided", className="erw-ap-decided-title") if len(out) > 1 else None)
         out += [card(stage, p, current.payload, checks.get(p.proposal_id)) for p in decided]
     return out
+
+
+def closed_list() -> Any:
+    """What the proposal list holds while the agent panel is closed: nothing to draw. The cards are drawn
+    when the panel opens (``_draw_list``). A closed panel's cards were about half of everything the page
+    had on screen, and the browser re-checks every component on screen after every action."""
+    return html.Div(className="erw-ap-closed")
+
+
+def list_for(
+    stage: StageId, current: StageOutput | None, f: ar.Filters, wf: Any, is_open: Any, sent: Any
+) -> tuple[Any, str]:
+    """(what to send for ``pid("proposals")``, the signature for ``pid("sent")``): the cards when the panel
+    is open, as the difference from what the browser shows (app/components/delta.py); the empty holder
+    when it is closed. Every callback that writes the list goes through here."""
+    children = proposal_cards(stage, current, f, wf) if is_open else closed_list()
+    return delta.changes(sent, children if isinstance(children, list) else [children])
 
 
 def verified_summary(current: StageOutput, props: list[Proposal], checks: dict[str, vf.ProposalCheck]) -> Any:
@@ -833,18 +858,26 @@ def learn_view(wf: Any, stage: StageId) -> Any:
 def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     from app.services import workflow  # late: opens the database
 
+    filter_states = [State(pid(f"flt-{k}", MATCH), "value") for k in ("type", "field", "status", "missing")]
+
     @app.callback(
         Output(pid("agent-tick", MATCH), "data"),
+        Output(pid("proposals", MATCH), "children", allow_duplicate=True),
+        Output(pid("sent", MATCH), "data", allow_duplicate=True),
         Input({"type": "prop-act", "stage": MATCH, "pid": ALL, "act": ALL, "arg": ALL}, "n_clicks"),
         State({"type": "prop-edit", "stage": MATCH, "pid": ALL, "k": ALL}, "value"),
         State({"type": "prop-note", "stage": MATCH, "pid": ALL}, "value"),
         State("research-run", "value"),
+        *filter_states,
+        State(pid("agent-open", MATCH), "data"),
+        State(pid("sent", MATCH), "data"),
         prevent_initial_call=True,
     )
-    def _row(_clicks, _edits, _notes, run_id):  # type: ignore[no-untyped-def]
+    def _row(_clicks, _edits, _notes, run_id, *more):  # type: ignore[no-untyped-def]
+        *flt, panel_open, sent = more
         trig = ctx.triggered_id
         if not isinstance(trig, dict) or not ctx.triggered or not ctx.triggered[0].get("value") or not run_id:
-            return no_update
+            return no_update, no_update, no_update
         stage, sid, act, arg = StageId(trig["stage"]), trig["pid"], trig["act"], trig["arg"]
         edit_fields = {s["id"]["k"]: s.get("value") for s in ctx.states_list[0] if s["id"]["pid"] == sid}
         note = next((s.get("value") or "" for s in ctx.states_list[1] if s["id"]["pid"] == sid), "")
@@ -855,16 +888,16 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             if prop is None:
                 raise WorkflowError("That proposal is no longer on the draft.")
             if act == "accept":
-                wf.decide_proposal(run_id, stage, sid, Decision.ACCEPTED, note=note)
+                out = wf.decide_proposal(run_id, stage, sid, Decision.ACCEPTED, note=note)
                 msg = f"Accepted {prop.target_path}."
             elif act == "reject":
-                wf.decide_proposal(
+                out = wf.decide_proposal(
                     run_id, stage, sid, Decision.REJECTED, reason_code=ReasonCode(arg or "other"), note=note
                 )
                 msg = f"Rejected {prop.target_path} ({ar.REASON_LABELS.get(arg, arg)})."
             else:
                 value = edited_value(prop.proposed_value, edit_fields)
-                wf.decide_proposal(
+                out = wf.decide_proposal(
                     run_id,
                     stage,
                     sid,
@@ -874,9 +907,32 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
                     note=note,
                 )
                 msg = f"Saved your edit of {prop.target_path}."
-            return {"ok": True, "msg": msg, "n": ctx.triggered[0]["value"], "pid": sid, "act": act}
+            # The list without the decided card goes back in this same answer, so the card leaves one
+            # round trip after the click; the tick then has the stage callback bring the payload, the
+            # gate and the message in step (app/pages/research.py), with nothing left to change here.
+            cards, sig = list_for(stage, out, filters_from(*flt), wf, panel_open, sent)
+            tick = {"ok": True, "msg": msg, "n": ctx.triggered[0]["value"], "pid": sid, "act": act}
+            return tick, cards, sig
         except (WorkflowError, ValueError) as exc:
-            return {"ok": False, "msg": str(exc), "pid": sid, "act": act}
+            return {"ok": False, "msg": str(exc), "pid": sid, "act": act}, no_update, no_update
+
+    @app.callback(
+        Output(pid("proposals", MATCH), "children", allow_duplicate=True),
+        Output(pid("sent", MATCH), "data", allow_duplicate=True),
+        Input(pid("agent-open", MATCH), "data"),
+        State("research-run", "value"),
+        *filter_states,
+        State(pid("sent", MATCH), "data"),
+        State(pid("proposals", MATCH), "id"),
+        prevent_initial_call=True,
+    )
+    def _draw_list(is_open, run_id, *more):  # type: ignore[no-untyped-def]
+        """The panel was opened or closed: draw its cards, or take them off the page."""
+        *flt, sent, proposals_id = more
+        stage = StageId(int(proposals_id["stage"]))
+        wf = workflow()
+        cur = wf.current(run_id, stage) if run_id and is_open else None
+        return list_for(stage, cur, filters_from(*flt), wf, is_open, sent)
 
     @app.callback(
         Output({"type": "prop-editor", "stage": MATCH, "pid": MATCH}, "children"),

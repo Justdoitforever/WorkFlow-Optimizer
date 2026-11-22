@@ -113,12 +113,21 @@ class Repository:
     def proposal_row(self, output_id: str, proposal_id: str) -> ProposalRow | None:
         return self.s.get(ProposalRow, (output_id, proposal_id))
 
-    def _to_proposal(self, r: ProposalRow) -> Proposal:
-        evidence = [
-            Evidence.model_validate(e, from_attributes=True)
-            for e in (self.s.get(EvidenceRow, eid) for eid in r.evidence_ids)
-            if e is not None
-        ]
+    def _evidence(self, rows: list[ProposalRow]) -> dict[str, Evidence]:
+        """Every evidence item the given proposals cite, read in one query per 500 ids. Reading them one
+        by one made each read of a stage cost a query per citation (hundreds for a filing-heavy stage)."""
+        ids = list(dict.fromkeys(eid for r in rows for eid in r.evidence_ids))
+        found: dict[str, Evidence] = {}
+        for i in range(0, len(ids), 500):
+            q = select(EvidenceRow).where(EvidenceRow.evidence_id.in_(ids[i : i + 500]))
+            for e in self.s.scalars(q):
+                found[e.evidence_id] = Evidence.model_validate(e, from_attributes=True)
+        return found
+
+    def _to_proposal(self, r: ProposalRow, found: dict[str, Evidence] | None = None) -> Proposal:
+        if found is None:
+            found = self._evidence([r])
+        evidence = [found[eid].model_copy() for eid in r.evidence_ids if eid in found]
         return Proposal(
             proposal_id=r.proposal_id,
             agent_id=r.agent_id,
@@ -140,7 +149,11 @@ class Repository:
             raise KeyError(output_id)
         return row
 
-    def to_output(self, row: StageOutputRow) -> StageOutput:
+    def to_output(self, row: StageOutputRow, *, proposals: bool = True) -> StageOutput:
+        """The domain model of a version. ``proposals=False`` leaves its proposals out (a list of versions
+        that shows only number, status, author and note has no use for them)."""
+        prows = self._proposal_rows(row.output_id) if proposals else []
+        found = self._evidence(prows)
         return StageOutput(
             output_id=row.output_id,
             run_id=row.run_id,
@@ -151,7 +164,7 @@ class Repository:
             input=StageInput.model_validate(row.input_json),
             parent_output_ids=list(row.parent_output_ids),
             evidence_ids=list(row.evidence_ids),
-            proposals=[self._to_proposal(p) for p in self._proposal_rows(row.output_id)],
+            proposals=[self._to_proposal(p, found) for p in prows],
             author=row.author,
             note=row.note,
             approved_by=row.approved_by,
@@ -171,12 +184,28 @@ class Repository:
         return list(self.s.scalars(q))
 
     def latest(self, run_id: str, stage: StageId) -> StageOutputRow | None:
-        rows = self.versions(run_id, stage)
-        return rows[-1] if rows else None
+        # Only the newest version is read: loading every version (payload and inputs included) to take
+        # the last one made each read and each decision slower with every version a stage had.
+        q = (
+            select(StageOutputRow)
+            .where(StageOutputRow.run_id == run_id, StageOutputRow.stage == int(stage))
+            .order_by(StageOutputRow.version.desc())
+            .limit(1)
+        )
+        return self.s.scalars(q).first()
 
     def approved(self, run_id: str, stage: StageId) -> StageOutputRow | None:
-        rows = [r for r in self.versions(run_id, stage) if r.status == Status.APPROVED]
-        return rows[-1] if rows else None
+        q = (
+            select(StageOutputRow)
+            .where(
+                StageOutputRow.run_id == run_id,
+                StageOutputRow.stage == int(stage),
+                StageOutputRow.status == Status.APPROVED.value,
+            )
+            .order_by(StageOutputRow.version.desc())
+            .limit(1)
+        )
+        return self.s.scalars(q).first()
 
     def live_rows(self, run_id: str) -> list[StageOutputRow]:
         q = select(StageOutputRow).where(

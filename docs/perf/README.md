@@ -117,6 +117,90 @@ So: a small gain when opening a run, none on first load, and two more callbacks 
 time left is the visible stage's own content, not background refreshes. What it did fix is documents
 carrying over between stages without a reload.
 
+## Accept, Reject and Remove (third pass, 2026-11-21)
+
+Measured the same way (port 8067, a copy of the database, headless Chrome), on the ADBE run's Stage 2
+(34 proposals, 30 pending) and the NVDA run's Stage 3 (56 proposals holding 1,282 figures).
+
+### What one click used to do
+
+- **It resent and redrew two whole lists.** One Accept on a Stage 2 row sent back the agent panel's whole
+  proposal list (220 KB, about 1,500 components, drawn even though the panel was closed) and then, in a
+  second round trip, all four sections (130 KB). Seven callbacks in all.
+- **A decision in the agent panel redrew the whole stage panel**: 13 callbacks, including the inherited
+  view, the key questions and the version comparison, none of which a decision can change.
+- **Every read of a stage loaded all its versions and one database row per citation.** A decision on
+  Stage 3 took 100 ms on the server, and "Accept all" did a full save and re-read of the stage per
+  proposal: 6.7 s for 53.
+- **The browser's own cost per update grows with what is on screen.** A CPU profile of one click showed
+  Dash re-checking every mounted component after every update, so the hidden cards made each of the
+  seven callbacks slower.
+
+### What changed
+
+| Change | Where |
+|---|---|
+| Only the newest version of a stage is read; evidence is read in one query, not one per citation. | `erw/services/repository.py` |
+| Bulk accept, bulk reject and "Accept verified" are one transaction (`StageWorkflow.decide_proposals`); each proposal keeps its own feedback row and review event. | `erw/services/approvals.py`, `agent_runs.py`, `verify.py` |
+| The browser is sent only what changed in a list (one card out, one row moved, a count), as a `dash.Patch` computed against the list it was last sent. | `app/components/delta.py` |
+| The agent panel's cards are drawn only while the panel is open. | `agent_panel.list_for`, `_draw_list` |
+| The changed row or card comes back in the first answer, not the second. | Stage 2 `_act`, agent panel `_row` |
+| A decision no longer rebuilds the inherited view, inputs list, version list, agent's last run or field filter; a rejection outside Stage 2 leaves the payload box (and so the stage's form) alone. | `research.lean`, `research.decided_only` |
+| The clicked row shows "Accepted · saving…" at once, in plain JavaScript. | `app/assets/decide.js` |
+
+### Before and after
+
+Seconds from the click until the row or card has changed on screen.
+
+| Action | Before | After |
+|---|---:|---:|
+| Stage 2 row: Accept | 1.6 to 2.1 (4.9 the first time) | 0.5 to 0.7 |
+| Stage 2 row: Reject | 1.8 | 0.5 |
+| Stage 2 row: Remove | 1.6 | 0.7 |
+| Agent panel card: Accept or Reject | 0.95 to 1.05 | 0.75 to 1.0 |
+| "Accept all shown", 18 proposals (Stage 2) | not measured | 0.6 |
+| "Accept all shown", 53 proposals (Stage 3) | over 6.7 (server alone) | 1.7 |
+| Callbacks per Stage 2 row click | 7 | 6 |
+| Callbacks per agent panel decision | 13 | 8 |
+| Sent back per Stage 2 row click | 360 KB | 6 KB |
+| Server, one decision, Stage 3 | 103 ms | 38 ms |
+| Server, read a stage, Stage 3 | 104 ms | 25 ms |
+| Server, "Accept all" 53, Stage 3 | 6,726 ms | 195 ms |
+| Opening the agent panel (Stage 2) | 0.13 | 1.1 to 1.4 |
+
+The last row is the cost: the cards are now drawn when the panel is opened instead of with the stage, so
+opening it takes about a second. In exchange every action with the panel closed has half as much on
+screen to re-check.
+
+### What did not change
+
+A decision is saved the moment the click reaches the server, through `StageWorkflow.decide_proposal` as
+before (feedback log, review events, evidence). Nothing was made lazy on the write side: there is no
+deferred save, recompute or stale marking, so the next stage reads accepted inputs exactly as before.
+Checked in the browser on both runs: after a series of Accept, Reject, Remove and agent-panel decisions
+the page is identical to a fresh reload; after approving Stage 2, the Stage 3 draft inherits exactly the
+approved output. `tests/unit/perf/test_accept_speed.py` covers persistence, carry-over to the next stage,
+stale marking, one feedback row per proposal in bulk, the number of queries per read, and that a patch
+always produces exactly the new list.
+
+### Rules of thumb from this pass
+
+- **Do not add a pattern-matching callback per row.** A clientside `MATCH` callback on each of 60 rows
+  (tried here for the click feedback) made opening Stage 2 take 8 s instead of 2. Per-row behaviour that
+  needs no data belongs in a plain script (`decide.js`).
+- **Keep what is not on screen off the page.** Hidden components still cost on every update.
+- **A callback that writes a list sent as differences must write its signature too**
+  (`pid("sent")` for the proposal list, `s2-sent` for the Stage 2 sections), or go through
+  `stage_panel.proposals_view`, which clears it.
+
+### Left
+
+- A decision with the agent panel open is still 0.75 to 1.0 s: the first round trip takes 0.5 s in the
+  browser although the server answers in under 50 ms, because the callback listens to every button of
+  every card. The "saving" mark covers the wait.
+- Five small follow-up callbacks still run after each decision (counts on the Agent button and stage
+  tabs, "Accept verified", the table editor's field list, the sections' no-change check).
+
 ## Left for later
 
 - **First load is still 5 to 9 s and opening another run about 10 s.** Most of what is left is the stage

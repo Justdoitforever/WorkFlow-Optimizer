@@ -24,8 +24,9 @@ from typing import Any
 import dash_bootstrap_components as dbc
 from dash import ALL, MATCH, ClientsideFunction, Input, Output, State, ctx, dcc, html, no_update
 
+from app.components import agent_panel, delta
 from app.components.industry_fit import fit_card
-from app.components.stage_panel import gate_view, inputs_card, pid, proposals_view
+from app.components.stage_panel import gate_view, inputs_card, pid
 from app.services import workflow
 from erw.agents import stage2_research  # noqa: F401  (registers the Stage 2 research agent)
 from erw.agents.base import AgentContext
@@ -337,7 +338,9 @@ def _item_row(sec: str, e: dict[str, Any]) -> html.Div:
                     html.Div(item_name(lst, item), className="erw-s2-name"),
                     *_badges(lst, item, e["status"]),
                     html.Span(className="erw-spacer"),
-                    *actions,
+                    # The buttons sit in a holder that app/assets/decide.js marks "saving" the moment one
+                    # is clicked, so the row answers at once while the server records the decision.
+                    *([html.Div(actions, className=ACTS_CLASS)] if actions else []),
                 ],
                 className="erw-s2-head",
             ),
@@ -347,6 +350,9 @@ def _item_row(sec: str, e: dict[str, Any]) -> html.Div:
         id=f"s2item-{item.get('item_id', '')}",
         className="erw-s2-item" + (" erw-s2-item-pending" if e["status"] == "pending" else ""),
     )
+
+
+ACTS_CLASS = "erw-s2-acts"
 
 
 def _source_row(sec: str, entry: dict[str, Any]) -> html.Div:
@@ -576,6 +582,9 @@ def work_area() -> html.Div:
             ),
             dcc.Loading(html.Div(id=sid("msg")), type="dot"),
             dcc.Store(id=sid("tick"), data=0),
+            # Signatures of the two section lists the browser shows: a decision then sends only the rows
+            # that changed (app/components/delta.py). None: the next redraw sends the lists whole.
+            dcc.Store(id=sid("sent"), data=None),
             html.Div(id=sid("sections-peers"), children=render_sections({}, [])[:1]),
             research_inputs(),
             html.Div(id=sid("sections"), children=render_sections({}, [])[1:]),
@@ -610,13 +619,18 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     @app.callback(
         Output(sid("sections-peers"), "children"),
         Output(sid("sections"), "children"),
+        Output(sid("sent"), "data"),
         Input(payload_id, "value"),
         Input(sid("tick"), "data"),
         State("research-run", "value"),
+        State(sid("sent"), "data"),
     )
-    def _render(payload_text, _tick, run_id):  # type: ignore[no-untyped-def]
+    def _render(payload_text, _tick, run_id, sent):  # type: ignore[no-untyped-def]
         cards = render_sections(_payload(payload_text) or {}, _proposals(run_id))
-        return cards[:1], cards[1:]
+        sent = sent if isinstance(sent, dict) else {}
+        peers, peers_sig = delta.changes(sent.get("peers"), cards[:1])
+        rest, rest_sig = delta.changes(sent.get("rest"), cards[1:])
+        return peers, rest, {"peers": peers_sig, "rest": rest_sig}
 
     @app.callback(
         Output(pid("uin-text", STAGE), "value"),
@@ -653,6 +667,10 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Output(sid("tick"), "data"),
         Output(pid("proposals", STAGE), "children", allow_duplicate=True),
         Output(pid("gate", STAGE), "children", allow_duplicate=True),
+        Output(pid("sent", STAGE), "data", allow_duplicate=True),
+        Output(sid("sent"), "data", allow_duplicate=True),
+        Output(sid("sections-peers"), "children", allow_duplicate=True),
+        Output(sid("sections"), "children", allow_duplicate=True),
         Input(sid("suggest"), "n_clicks"),
         Input({"type": sid("decide"), "proposal": ALL, "d": ALL}, "n_clicks"),
         Input({"type": sid("remove"), "item": ALL}, "n_clicks"),
@@ -663,22 +681,32 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         State(sid("peer-name"), "value"),
         State(sid("peer-reason"), "value"),
         State(sid("tick"), "data"),
+        State(pid("sent", STAGE), "data"),
+        State(pid("flt-type", STAGE), "value"),
+        State(pid("flt-field", STAGE), "value"),
+        State(pid("flt-status", STAGE), "value"),
+        State(pid("flt-missing", STAGE), "value"),
+        State(pid("agent-open", STAGE), "data"),
+        State(sid("sent"), "data"),
         prevent_initial_call=True,
     )
-    def _act(_s, _d, _r, _a, run_id, payload_text, ticker, name, reason, tick):  # type: ignore[no-untyped-def]
+    def _act(_s, _d, _r, _a, run_id, payload_text, ticker, name, reason, tick, sent, *more):  # type: ignore[no-untyped-def]
+        *flt, panel_open, rows_sent = more
         trig = ctx.triggered_id
+        keep = no_update
         if not ctx.triggered or not ctx.triggered[0].get("value"):
-            return no_update, no_update, no_update, no_update, no_update  # new buttons rendering, not a click
+            return (keep,) * 9  # new buttons rendering, not a click
+
+        def failed(text: str, color: str) -> tuple[Any, ...]:
+            # Nothing was saved: only the message changes (the browser's "saving" mark on the clicked row
+            # clears itself when the page is idle again, app/assets/decide.js).
+            return keep, _alert(text, color), keep, keep, keep, keep, keep, keep, keep
+
         if not run_id:
-            return (
-                no_update,
-                _alert("Start or select a run first.", "warning"),
-                no_update,
-                no_update,
-                no_update,
-            )
+            return failed("Start or select a run first.", "warning")
         wf = workflow()
         payload = _payload(payload_text)
+        cur: Any = None
         try:
             if payload is None:
                 raise WorkflowError("The stage output JSON is not valid; fix it under Advanced first.")
@@ -699,7 +727,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             elif isinstance(trig, dict) and trig.get("type") == sid("decide"):
                 wf.update_draft(run_id, STAGE, payload)
                 decision = Decision(trig["d"])
-                wf.decide_proposal(
+                cur = wf.decide_proposal(
                     run_id,
                     STAGE,
                     trig["proposal"],
@@ -710,7 +738,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
                     "Accepted into the stage output." if decision == Decision.ACCEPTED else "Rejected."
                 )
             elif isinstance(trig, dict) and trig.get("type") == sid("remove"):
-                wf.update_draft(run_id, STAGE, remove_item(payload, trig["item"]))
+                cur = wf.update_draft(run_id, STAGE, remove_item(payload, trig["item"]))
                 msg = _alert("Removed from the peer set.")
             elif trig == sid("peer-add"):
                 sec_url = ""
@@ -725,22 +753,38 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
                         )
                 except Exception:  # noqa: BLE001 - EDGAR is optional for a user-added peer
                     pass
-                wf.update_draft(
+                cur = wf.update_draft(
                     run_id, STAGE, add_peer(payload, ticker or "", name or "", reason or "", sec_url)
                 )
                 msg = _alert(f"Added {(ticker or '').upper()} to the peer set.")
             else:
-                return no_update, no_update, no_update, no_update, no_update
+                return (keep,) * 9
         except WorkflowError as exc:
-            return no_update, _alert(str(exc), "danger"), no_update, no_update, no_update
-        cur = wf.current(run_id, STAGE)
+            return failed(str(exc), "danger")
+        if cur is None:  # Suggest: proposals were added after the draft was read
+            cur = wf.current(run_id, STAGE)
         new_payload = cur.payload if cur else payload
+        # The agent panel's list as the stage callback draws it (same filters; not drawn while the panel
+        # is closed), and the sections, both sent as the difference from what the browser shows. The
+        # sections come back in this same answer, so the row changes one round trip after the click;
+        # ``_render`` then runs for the new payload text and finds nothing left to change.
+        cards, sig = agent_panel.list_for(STAGE, cur, agent_panel.filters_from(*flt), wf, panel_open, sent)
+        sections = render_sections(
+            new_payload, [p.model_dump(mode="json") for p in cur.proposals] if cur else []
+        )
+        rows_sent = rows_sent if isinstance(rows_sent, dict) else {}
+        peers, peers_sig = delta.changes(rows_sent.get("peers"), sections[:1])
+        rest, rest_sig = delta.changes(rows_sent.get("rest"), sections[1:])
         return (
             json.dumps(new_payload, indent=2, default=str),
             msg,
             (tick or 0) + 1,
-            proposals_view(cur),
+            cards,
             gate_view(STAGE, cur, new_payload),
+            sig,
+            {"peers": peers_sig, "rest": rest_sig},
+            peers,
+            rest,
         )
 
     app.clientside_callback(
