@@ -409,21 +409,37 @@ def classify_kpi(label: str) -> str:
 
 
 def classify_text(text: str) -> str:
-    """Pattern a Stage 2 driver / pack item names in words ("Units shipped x ASP" -> units_price)."""
+    """Pattern a Stage 2 driver / pack item names in words ("Units shipped x ASP" -> units_price).
+
+    Generic measure words only (no sector lists); checked in order, so a volume x price wording such as
+    "capacity x load factor x yield" is read as units x price before the bare word "yield" could suggest a
+    balance. "Yield" means balance x yield only as a yield on / of something (a portfolio, the float)."""
     t = (text or "").lower()
     if re.search(r"market share|share of (?:the )?market|\btam\b|market size", t):
         return "market_share"
     if re.search(r"\barr\b|recurring revenue|net new", t):
         return "arr"
-    if re.search(r"\barpu\b|subscri|members|users|seats|accounts", t):
+    if re.search(r"\barpu\b|subscri|members|users|seats|accounts|polic(?:y|ies)\b.*premium", t):
         return "subscribers_arpu"
-    if re.search(r"stores?|comparable|same[- ]store|warehouses|restaurants|locations", t):
+    if re.search(r"\bstores?\b|comparable|same[- ]store|warehouses|restaurants|locations|unit volume", t):
         return "stores"
-    if re.search(r"net interest|\bnim\b|loans|deposits|\baum\b|yield|fee rate|balances", t):
-        return "balance_yield"
-    if re.search(r"take rate|\bgmv\b|payment volume|bookings", t):
+    if re.search(r"take rate|\bgmv\b|payment volume|bookings|royalt", t):
         return "base_rate"
-    if re.search(r"\basp\b|selling price|units|shipments|volume|deliveries|price per", t):
+    if re.search(
+        r"capacity|seat miles|load factor|attendance|per capita|leased area|occupancy|square f(?:ee|oo)t|"
+        r"\btransactions?\b.*\bfee per|\bfee per transaction",
+        t,
+    ):
+        return "units_price"
+    if re.search(
+        r"net interest|\bnim\b|\bloans\b|deposits|\baum\b|assets under|fee rate|balances|rate base|"
+        r"allowed return|\byield (?:on|of)\b|investment income",
+        t,
+    ):
+        return "balance_yield"
+    if re.search(
+        r"\basp\b|selling price|\bunits\b|shipments|volume|deliveries|price per|revenue per unit", t
+    ):
         return "units_price"
     return ""
 

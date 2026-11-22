@@ -570,3 +570,31 @@ def test_a_segment_missing_from_the_fit_falls_back_to_the_company_pack():
     assert segment_packs(business, "Merchandise") == (["retail"], False)
     assert segment_packs(business, None) == (["banks"], True)
     assert segment_packs({}, "Merchandise") == ([], False)
+
+
+@pytest.mark.parametrize(
+    ("text", "pattern"),
+    [
+        ("Capacity x load factor x yield: available seat miles times load factor times yield", "units_price"),
+        ("Rate base x allowed return", "balance_yield"),
+        ("Premiums: policies x rate. Policies in force times premium per policy", "subscribers_arpu"),
+        ("Transactions x fee per transaction", "units_price"),
+        ("Occupancy x rent: leased area times rent per unit", "units_price"),
+        ("Franchise royalties and fees", "base_rate"),
+        ("Net investment income: yield on the invested float", "balance_yield"),
+        ("Stores x sales per store", "stores"),
+        ("Customers x ARPU", "subscribers_arpu"),
+        ("Higher-yield international services", ""),  # a bare "yield" is not a balance
+        ("Performance fees", ""),
+    ],
+)
+def test_pack_wording_maps_to_generic_patterns(text: str, pattern: str):
+    assert dt.classify_text(text) == pattern
+
+
+def test_every_pack_driver_maps_to_a_known_pattern_or_none():
+    from erw.agents.stage2_packs import PACKS
+
+    for pack in PACKS:
+        for item in pack.revenue_drivers:
+            assert dt.classify_text(f"{item.name} {item.definition}") in {"", *dt.PATTERNS}
