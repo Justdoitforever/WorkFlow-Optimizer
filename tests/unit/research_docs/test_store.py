@@ -112,3 +112,35 @@ def test_agents_propose_with_evidence(store):
     arr = next(f for f in facts if f["line_item"] == "doc.segments.arr" and f["period"] == "Q3 FY2026")
     assert arr["value"] == 1300 and arr["statement"] == "segments"
     assert all(p.claim_type == ClaimType.REPORTED_FACT and p.agent_id == "doc-extract" for p in p3)
+
+
+def test_stage3_lines_growth_is_not_a_level_and_one_label_per_line(tmp_path, monkeypatch):
+    """Two calls word the same line differently, and one states a growth rate: one line with one label
+    per measure, the growth rate on its own "... growth" line as a ratio, and no "total" duplicate."""
+    from erw.agents import doc_agents
+
+    monkeypatch.setattr(docs, "root", lambda: tmp_path)
+    monkeypatch.setattr(doc_agents, "_read_filing_kpis", lambda ctx: None)
+    q2 = (
+        "Widget Corp Q2 2026 Earnings Call\nCompany Participants\nOperator: Welcome.\n"
+        "Customer Group subscription revenue was $6.39 billion. RPO of $2.0 billion."
+    )
+    q3 = (
+        "Widget Corp Q3 2026 Earnings Call\nCompany Participants\nOperator: Welcome.\n"
+        "Our customer group subscription revenue was $6.56 billion. RPO of $2.1 billion. RPO grew 8% year over year."
+    )
+    docs.add_document("r", "q2 call.txt", q2.encode(), company="Widget Corp", ticker="WDGT")
+    docs.add_document("r", "q3 call.txt", q3.encode(), company="Widget Corp", ticker="WDGT")
+    props = DocKpiAgent().propose(AgentContext("r", StageId.HISTORY, StageInput(), {"facts": []}))
+    facts = [f for p in props for f in p.proposed_value]
+    labels: dict[str, set[str]] = {}
+    for f in facts:
+        labels.setdefault(f["line_item"], set()).add(f["line_label"])
+    assert all(len(v) == 1 for v in labels.values()), labels  # one label per line, whatever the call says
+    assert "doc.segments.total" not in labels
+    assert labels["doc.segments.rpo"] == {"RPO"} and labels["doc.segments.rpo_growth"] == {"RPO growth"}
+    growth = next(f for f in facts if f["line_item"] == "doc.segments.rpo_growth")
+    assert growth["value"] == 0.08 and growth["unit"] == "pure"  # a ratio, never dollars
+    level = {f["period"]: f["value"] for f in facts if f["line_item"] == "doc.segments.rpo"}
+    assert level == {"Q2 FY2026": 2000, "Q3 FY2026": 2100}
+    assert any("RPO growth from your upload" in p.rationale for p in props)

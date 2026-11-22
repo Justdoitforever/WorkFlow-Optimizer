@@ -23,6 +23,7 @@ can include them).
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from erw.agents.base import AgentContext, register_extra
@@ -156,7 +157,10 @@ class DocKpiAgent:
         for r in rows:
             if r["metric"].startswith("seg.") and _covered(r["metric"][4:], have_segments):
                 continue  # the filing's own segment line is already there
+            if _base(r["metric"]) == "seg.total":
+                continue  # the total of a breakdown: the same figure as the line it totals
             by_doc.setdefault(r["doc_title"], []).append(r)
+        names = _line_names([r for items in by_doc.values() for r in items])
         proposals: list[Proposal] = []
         for title, items in by_doc.items():
             periods: list[UPeriod] = []
@@ -171,10 +175,14 @@ class DocKpiAgent:
             for r in items:
                 slug = r["metric"].split(".", 1)[1]
                 key = f"doc.segments.{slug}"
-                unit = {"usd_m": "USD", "pct": "pure", "usd": "USD/shares"}.get(r["unit"], "count")
-                ln = lines.setdefault(
-                    key, Line(_label(r["metric"], r["label"]), "segments", key, False, 0, "", unit)
+                # a growth rate is its own line ("RPO growth"), a ratio never a dollar amount
+                growth = r["metric"].endswith("_growth")
+                unit = (
+                    "pure"
+                    if growth or r["unit"] == "pct"
+                    else {"usd_m": "USD", "usd": "USD/shares"}.get(r["unit"], "count")
                 )
+                ln = lines.setdefault(key, Line(names[r["metric"]], "segments", key, False, 0, "", unit))
                 k = index[r["period"]]
                 ln.values[k] = r["value"]  # $ millions (the table's scale) or the unit as stated
                 ln.cells[k] = f"p.{r['page']}" + (
@@ -191,7 +199,7 @@ class DocKpiAgent:
                     r = src
                     p.evidence = [_evidence(r)]
                     p.rationale = (
-                        f"{_label(r['metric'], r['label'])} from your upload {title} (p.{r['page']}). "
+                        f"{names[r['metric']]} from your upload {title} (p.{r['page']}). "
                         + p.rationale.split(": ", 1)[-1]
                         + " Not in the SEC data; shown on the Segments & KPIs tab."
                     )
@@ -200,6 +208,48 @@ class DocKpiAgent:
             proposals += props
             ctx.notes += [n for n in notes if "already in the run" in n]
         return proposals
+
+
+def _base(metric: str) -> str:
+    return metric[: -len("_growth")] if metric.endswith("_growth") else metric
+
+
+LEAD_IN = re.compile(
+    r"^(?:(?:the|our|total|ending|year[- ]over[- ]year|yoy|sequential|increase in|growth in|decline in|"
+    r"change in)\s+)+",
+    re.I,
+)
+
+
+def _line_names(rows: list[dict[str, Any]]) -> dict[str, str]:
+    """One name per line, whatever each document calls it: "Customer Group subscription revenue" in one
+    call and "customer group subscription revenue" in the next are one line with one label. A growth
+    rate is named after its measure ("RPO growth"), so it is never read as the measure's level."""
+    known = {
+        "kpi.arr": "Total ending ARR",
+        "kpi.net_new_arr": "Net new ARR",
+        "kpi.rpo": "RPO",
+    }
+    base_names: dict[str, str] = {}
+    # a level's own wording first, then a growth row's wording for measures seen only as growth
+    for r in sorted(rows, key=lambda r: r["metric"].endswith("_growth")):
+        base = _base(r["metric"])
+        if base in base_names:
+            continue
+        fam = kv.family_of(base)
+        if base in known:
+            name = known[base]
+        elif fam is not None and fam.key == base:
+            name = fam.label
+        else:
+            text = LEAD_IN.sub("", str(r.get("label") or "").strip()).strip() or base.split(".", 1)[1]
+            text = re.sub(r"\bAl(?=[- ]first)", "AI", text)  # OCR reads "AI" as "Al"
+            name = text[:1].upper() + text[1:]
+        base_names[base] = name
+    return {
+        r["metric"]: base_names[_base(r["metric"])] + (" growth" if r["metric"].endswith("_growth") else "")
+        for r in rows
+    }
 
 
 def _covered(slug: str, have: set[str]) -> bool:
