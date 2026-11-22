@@ -454,8 +454,6 @@ def test_suggest_withdraws_waiting_generic_pack_peers():
         waiting("p3", "peers[]", {"ticker": "PK2", "sources": pack}, decision="rejected"),
         waiting("p4", "kpis[]", {"name": "Seats", "sources": pack}),
         # the industry fit's starter peers for a segment are another agent's: left for the analyst
-        waiting(
-            "p5", "peers[]", {"ticker": "PK3", "tier": "pack", "sources": pack}, agent="industry-fit"
-        ),
+        waiting("p5", "peers[]", {"ticker": "PK3", "tier": "pack", "sources": pack}, agent="industry-fit"),
     ]
     assert page.stale_pack_proposals(proposals) == ["p1"]
