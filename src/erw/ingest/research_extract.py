@@ -1584,11 +1584,26 @@ def _view(pages: list[Page], company_re: re.Pattern[str], sector: bool) -> View:
     return v
 
 
+def is_question(s: str) -> bool:
+    """A question (an analyst's, in a call or a survey), not a statement."""
+    return s.rstrip(" \"'”’)").endswith("?")
+
+
+# disclosure furniture any broker prints: a ratings key ("OW = Overweight, EW = Equal-weight") or a
+# survey's instructions ("Relative to YOUR current earnings forecast...")
+BOILERPLATE = re.compile(
+    r"\b[A-Z]{1,3}\s?=\s?(?:Overweight|Underweight|Equal|Neutral|Buy|Sell|Hold|Outperform|Underperform)|"
+    r"\b(?:YOUR|PLEASE)\b|\bratings? (?:key|definitions?|system|distribution)\b",
+)
+
+
 def _points(pages: list[Page], company_re: re.Pattern[str], sector: bool) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for p in pages:
         for s in sentences(p.text):
             if sector and not company_re.search(s):
+                continue
+            if is_question(s) or BOILERPLATE.search(s):
                 continue
             low = s.lower()
             kind = (
@@ -1677,7 +1692,9 @@ FILLER = re.compile(
 
 
 def _reported_kpis(s: str, period: str, page: int) -> list[Statement]:
-    out = []
+    out: list[Statement] = []
+    if is_question(s):
+        return out
     ident = _IDENTITY.get()
     for m in KPI_AFTER.finditer(s):
         who = drop_company(m.group(2)).strip()
@@ -1762,6 +1779,8 @@ def general_kpis(s: str, period: str, page: int) -> list[Statement]:
     :func:`extract` to strip the company's names and recognise its segments and template measures.
     Public: :mod:`erw.ingest.filing_kpis` reads filings with it."""
     out: list[Statement] = []
+    if is_question(s):
+        return out  # an analyst's question ("...was down 36%, right?") is not the company's figure
     for m in [*KPI_GROWTH.finditer(s), *KPI_LEVEL.finditer(s)]:
         label = FILLER.sub("", drop_company(m.group("label")).strip(" ,")).strip()
         label = re.sub(r"^(?:and|but|while|with|as|so|also|where|in|for|of)\s+", "", label, flags=re.I)
@@ -2042,6 +2061,7 @@ __all__ = [
     "extract",
     "find_broker",
     "general_kpis",
+    "is_question",
     "metric_of",
     "parse_num",
     "parse_period",

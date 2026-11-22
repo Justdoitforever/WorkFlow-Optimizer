@@ -5,6 +5,8 @@ is read exactly as before, from the SEC SIC code's template."""
 
 from __future__ import annotations
 
+import re
+
 from erw.ingest import company_identity as ci
 from erw.ingest import kpi_templates as kt
 from erw.ingest import research_extract as rx
@@ -200,3 +202,25 @@ def test_wordings_with_symbols_and_prefixes_find_their_own_measure():
     assert reits.match("Adjusted FFO").key == "kpi.affo"
     assert reits.match("Adj. FFO per share") is None or reits.match("Adj. FFO per share").key != "kpi.ffo"
     assert reits.match("Total FFO").key == "kpi.ffo"
+
+
+def test_an_analysts_question_is_not_a_reported_figure():
+    ident = ci.CompanyIdentity(name="Example Software Inc", ticker="EXSW", sic="7372")
+    with rx.using(ident):
+        assert rx.general_kpis("And net new ARR was down 36% versus last year, right?", "Q3 FY2026", 7) == []
+        got = rx.general_kpis("Net new ARR was down 36% versus last year.", "Q3 FY2026", 7)
+    assert [(s.metric, s.value, s.unit) for s in got] == [("kpi.net_new_arr_growth", -0.36, "pct")]
+
+
+def test_ratings_keys_and_survey_instructions_are_not_talking_points():
+    text = "\n".join(
+        [
+            "Key risks include slower seat growth and pricing pressure from new entrants.",
+            "Key risks: OW = Overweight, EW = Equal-weight, UW = Underweight.",
+            "Relative to YOUR current earnings forecast, do you see downside risks?",
+        ]
+    )
+    pts = rx._points(read_text(text).pages, re.compile(r"$^"), sector=False)
+    assert [p["text"] for p in pts] == [
+        "Key risks include slower seat growth and pricing pressure from new entrants."
+    ]
