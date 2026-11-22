@@ -190,14 +190,43 @@ always produces exactly the new list.
   needs no data belongs in a plain script (`decide.js`).
 - **Keep what is not on screen off the page.** Hidden components still cost on every update.
 - **A callback that writes a list sent as differences must write its signature too**
-  (`pid("sent")` for the proposal list, `s2-sent` for the Stage 2 sections), or go through
-  `stage_panel.proposals_view`, which clears it.
+  (`pid("sent")` for the proposal list, `s2-sent` for the Stage 2 sections; `None` when it writes
+  the list whole, as with `stage_panel.proposals_view`). The counts follow that signature.
+- **Never use a long list as a callback's Input or State.** The browser uploads it whole each time.
+
+### With the agent panel open (fourth pass, 2026-11-22)
+
+Three more costs of a decision made in an open panel, found with per-callback server timing:
+
+- **The two count callbacks uploaded the whole card list.** "N pending" on the Agent button and "Accept
+  verified (N)" listened to the list itself, so the browser sent all of it back (200 KB on Stage 2,
+  600 KB on Stage 3) twice per decision, and on every stage draw. They now listen to the list's
+  signature (`pid("sent")`), a 20-character value written whenever the list is.
+- **The list was built and walked twice.** The row callback already answers with the list; the stage
+  callback then built the cards again and sent an empty patch, which still made the browser walk the
+  whole list. It now leaves the list alone (`listed` on the tick), and an unchanged list sends nothing.
+- **The "saving" dimming used `:has()`**, which the browser re-evaluates over the list; it is a class
+  on the row now.
+
+| | Before this pass | After |
+|---|---:|---:|
+| Server, stage callback after a panel decision (Stage 2) | 116 ms | 16 ms |
+| Uploaded per panel decision (Stage 2) | 440 KB | 35 KB |
+| Browser busy per panel decision, 29 cards open | 1.6 to 1.9 s | 1.4 to 1.7 s |
+| Click until the card has gone | 0.75 to 1.0 s | 0.65 to 1.0 s |
+
+So the server and network share is now small, and the visible time moved little: with the panel open
+the time is the browser re-checking every card on screen after each of the 7 or 8 callbacks a decision
+sets off. Two things were tried and dropped: `content-visibility: auto` on the cards (a small gain, but
+it clips the Reject menu) and one callback for all Edit buttons instead of one per card (no measurable
+gain).
 
 ### Left
 
-- A decision with the agent panel open is still 0.75 to 1.0 s: the first round trip takes 0.5 s in the
-  browser although the server answers in under 50 ms, because the callback listens to every button of
-  every card. The "saving" mark covers the wait.
+- **An open panel costs in proportion to the cards on screen** (about 45 components a card). The one
+  change that would cut it is drawing only the first few cards of each group, with "Show all", so a
+  decision costs the same on 10 proposals as on 60. That changes what the panel shows, so it is left for
+  the owner to decide.
 - Five small follow-up callbacks still run after each decision (counts on the Agent button and stage
   tabs, "Accept verified", the table editor's field list, the sections' no-change check).
 

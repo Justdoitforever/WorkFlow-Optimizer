@@ -4,7 +4,7 @@
   per stage in ``pid("agent-open", stage)`` (session storage: survives switching stages and a reload
   in the same browser tab).
 * The button shows how many proposals are still pending for the current run and stage. It refreshes
-  whenever the proposals list re-renders (run picked, agent run, decision recorded), so the count is
+  whenever the proposals list is written (run picked, agent run, decision recorded), so the count is
   right even while the panel is closed. Next to it: how many are done ("41/53 done"), with the split
   between figures verified against SEC XBRL and decisions you made yourself in its tooltip.
 * Each stage tab in the stepper carries the same "done/total" when the stage has proposals.
@@ -76,11 +76,13 @@ def register_callbacks(app: Any) -> None:
         Output(pid("agent-count", MATCH), "children"),
         Output(pid("agent-count", MATCH), "className"),
         Output(pid("agent-count", MATCH), "title"),
-        Input(pid("proposals", MATCH), "children"),
+        # The list's signature (app/components/delta.py), written whenever the list is: listening to
+        # the list itself made the browser send all of it (200 to 600 KB) back with every change.
+        Input(pid("sent", MATCH), "data"),
         State("research-run", "value"),
         State(pid("proposals", MATCH), "id"),
     )
-    def _count(_proposals, run_id, proposals_id):  # type: ignore[no-untyped-def]
+    def _count(_sent, run_id, proposals_id):  # type: ignore[no-untyped-def]
         stage = StageId(int((proposals_id or ctx.outputs_list[0]["id"])["stage"]))
         status = stage_status(run_id, stage)
         return (

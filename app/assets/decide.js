@@ -10,6 +10,7 @@
    after 20 s at the latest, so buttons can never stay hidden. */
 (function () {
   const LISTS = "#s2-sections-peers, #s2-sections, .erw-ap-list";
+  const ROWS = ".erw-s2-item, .erw-ap-card";
   let marked = [];
   let sawBusy = false;
   let timer = null;
@@ -17,6 +18,8 @@
   function clear() {
     marked.forEach(function (el) {
       el.className = el.className.replace(/\s*erw-saving(-\w+)?/g, "");
+      const row = el.closest(ROWS);
+      if (row) { row.className = row.className.replace(/\s*erw-row-saving/g, ""); }
     });
     marked = [];
     sawBusy = false;
@@ -39,6 +42,8 @@
     const kind = holder && what(button);
     if (!kind || holder.className.indexOf("erw-saving") >= 0) { return; }
     holder.className += " erw-saving erw-saving-" + kind;
+    const row = holder.closest(ROWS);
+    if (row) { row.className += " erw-row-saving"; }
     marked.push(holder);
     sawBusy = false;
     if (timer) { clearTimeout(timer); }

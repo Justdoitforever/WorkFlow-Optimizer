@@ -371,3 +371,41 @@ def test_only_a_recorded_decision_takes_the_short_path():
     assert research.decided_only("bulk-accept", None, failed=True) is None
     for kind in ("save", "approve", "run-agent", "new-draft", "add-input", None):
         assert research.decided_only(kind, None) is None
+
+
+# ------------------------------------------------------------------ with the agent panel open
+def test_an_unchanged_list_sends_nothing(wf, run_id, stage2):
+    delta.forget()
+    shown = cards(wf, run_id)
+    _, sig = delta.changes(None, shown)
+    again, same = delta.changes(sig, cards(wf, run_id))
+    assert again is no_update and same == sig  # not even an empty patch: the browser would re-walk the list
+
+
+def test_the_stage_callback_does_not_rebuild_a_list_the_row_callback_sent(wf, run_id, stage2, monkeypatch):
+    monkeypatch.setattr(research, "workflow", lambda: wf)
+    built: list[int] = []
+    real = ap.proposal_cards
+    monkeypatch.setattr(ap, "proposal_cards", lambda *a, **k: built.append(1) or real(*a, **k))
+    leaned = research._render(StageId.BUSINESS, run_id, decision="accept", listed=True)
+    assert leaned[research.PROPOSALS] is no_update and not built
+    assert leaned[research.PAYLOAD] is not no_update  # the payload, gate and message still follow
+    research._render(StageId.BUSINESS, run_id, decision="accept")
+    assert built  # a decision recorded elsewhere (accept verified, bulk) still redraws the list
+
+
+def test_counts_follow_the_signature_not_the_whole_list():
+    """A callback that listens to the proposal list makes the browser upload all of it (200 to 600 KB) on
+    every change. The counts listen to the list's small signature instead."""
+    import dash
+
+    from app.main import create_app
+
+    create_app()
+    listeners = [
+        key
+        for key, cb in dash._callback.GLOBAL_CALLBACK_MAP.items()
+        for item in cb["inputs"] + cb["state"]
+        if "stage-proposals" in str(item["id"]) and item["property"] == "children"
+    ]
+    assert listeners == []

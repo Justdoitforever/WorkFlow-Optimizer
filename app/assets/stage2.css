@@ -36,4 +36,4 @@ a.erw-s2-chip:hover { border-color: var(--erw-primary); color: var(--erw-primary
 .erw-saving-rejected::after { content: "\2715  Rejected \00B7  saving\2026"; color: var(--erw-danger, #b42318); }
 .erw-saving-removed::after { content: "Removing\2026"; }
 .erw-saving-edited::after { content: "\2713  Saving your edit\2026"; color: var(--erw-success, #1a7f4b); }
-.erw-s2-item:has(.erw-saving), .erw-ap-card:has(.erw-saving) { opacity: .6; }
+.erw-row-saving { opacity: .6; }

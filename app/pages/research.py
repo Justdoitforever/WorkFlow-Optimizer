@@ -310,9 +310,11 @@ def _render(
     msg: Any = "",
     filters: agent_runs.Filters | None = None,
     decision: str | None = None,
+    listed: bool = False,
 ) -> tuple[Any, ...]:
     """Everything the stage panel shows. ``decision``: only a decision on proposals was recorded
-    (``decided_only``), so the parts it cannot change are not rebuilt (``lean``)."""
+    (``decided_only``), so the parts it cannot change are not rebuilt (``lean``). ``listed``: the proposal
+    list was already sent for that decision, so the cards are not built again either."""
     filters = filters or agent_runs.Filters()
     if not run_id:
         return (
@@ -349,7 +351,7 @@ def _render(
                 skip,
                 json.dumps(payload, indent=2, default=str),
                 skip,
-                agent_panel.proposal_cards(stage, current, filters, wf),
+                skip if listed else agent_panel.proposal_cards(stage, current, filters, wf),
                 skip,
                 gate_view(stage, current, payload),
                 skip,
@@ -463,10 +465,14 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     def _stage(*args):  # type: ignore[no-untyped-def]
         *args, shown_run, sent, panel_open = args
 
-        def send(result: tuple[Any, ...]) -> tuple[Any, ...]:
+        def send(result: tuple[Any, ...], listed: bool = False) -> tuple[Any, ...]:
             # The proposal list goes out as the difference from what the browser shows, and is not drawn
             # at all while the agent panel is closed (agent_panel.list_for, app/components/delta.py).
+            # ``listed``: the row callback's answer already carried the list for this decision.
             out = list(result)
+            if listed:
+                out[PROPOSALS] = no_update
+                return *out, drawn, no_update
             cards = out[PROPOSALS] if panel_open else agent_panel.closed_list()
             out[PROPOSALS], sig = delta.changes(sent, cards if isinstance(cards, list) else [cards])
             return *out, drawn, sig
@@ -499,7 +505,8 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
                 duration=6000 if tick.get("ok") else None,
             )
             decision = decided_only(kind, tick)
-            return send(_render(stage, run_id, alert, filters, decision))
+            listed = decision is not None and bool(tick.get("listed"))
+            return send(_render(stage, run_id, alert, filters, decision, listed), listed)
         action = kind if kind in STAGE_ACTIONS else None
         if not run_id or action is None:
             return send(_render(stage, run_id, filters=filters))

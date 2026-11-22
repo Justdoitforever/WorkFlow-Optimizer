@@ -27,7 +27,7 @@ from __future__ import annotations
 from typing import Any
 
 import dash_bootstrap_components as dbc
-from dash import dcc, html, set_props
+from dash import dcc, html
 
 from app.components.stage_info import info_pills
 from erw.domain.models import ClaimType, StageId, StageOutput, Status
@@ -370,16 +370,12 @@ def proposals_view(current: StageOutput | None, panel_open: Any = True) -> Any:
 
     For a callback that writes the whole list into ``pid("proposals")``: pass it the stage's
     ``pid("agent-open")`` as ``panel_open``, since the cards are not drawn while the agent panel is closed.
-    It also clears the list's signature (``pid("sent")``), so the next decision is not sent as a
-    difference from an older list."""
+    Such a callback must also write ``None`` to the list's signature, ``pid("sent")``: the next decision is
+    then not sent as a difference from an older list, and the counts that follow the signature refresh."""
     from app.components import agent_panel  # late: agent_panel imports this module
     from erw.services.agent_runs import Filters
 
     stage = current.stage if current is not None else StageId.BRIEF
-    try:
-        set_props(pid("sent", stage), {"data": None})
-    except Exception:  # noqa: BLE001 - not inside a callback (a test, a script): nothing to clear
-        pass
     if not panel_open:
         return [agent_panel.closed_list()]
     return agent_panel.proposal_cards(stage, current, Filters())

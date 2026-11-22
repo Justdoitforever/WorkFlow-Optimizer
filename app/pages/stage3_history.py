@@ -1147,6 +1147,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Output(payload, "value", allow_duplicate=True),
         Output(pid("proposals", STAGE), "children", allow_duplicate=True),
         Output(pid("gate", STAGE), "children", allow_duplicate=True),
+        Output(pid("sent", STAGE), "data", allow_duplicate=True),  # the list's signature: cleared
         Input(f"{P}-import", "contents"),
         Input(f"{P}-import-docs", "n_clicks"),
         State(f"{P}-import", "filename"),
@@ -1161,9 +1162,9 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
 
         from_docs = ctx.triggered_id == f"{P}-import-docs"
         if (from_docs and not docs_clicks) or (not from_docs and not contents):
-            return no_update, no_update, no_update, no_update
+            return no_update, no_update, no_update, no_update, no_update
         if not run_id:
-            return "Start or select a run first.", no_update, no_update, no_update
+            return "Start or select a run first.", no_update, no_update, no_update, no_update
         data = parse(payload_text)
         facts, lines = data.get("facts") or [], data.get("lines") or []
         try:
@@ -1172,16 +1173,16 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             else:
                 props, notes = import_upload(contents, filename or "import.xlsx", facts, lines, run_id)
         except Exception as exc:  # noqa: BLE001 - a bad file is shown to the analyst
-            return f"Could not read {filename}: {exc}", no_update, no_update, no_update
+            return f"Could not read {filename}: {exc}", no_update, no_update, no_update, no_update
         msg = html.Div([html.Div(n) for n in notes])
         if not props:
-            return msg, no_update, no_update, no_update
+            return msg, no_update, no_update, no_update, no_update
         wf = workflow()
         try:
             wf.update_draft(run_id, STAGE, data)  # keeps unsaved edits, opens a draft if needed
             wf.add_proposals(run_id, STAGE, props)
         except WorkflowError as exc:
-            return f"Could not add the proposals: {exc}", no_update, no_update, no_update
+            return f"Could not add the proposals: {exc}", no_update, no_update, no_update, no_update
         cur = wf.current(run_id, STAGE)
         new_payload = cur.payload if cur else data
         return (
@@ -1189,6 +1190,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             json.dumps(new_payload, indent=2, default=str),
             proposals_view(cur, panel_open),
             gate_view(STAGE, cur, new_payload),
+            None,
         )
 
     @app.callback(

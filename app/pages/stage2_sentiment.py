@@ -383,6 +383,7 @@ def _register(app, reader: Reader) -> None:  # type: ignore[no-untyped-def]
         Output(sid_("msg"), "children", allow_duplicate=True),
         Output(pid("proposals", reader.stage), "children", allow_duplicate=True),
         Output(pid("gate", reader.stage), "children", allow_duplicate=True),
+        Output(pid("sent", reader.stage), "data", allow_duplicate=True),  # the list's signature: cleared
         Input(sid_("propose"), "n_clicks"),
         State(sid_("store"), "data"),
         State("research-run", "value"),
@@ -392,24 +393,24 @@ def _register(app, reader: Reader) -> None:  # type: ignore[no-untyped-def]
     )
     def _propose(_n, summary, run_id, panel_open, compare_idx=None, prior=None):  # type: ignore[no-untyped-def]
         if not summary:
-            return dbc.Alert("Analyze a transcript first.", color="warning"), no_update, no_update
+            return dbc.Alert("Analyze a transcript first.", color="warning"), no_update, no_update, no_update
         if not run_id:
             alert = dbc.Alert("Select a research run at the top of the page.", color="warning")
-            return alert, no_update, no_update
+            return alert, no_update, no_update, no_update
         prev = prior[compare_idx] if prior and compare_idx is not None and compare_idx < len(prior) else None
         wf = workflow()
         try:
             proposal = build_proposal(summary, wf.current(run_id, reader.stage), previous=prev)
             out = wf.add_proposals(run_id, reader.stage, [proposal])
         except WorkflowError as exc:
-            return dbc.Alert(str(exc), color="danger"), no_update, no_update
+            return dbc.Alert(str(exc), color="danger"), no_update, no_update, no_update
         msg = dbc.Alert(
             f"Added to the {reader.stage_label} agent panel as proposal {proposal.proposal_id}. "
             "Accept, edit or reject it there.",
             color="success",
             duration=8000,
         )
-        return msg, proposals_view(out, panel_open), gate_view(reader.stage, out, out.payload)
+        return msg, proposals_view(out, panel_open), gate_view(reader.stage, out, out.payload), None
 
     if not reader.earnings:
         return

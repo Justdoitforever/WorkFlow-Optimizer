@@ -911,7 +911,15 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             # round trip after the click; the tick then has the stage callback bring the payload, the
             # gate and the message in step (app/pages/research.py), with nothing left to change here.
             cards, sig = list_for(stage, out, filters_from(*flt), wf, panel_open, sent)
-            tick = {"ok": True, "msg": msg, "n": ctx.triggered[0]["value"], "pid": sid, "act": act}
+            # "listed": this answer already carries the list, so the stage callback leaves it alone
+            tick = {
+                "ok": True,
+                "msg": msg,
+                "n": ctx.triggered[0]["value"],
+                "pid": sid,
+                "act": act,
+                "listed": True,
+            }
             return tick, cards, sig
         except (WorkflowError, ValueError) as exc:
             return {"ok": False, "msg": str(exc), "pid": sid, "act": act}, no_update, no_update
@@ -955,11 +963,11 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     @app.callback(
         Output(pid("verified-open", MATCH), "children"),
         Output(pid("verified-open", MATCH), "disabled"),
-        Input(pid("proposals", MATCH), "children"),
+        Input(pid("sent", MATCH), "data"),  # the list's signature, not the list (see agent_dropdown)
         State("research-run", "value"),
         State(pid("proposals", MATCH), "id"),
     )
-    def _verified_count(_proposals, run_id, proposals_id):  # type: ignore[no-untyped-def]
+    def _verified_count(_sent, run_id, proposals_id):  # type: ignore[no-untyped-def]
         n = 0
         if run_id and proposals_id:
             cur = workflow().current(run_id, StageId(int(proposals_id["stage"])))

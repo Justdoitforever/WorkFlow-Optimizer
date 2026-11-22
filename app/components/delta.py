@@ -25,7 +25,7 @@ from difflib import SequenceMatcher
 from threading import Lock
 from typing import Any
 
-from dash import Patch
+from dash import Patch, no_update
 from plotly.utils import PlotlyJSONEncoder
 
 KEEP = 48  # lists remembered (a few per open stage and browser tab); the oldest are dropped first
@@ -159,13 +159,16 @@ def patch_between(old: Any, new: Any) -> Patch | None:
 
 def changes(sent_sig: Any, children: Any) -> tuple[Any, str]:
     """(what to send for the list, the signature to store): a Patch when the browser's list is known,
-    else the whole list. An unchanged list gives an empty Patch, so whatever listens to the list (the
-    pending count on the Agent button) is still told that the list was looked at again."""
+    else the whole list. An unchanged list sends ``dash.no_update``: even an empty Patch makes the browser
+    walk the whole list again. Whatever must follow the list (the pending count on the Agent button)
+    listens to the signature store, which is written every time, not to the list."""
     new = plain(children)
     old = recall(sent_sig)
     sig = remember(new)
     if old is None:
         return children, sig
+    if old == new:
+        return no_update, sig
     patch = patch_between(old, new)
     return (children if patch is None else patch), sig
 
