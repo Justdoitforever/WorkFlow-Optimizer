@@ -4,7 +4,9 @@ Runs after Stage 2's main agent and proposes one item, ``industry_fit``: a row p
 its name, description and measures point to, its share of segment revenue, and why), the fit check
 (how many of each module's usual measures the company reports, measures no module covers) and the flags
 ("this pack may not fit", "the SIC code disagrees with the segments"). When the largest segment's module
-is not the pack in use, it also proposes that pack for ``industry_pack_id``, with the reason.
+is not the pack in use, it also proposes that pack for ``industry_pack_id``, with the reason. For a
+company whose segments are different businesses it proposes starter peers for each other segment's
+module too (the main agent only knows the one pack in use), each tagged with its segment.
 
 Nothing changes until the analyst accepts. To set a segment's module by hand, edit its row in the stage
 output and set ``chosen_by`` to ``analyst``: the agent keeps such rows as they are.
@@ -133,7 +135,54 @@ class IndustryFitAgent:
                     confidence=0.6,
                 )
             )
-        return props
+        return props + segment_peers(result, payload, brief)
+
+
+def segment_peers(
+    result: fit.Fit, payload: dict[str, Any], brief: dict[str, Any], per_module: int = 3
+) -> list[Proposal]:
+    """Starter peers for the segments whose module is not the pack in use: a company with a bank
+    segment and a retail segment needs peers of both kinds. Each says which segment it is for."""
+    from erw.agents.stage2_packs import pack_by_id
+    from erw.agents.stage2_research import evidence, pack_source
+    from erw.domain.stages.stage2_business import Peer
+
+    in_use = str(payload.get("industry_pack_id") or result.primary or "")
+    have = {str(p.get("ticker") or "").upper() for p in payload.get("peers") or []}
+    have.add(str((brief.get("company") or {}).get("ticker") or "").upper())
+    out: list[Proposal] = []
+    seen: set[str] = set()
+    for m in sorted(result.modules, key=lambda x: -(x.revenue_share or 0)):
+        mod = lib.module_by_id(m.module_id) if m.module_id else None
+        if mod is None or mod.pack is None or mod.id == in_use or mod.id in seen:
+            continue
+        seen.add(mod.id)
+        pack = pack_by_id(mod.id)
+        share = f", {m.revenue_share:.0%} of segment revenue" if m.revenue_share is not None else ""
+        added = 0
+        for ticker in pack.sample_peers:
+            if ticker.upper() in have or added >= per_module:
+                continue
+            have.add(ticker.upper())
+            added += 1
+            peer = Peer(
+                ticker=ticker,
+                origin="suggested",
+                reason=f"Typical {mod.label} peer, for the {m.segment or 'company'} segment{share}.",
+                sources=[pack_source(pack, f"Starter peer list ({m.segment or 'company'})")],
+            )
+            out.append(
+                Proposal(
+                    agent_id=IndustryFitAgent.agent_id,
+                    target_path="peers[]",
+                    proposed_value=peer.model_dump(mode="json"),
+                    rationale=peer.reason + " The pack in use covers a different segment.",
+                    evidence=[evidence(s) for s in peer.sources],
+                    claim_type=ClaimType.ANALYST_ASSUMPTION,
+                    confidence=0.4,
+                )
+            )
+    return out
 
 
 def _business_text(brief: dict[str, Any], payload: dict[str, Any]) -> tuple[str, str, str]:

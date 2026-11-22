@@ -167,3 +167,33 @@ def test_a_reported_measure_brings_its_family(tmp_path, monkeypatch):
     assert docs.relevance("r", "", reported=set())["kpi.deliveries"].applies is False
     d = docs.relevance("r", "", reported=filed)["kpi.deliveries"]
     assert d.applies and "the company reports it" in d.reason
+
+
+def test_the_filter_takes_every_segments_module(tmp_path, monkeypatch):
+    """A retailer with a bank segment: both a retail and a bank measure in a broker's table apply."""
+    from erw.ingest import kpi_vocab as kv
+
+    business = {
+        "industry_pack_id": "retail",
+        "industry_fit": {
+            "modules": [
+                {"segment": "Retail Stores", "module_id": "retail", "revenue_share": 0.4},
+                {"segment": "Consumer Banking", "module_id": "banks", "revenue_share": 0.6},
+                {"segment": "Other", "module_id": "", "revenue_share": 0.0},
+            ]
+        },
+    }
+    industry = kv.industry_of(business)
+    assert industry == "banks+retail"  # largest segment first
+    assert kv.industry_of({"industry_pack_id": "retail"}) == "retail"  # no fit accepted: as before
+    assert kv.applies("kpi.net_interest_margin", industry, brokers=1).reason == "a Banks measure"
+    assert kv.applies("kpi.comparable_sales", industry, brokers=1).applies
+    no = kv.applies("kpi.arr", industry, brokers=1)
+    assert not no.applies and "the company is in Banks and Retail" in no.reason
+
+    monkeypatch.setattr(docs, "root", lambda: tmp_path)
+    docs.add_document("r", "xyz.txt", BROKER_NOTE.encode(), company="Acme Corp", ticker="ACME")
+    kept = {ln["metric"] for ln in docs.forecast_lines("r", industry=industry, reported=set())}
+    assert {"kpi.net_interest_margin", "kpi.comparable_sales_growth"} <= kept
+    only_retail = {ln["metric"] for ln in docs.forecast_lines("r", industry="retail", reported=set())}
+    assert "kpi.net_interest_margin" not in only_retail

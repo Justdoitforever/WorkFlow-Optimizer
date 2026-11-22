@@ -1,6 +1,6 @@
 # Company-first KPIs, with industry knowledge as a per-segment library
 
-Status: design, 2026-11-20. **Steps 1 to 4 are built** (`erw.services.company_measures`,
+Status: design, 2026-11-20. **Steps 1 to 4 are built, and most of step 5** (`erw.services.company_measures`,
 `erw.ingest.filing_kpis`; `erw.ingest.industry_library`, `erw.services.industry_fit`; see Rollout); steps 5-6 are not.
 Rule it serves (`AGENTS.md`, Design principles): any company, any industry; recognise what applies,
 exclude what doesn't, and say why.
@@ -219,6 +219,18 @@ items).
    segment=None)` gives the accepted module ids. Not built: an in-page control to change a row's module
    (edit the stage output for now).
 5. **Readers switch**: document reader, driver trees, peers and the report read the modules per segment.
+   As built so far (2026-11-21):
+   - Document reader (neutral-extractor, 7574c7a): `CompanyIdentity.modules` is filled from the accepted
+     fit and `research_extract.current_template(label)` combines the modules of the segment a row names,
+     then all of the fit's modules, then the SIC template.
+   - Industry filter: `kpi_vocab.industry_of(business)` returns every segment's module joined with "+"
+     (largest segment first) once a fit is accepted, and `applies()` takes that: a measure of any of the
+     company's businesses applies. Every caller that passes `industry_of(...)` on gets this unchanged.
+   - Peers: the `industry-fit` agent proposes starter peers for each segment whose module is not the
+     pack in use (up to 3 per module), each tagged with its segment and revenue share.
+   - Not built: driver trees taking each segment's driver template from its own module (the driver-trees
+     session's code; `industry_fit.modules_for(business, segment)` is there for it), a blended or
+     per-segment peer set for multiples in Stage 5, and segment KPI names in the Stage 6 report.
 6. **New modules for common US sectors**: industrials / capital goods, airlines, utilities, P&C and life
    insurance, restaurants, media and entertainment, telecom, healthcare services / managed care, payments,
    asset managers, transport and logistics, consumer staples. Each with its test company.

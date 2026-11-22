@@ -171,9 +171,19 @@ def canonical(label: str) -> str:
 
 
 def industry_of(business: dict | None) -> str:
-    """The run's industry pack id from the Stage 2 payload (``industry_pack_id`` or the SEC SIC code)."""
+    """The run's industry from the Stage 2 payload, as the filter (:func:`applies`) takes it.
+
+    With an accepted industry fit (``industry_fit.modules``, :mod:`erw.services.industry_fit`): every
+    segment's module, largest segment first, joined with "+" ("retail+banks"), so a measure of any of
+    the company's businesses applies. Otherwise the single industry: ``industry_pack_id``, else the
+    module of the SEC SIC code."""
     if not business:
         return ""
+    rows = (business.get("industry_fit") or {}).get("modules") or []
+    ranked = sorted(rows, key=lambda r: -(r.get("revenue_share") or 0))
+    ids = list(dict.fromkeys(str(r["module_id"]) for r in ranked if r.get("module_id")))
+    if ids:
+        return "+".join(ids)
     pack = str(business.get("industry_pack_id") or "").strip()
     if pack:
         return pack
@@ -198,30 +208,31 @@ class Decision:
 
 
 def applies(metric: str, industry: str, *, company_reports: bool = False, brokers: int = 0) -> Decision:
-    """Whether a ``kpi.`` / ``fin.`` / ``seg.`` measure applies to a company in ``industry`` (a pack id,
-    "" when unknown). ``company_reports``: the company's own call / deck / filing gives it; ``brokers``: how
-    many broker reports forecast it."""
+    """Whether a ``kpi.`` / ``fin.`` / ``seg.`` measure applies to a company in ``industry``: a module
+    id, several joined with "+" (a company whose segments are different businesses: a measure of any of
+    them applies), or "" when unknown. ``company_reports``: the company's own call / deck / filing gives
+    it; ``brokers``: how many broker reports forecast it."""
     if not metric.startswith(("kpi.", "fin.")):
         return Decision(True, "")  # standard lines and segments always apply
     fam = family_of(metric)
     name = fam.label if fam else metric.split(".", 1)[1].replace("_", " ")
     if company_reports:
         return Decision(True, "the company reports it")
-    if fam and (ANY in fam.industries or (industry and industry in fam.industries)):
-        return Decision(
-            True, f"a {STAGE2_INDUSTRY_NAMES.get(industry, 'standard')} measure" if industry else ""
-        )
+    mine = [i for i in (industry or "").split("+") if i]
+    hit = next((i for i in mine if fam and i in fam.industries), "")
+    if fam and (ANY in fam.industries or hit):
+        return Decision(True, f"a {STAGE2_INDUSTRY_NAMES.get(hit, 'standard')} measure" if hit else "")
     if fam:
         # tied to other industries: only the company's own reporting makes it apply. With the industry
         # unknown ("" / generic) a broker's table is not enough either: brokers print the same standard
         # rows (book value per share, ...) for every company they cover
         where = ", ".join(STAGE2_INDUSTRY_NAMES.get(i, i) for i in fam.industries)
-        known = industry and industry != "generic"
+        known = bool(mine) and mine != ["generic"]
         return Decision(
             False,
             f"{name} is a {where} measure; "
             + (
-                f"the company is in {STAGE2_INDUSTRY_NAMES.get(industry, industry)}"
+                f"the company is in {' and '.join(STAGE2_INDUSTRY_NAMES.get(i, i) for i in mine)}"
                 if known
                 else "the company's industry is not set (Stage 2)"
             )

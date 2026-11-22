@@ -61,7 +61,9 @@ def test_proposes_a_module_per_segment_and_the_pack_of_the_largest(monkeypatch):
 def test_before_stage_3_it_reads_the_10k_wording_and_says_so(monkeypatch):
     text = "We have two reportable segments: Consumer Banking and Retail Stores.\n" + TEXT
     props = agent_mod.IndustryFitAgent().propose(_ctx(monkeypatch, {}, [], text))
-    (p,) = props  # no pack in use yet: the main agent proposes that one
+    # no pack in use yet: the main agent proposes that one, so no industry_pack_id proposal here
+    assert not [x for x in props if x.target_path == "industry_pack_id"]
+    (p,) = [x for x in props if x.target_path == "industry_fit"]
     assert p.proposed_value["segments_from"] == "10-K text"
     assert {m["module_id"] for m in p.proposed_value["modules"]} == {"banks", "retail"}
     assert p.confidence < 0.6
@@ -104,3 +106,26 @@ def test_card_shows_rows_coverage_and_flags(monkeypatch):
     text = str(card)
     assert "Consumer Banking" in text and "Banks" in text and "60%" in text
     assert "only 40% of segment revenue" in text and "Segments from the company's filings" in text
+
+
+def test_peers_for_each_segments_module(monkeypatch):
+    """A bank segment inside a retailer: the pack in use is retail, so bank peers are proposed too,
+    each saying which segment it is for; peers already listed and the company itself are skipped."""
+    from erw.agents.stage2_packs import pack_by_id
+
+    bank_peers = pack_by_id("banks").sample_peers
+    payload = {"industry_pack_id": "retail", "peers": [{"ticker": bank_peers[0]}]}
+    props = agent_mod.IndustryFitAgent().propose(_ctx(monkeypatch, payload, FACTS))
+    peers = [p for p in props if p.target_path == "peers[]"]
+    tickers = [p.proposed_value["ticker"] for p in peers]
+    assert tickers and set(tickers) <= set(bank_peers) and bank_peers[0] not in tickers
+    assert len(tickers) <= 3 and "ACME" not in tickers
+    assert all(
+        "Consumer Banking segment, 60% of segment revenue" in p.proposed_value["reason"] for p in peers
+    )
+    assert all(p.agent_id == "industry-fit" and p.evidence for p in peers)
+
+    # one business: nothing beyond the main agent's own pack peers
+    one = [seg_fact("Retail Stores", 400), seg_fact("Online Stores", 100)]
+    props = agent_mod.IndustryFitAgent().propose(_ctx(monkeypatch, {"industry_pack_id": "retail"}, one))
+    assert not [p for p in props if p.target_path == "peers[]"]
