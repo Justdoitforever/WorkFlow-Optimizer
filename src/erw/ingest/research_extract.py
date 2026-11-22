@@ -431,11 +431,47 @@ def drop_company(text: str) -> str:
     return ident.without_names(text) if ident else text
 
 
-def current_template() -> kt.Template | None:
-    """The industry template of the run's company (by its SEC SIC code), None when no template covers
-    it or the company is not known."""
+def _members_named(label: str) -> list[str]:
+    """The company's segment members a label names: the whole label ("Cloud revenue") or a word run in
+    it ("AWS backlog", "Family of Apps ARPP")."""
     ident = _IDENTITY.get()
-    return kt.template_for_sic(ident.sic) if ident and ident.sic else None
+    if not ident or not ident.members or not label:
+        return []
+    exact = member_of(label)
+    if exact:
+        return [exact]
+    words = f"_{segment_slug(drop_company(label))}_"
+    out = []
+    for m in ident.members:
+        s = segment_slug(m)
+        if s and s != "line" and f"_{s}_" in words:
+            out.append(m)
+    return out
+
+
+def company_templates(label: str = "") -> list[kt.Template]:
+    """The industry templates that apply to the run's company, most specific first: the modules of the
+    segment a label names, then every module of the accepted Stage 2 industry fit, then the SEC SIC
+    code's template (the only one when no fit is accepted, as before)."""
+    ident = _IDENTITY.get()
+    if not ident:
+        return []
+    ids: list[str] = []
+    for seg in _members_named(label) if ident.modules else []:
+        ids += ident.module_ids(seg)
+    ids += ident.module_ids()
+    out = [tpl for tpl in (kt.template_by_id(i) for i in dict.fromkeys(ids)) if tpl]
+    sic = kt.template_for_sic(ident.sic) if ident.sic else None
+    if sic and all(tpl.id != sic.id for tpl in out):
+        out.append(sic)
+    return out
+
+
+def current_template(label: str = "") -> kt.Template | None:
+    """The industry template for a line of the run's company: one template, or several combined when the
+    company's segments are in different industries (Stage 2 industry fit); the modules of a segment the
+    label names come first. None when no template covers the company or it is not known."""
+    return kt.combine(company_templates(label))
 
 
 def template_measure_for(metric: str) -> kt.Measure | None:
@@ -452,9 +488,9 @@ def layer_of(metric: str, label: str = "") -> str:
     if base.startswith("seg."):
         if label and member_of(re.sub(r"\s+growth$", "", label, flags=re.I)):
             return "filing"
-        tpl = current_template()
+        tpl = current_template(label)
         return "template" if tpl and tpl.measure(base) else "generic"
-    tpl = current_template()
+    tpl = current_template(label)
     if tpl and tpl.measure(base):
         return "template"
     if not base.startswith(("kpi.", "fin.")):
@@ -537,7 +573,7 @@ def metric_of(label: str) -> tuple[str, str]:
         base, b2 = metric_of(stripped) if stripped and stripped != t2 else ("", "")
         if base:
             return ("revenue_growth" if base == "revenue" else base + "_growth"), b2 or basis
-    tpl = current_template()
+    tpl = current_template(t2)
     tm = tpl.match(t2) if tpl else None
     if tm and not tm.key.startswith("seg."):  # an industry measure wins over a like-named member
         return tm.key, basis
@@ -1743,7 +1779,7 @@ def general_kpis(s: str, period: str, page: int) -> list[Statement]:
         std, basis = metric_of(label)
         if std and not std.startswith(("kpi.", "seg.", "fin.")):
             continue  # a standard line (revenue, EPS, margins): read from tables and guidance instead
-        tpl = current_template()
+        tpl = current_template(label)
         if std.startswith("seg.") and member_of(label):
             key = std
         elif std.startswith(("kpi.", "fin.")) and tpl and tpl.measure(std):

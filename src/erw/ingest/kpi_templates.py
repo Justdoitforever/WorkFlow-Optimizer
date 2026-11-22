@@ -78,7 +78,7 @@ class Template:
         if not t:
             return None
         for m in self.measures:
-            if _compiled(self.id, m.key).fullmatch(t):
+            if _compiled(m.industry or self.id, m.key).fullmatch(t):
                 return m
         return None
 
@@ -126,6 +126,29 @@ def _compiled(template_id: str, key: str) -> re.Pattern[str]:
     return m.pattern() if m else re.compile(r"$^")
 
 
+def combine(parts: list[Template]) -> Template | None:
+    """One template from several (a company in more than one industry), in order: the first template
+    that has a key keeps it. Its id joins the parts' ids with "+"."""
+    parts = list({t.id: t for t in parts if t}.values())
+    if not parts:
+        return None
+    if len(parts) == 1:
+        return parts[0]
+    seen: set[str] = set()
+    measures = []
+    for t in parts:
+        for m in t.measures:
+            if m.key not in seen:
+                seen.add(m.key)
+                measures.append(m)
+    return Template(
+        "+".join(t.id for t in parts),
+        " + ".join(t.label for t in parts),
+        tuple(dict.fromkeys(s for t in parts for s in t.sic)),
+        tuple(measures),
+    )
+
+
 def template_by_id(template_id: str) -> Template | None:
     return next((t for t in templates() if t.id == template_id), None)
 
@@ -169,6 +192,7 @@ __all__ = [
     "Measure",
     "Template",
     "all_measures",
+    "combine",
     "industry_for_sic",
     "measure_for_key",
     "template_by_id",

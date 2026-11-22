@@ -107,6 +107,10 @@ class CompanyIdentity:
     # keys of the measures the company itself reports (erw.services.company_measures); not used for
     # naming, which ``members`` drives
     measures: tuple[str, ...] = ()
+    # industry library modules from the accepted Stage 2 industry fit (erw.services.industry_fit):
+    # (segment member label, module id) pairs; segment "" = the company as a whole. Empty = the SIC
+    # code's single template, as before
+    modules: tuple[tuple[str, str], ...] = ()
     names: tuple[str, ...] = field(default=(), compare=False)  # derived: every name variant, longest first
 
     def __post_init__(self) -> None:
@@ -169,27 +173,31 @@ class CompanyIdentity:
 
     def with_members(self, members: list[str] | tuple[str, ...]) -> CompanyIdentity:
         keep = tuple(dict.fromkeys(m.strip() for m in members if m and m.strip()))
-        return CompanyIdentity(
-            self.name,
-            self.ticker,
-            self.cik,
-            self.former_names,
-            self.tickers,
-            self.sic,
-            self.sic_description,
-            keep,
-            self.extra_names,
-            self.measures,
-        )
+        return CompanyIdentity(**{**_fields(self), "members": keep})
 
     def with_measures(self, measures: list[str] | tuple[str, ...] | set[str]) -> CompanyIdentity:
         return CompanyIdentity(**{**_fields(self), "measures": tuple(sorted({m for m in measures if m}))})
+
+    def with_modules(self, modules: list[tuple[str, str]] | tuple[tuple[str, str], ...]) -> CompanyIdentity:
+        keep = tuple(dict.fromkeys((str(s or ""), str(m)) for s, m in modules if m))
+        return CompanyIdentity(**{**_fields(self), "modules": keep})
+
+    def module_ids(self, segment: str | None = None) -> tuple[str, ...]:
+        """Module ids: every one the company has (``segment`` None, whole-company modules first), or one
+        segment's (matched on the member label, any case)."""
+        if segment is None:
+            rows = sorted(self.modules, key=lambda r: r[0] != "")
+            return tuple(dict.fromkeys(m for _, m in rows))
+        want = segment.strip().lower()
+        return tuple(dict.fromkeys(m for s, m in self.modules if s and s.strip().lower() == want))
 
     # ------------------------------------------------------------------ storage
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d.pop("names", None)
-        return {k: list(v) if isinstance(v, tuple) else v for k, v in d.items()}
+        out = {k: list(v) if isinstance(v, tuple) else v for k, v in d.items()}
+        out["modules"] = [list(r) for r in self.modules]
+        return out
 
     @classmethod
     def from_dict(cls, d: dict[str, Any] | None) -> CompanyIdentity:
@@ -209,6 +217,11 @@ class CompanyIdentity:
             tup("members"),
             tup("extra_names"),
             tup("measures"),
+            tuple(
+                (str(r[0] or ""), str(r[1]))
+                for r in d.get("modules") or []
+                if isinstance(r, list | tuple) and len(r) == 2 and r[1]
+            ),
         )
 
 

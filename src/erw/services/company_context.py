@@ -66,6 +66,9 @@ def identity_from_payloads(parts: dict[str, dict[str, Any]], sec: Any = None) ->
             ident,
             ci.CompanyIdentity(sic=sic_text.split()[0], sic_description=" ".join(sic_text.split()[1:])),
         )
+    modules = modules_from_business(business)
+    if modules:
+        ident = ident.with_modules(modules)
     if sec is not False and (ident.cik or ident.ticker):
         try:
             from erw.ingest.sec import default_client
@@ -82,8 +85,29 @@ def identity_from_payloads(parts: dict[str, dict[str, Any]], sec: Any = None) ->
     return ident
 
 
+def modules_from_business(business: dict[str, Any] | None) -> list[tuple[str, str]]:
+    """(segment, module id) pairs from the accepted Stage 2 industry fit: each segment's modules, plus
+    the company's own ("" segment) when no segment has one. Empty when no fit is accepted and no Stage 2
+    industry is set (the reader then uses the SIC code's template, as before)."""
+    from erw.services import industry_fit
+
+    rows = ((business or {}).get("industry_fit") or {}).get("modules") or []
+    # largest segment first: its module is tried first when a label could be either industry's
+    ranked = sorted(
+        (r for r in rows if r.get("module_id")),
+        key=lambda r: -float(r.get("revenue_share") or 0.0),
+    )
+    segments = list(dict.fromkeys(str(r.get("segment") or "") for r in ranked))
+    out: list[tuple[str, str]] = []
+    for seg in segments:
+        out += [(seg, m) for m in industry_fit.modules_for(business, seg)]
+    if not out:
+        out = [("", m) for m in industry_fit.modules_for(business)]
+    return list(dict.fromkeys(out))
+
+
 def identity_for_run(session_factory: Any, run_id: str, sec: Any = None) -> ci.CompanyIdentity:
     return identity_from_payloads(run_payloads(session_factory, run_id), sec)
 
 
-__all__ = ["identity_for_run", "identity_from_payloads", "run_payloads"]
+__all__ = ["identity_for_run", "identity_from_payloads", "modules_from_business", "run_payloads"]
