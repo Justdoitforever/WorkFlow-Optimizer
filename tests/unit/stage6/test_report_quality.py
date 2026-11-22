@@ -308,8 +308,9 @@ def test_every_exhibit_needs_a_source_and_broken_ones_are_named():
     view["exhibits"].append({"id": "ex_zzzz", "chart": "no_such_chart", "section_id": "s1"})
     c = crit(rq.evaluate(view, inh, rubric=CFA), "requirements.sources")
     assert c.status == PARTIAL and "cannot be drawn" in c.checks[0].fix
-    # requirements carry no points: they are listed as gaps without changing the score
-    assert c.points == 0 and rq.evaluate(view, inh, rubric=CFA).pct == pytest.approx(q.pct)
+    # requirements carry no points (the unknown chart also costs a little under "report agrees with
+    # the model", where erw.services.report_checks warns about it)
+    assert c.points == 0 and rq.evaluate(view, inh, rubric=CFA).pct == pytest.approx(q.pct, abs=0.02)
 
 
 def test_esg_section_is_checked_for_presence_and_the_three_pillars():
@@ -397,7 +398,9 @@ def test_report_versus_model_checks_feed_the_consistency_criterion(monkeypatch):
     assert crit(rq.evaluate(view, inh, rubric=CFA), "financials.consistency").status == PASS
     view["sections"][0]["body"] += " Our price target is $99.00 per share."
     c = crit(rq.evaluate(view, inh, rubric=CFA), "financials.consistency")
-    assert c.status == PARTIAL and "$99.00" in c.checks[0].fix  # built-in fallback
+    # erw.services.report_checks: a target in the text that is not the report's target is an error
+    bad = next(x for x in c.checks if x.status == FAIL)
+    assert c.status == PARTIAL and bad.target == view["sections"][0]["id"] and "$43.75" in bad.fix
 
     item = types.SimpleNamespace
     fake = types.ModuleType("erw.services.report_checks")

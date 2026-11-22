@@ -238,6 +238,8 @@ def _consistency(
             items = list(getattr(rc.run(view, inherited), "items", None) or [])
     except Exception:  # noqa: BLE001 - absent or failing provider: use the fallback
         return None
+    if not items:  # nothing to compare (no report text or no approved figures): not a pass
+        return None
     level = {"error": FAIL, "warning": PARTIAL, "unverified": JUDGMENT, "pass": PASS}
     groups: dict[str, list[tuple[str, Any]]] = {}
     for item in items:

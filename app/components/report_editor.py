@@ -256,6 +256,7 @@ def layout() -> html.Div:
             ),
             dbc.Tab(exhibits_tab(), label="Exhibits", tab_id="exhibits"),
             dbc.Tab(html.Div(id="rep-claims"), label="Claims", tab_id="claims"),
+            dbc.Tab(consistency_tab(), label="Checks", tab_id="checks"),
             dbc.Tab(html.Div(id="view-preview"), label="Preview", tab_id="preview"),
             dbc.Tab(report_quality.tab(), label="Quality", tab_id=report_quality.TAB),
         ],
@@ -326,6 +327,7 @@ def layout() -> html.Div:
                         ],
                         className="d-flex gap-2",
                     ),
+                    html.Div(id="rep-exp-msg", className="mt-2"),
                     dcc.Download(id="rep-download"),
                 ],
                 className="erw-report-block",
@@ -606,6 +608,147 @@ def checks_view(checks: rd.EditorChecks) -> list[Any]:
         for c in checks.items
     ]
     return [head, html.Ul(items, className="erw-chk-list")]
+
+
+# ------------------------------------------------------------------ consistency checks
+CHK_ICONS = {
+    "error": ("bi-x-octagon-fill", "erw-chk-block", "Errors (block approval)"),
+    "warning": ("bi-exclamation-triangle-fill", "erw-chk-warn", "Warnings"),
+    "unverified": ("bi-question-circle", "erw-chk-info", "Unverified (could not be matched; not errors)"),
+    "pass": ("bi-check-circle-fill", "erw-chk-ok", "Passed"),
+}
+# where a check's "Go to it" button leads: an editor tab (a section id opens Write)
+CHK_TABS = {"fields": "fields", "claims": "claims", "exhibits": "exhibits", "questions": "kq"}
+
+
+def consistency_tab() -> html.Div:
+    """The Checks tab: the report against the approved model (erw.services.report_checks). Its content
+    is computed when the tab is opened or "Run checks" is pressed, never while another tab is open."""
+    return html.Div(
+        [
+            dcc.Store(id="rep-chk-fixes"),
+            html.Div(
+                [
+                    html.Small(
+                        "Numbers, price target, upside, claims, exhibits and freshness, checked against the "
+                        "approved Stages 2-5. Errors block approval; warnings and unverified numbers do not.",
+                        className="erw-hint",
+                    ),
+                    dbc.Button(
+                        [html.I(className="bi bi-arrow-repeat me-1"), "Run checks"],
+                        id="rep-chk-run",
+                        n_clicks=0,
+                        size="sm",
+                        color="outline-secondary",
+                    ),
+                ],
+                className="erw-kq-head mb-2",
+            ),
+            html.Div(id="rep-chk-msg"),
+            dcc.Loading(html.Div(id="rep-chk-body"), type="dot"),
+        ]
+    )
+
+
+def _chk_row(item: Any, fix_index: int | None, n: int) -> html.Li:
+    icon, cls, _ = CHK_ICONS[item.level]
+    parts: list[Any] = [
+        html.I(className=f"bi {icon} me-1"),
+        html.B(f"{item.where}: " if item.where else ""),
+        item.text,
+    ]
+    if item.snippet and item.level != "pass":
+        parts.append(html.Div(f"\u201c{item.snippet}\u201d", className="erw-chk-snippet"))
+    actions: list[Any] = []
+    if item.target and item.level != "pass":
+        actions.append(
+            dbc.Button(
+                "Go to it",
+                id={"type": "rep-chk-go", "t": item.target, "n": n},
+                n_clicks=0,
+                size="sm",
+                color="link",
+                className="p-0 me-3",
+            )
+        )
+    if fix_index is not None:
+        actions.append(
+            dbc.Button(
+                [html.I(className="bi bi-magic me-1"), item.fix_label or "Update to the model value"],
+                id={"type": "rep-chk-fix", "i": fix_index},
+                n_clicks=0,
+                size="sm",
+                color="outline-primary",
+                className="py-0",
+            )
+        )
+    if actions:
+        parts.append(html.Div(actions, className="erw-chk-actions"))
+    return html.Li(parts, className=cls)
+
+
+def consistency_view(rep: Any, group_names: dict[str, str]) -> tuple[list[Any], list[dict[str, Any]]]:
+    """(children, fixes) for the Checks tab: counts, then errors, warnings, unverified and passed items
+    grouped by check. ``fixes`` are the one-click fixes, addressed by the buttons' index."""
+    counts = rep.counts()
+    fixes: list[dict[str, Any]] = []
+    head = html.Div(
+        [
+            html.Span(f"{counts[level]} {label}", className=f"erw-pill {cls} me-2")
+            for level, label, cls in (
+                ("error", "errors", "erw-pill-block" if counts["error"] else "erw-pill-ok"),
+                ("warning", "warnings", "erw-pill-wait" if counts["warning"] else "erw-pill-ok"),
+                ("unverified", "unverified", "erw-pill-ok"),
+                ("pass", "passed", "erw-pill-ok"),
+            )
+        ],
+        className="mb-2",
+    )
+    blocks: list[Any] = [head]
+    n = 0
+    for level, (_, cls, title) in CHK_ICONS.items():
+        items = rep.of(level)
+        if not items:
+            continue
+        rows: list[Any] = []
+        for group, name in group_names.items():
+            mine = [i for i in items if i.group == group]
+            if not mine:
+                continue
+            rows.append(html.Li(html.B(f"{name} ({len(mine)})"), className="erw-chk-group"))
+            for item in mine:
+                index = None
+                if item.fix:
+                    fixes.append(item.fix)
+                    index = len(fixes) - 1
+                n += 1
+                rows.append(_chk_row(item, index, n))
+        body = html.Ul(rows, className="erw-chk-list")
+        if level in ("error", "warning"):
+            blocks.append(
+                html.Div([html.Div(f"{title} ({len(items)})", className=f"erw-chk-head {cls}"), body])
+            )
+        else:  # long lists stay folded
+            blocks.append(html.Details([html.Summary(f"{title} ({len(items)})", className=cls), body]))
+    if rep.skipped:
+        blocks.append(html.Small(" ".join(rep.skipped), className="erw-hint d-block mt-2"))
+    return blocks, fixes
+
+
+def export_banner(errors: list[Any]) -> Any:
+    """Warning shown under the export buttons when the exported report still has check errors."""
+    if not errors:
+        return ""
+    first = "; ".join(f"{i.where}: {i.text}"[:140] for i in errors[:3])
+    more = f" (+{len(errors) - 3} more)" if len(errors) > 3 else ""
+    return dbc.Alert(
+        [
+            html.B(f"Exported with {len(errors)} check error{'s' if len(errors) != 1 else ''}. "),
+            f"{first}{more}. Open the Checks tab to fix them.",
+        ],
+        color="warning",
+        className="small py-2 mb-0",
+    )
 
 
 # ------------------------------------------------------------------ exhibits

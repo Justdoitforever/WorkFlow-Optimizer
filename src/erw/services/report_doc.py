@@ -382,10 +382,8 @@ def editor_checks(view: dict[str, Any], inherited: dict[str, Any]) -> EditorChec
         )
     valuation = inherited.get(StageId.VALUATION.key) or {}
     forecast = inherited.get(StageId.FORECAST.key) or {}
-    for title, amount in number_mismatches(view, valuation, forecast):
-        out.items.append(
-            Check("warn", f"${amount:,.2f} in '{title}' matches no approved Stage 5 value", "sections")
-        )
+    # numbers against the model: errors are among the approval issues above (erw.services.report_checks,
+    # through the stage's approval rule); warnings and unverified numbers are on the editor's Checks tab
     brief = inherited.get(StageId.BRIEF.key) or {}
     rules = brief.get("decision_rules") or []
     if rules:

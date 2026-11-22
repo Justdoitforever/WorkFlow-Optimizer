@@ -1,0 +1,352 @@
+"""Stage 6 consistency checks: planted errors are caught, clean reports pass, realistic text raises no
+false alarm, and errors (not warnings) block approval."""
+
+from __future__ import annotations
+
+import copy
+from datetime import date
+from typing import Any
+
+import pytest
+
+from erw.domain.models import StageId
+from erw.domain.stages import STAGES
+from erw.engine import valuation as v
+from erw.services import report_checks as rc
+from erw.services import report_numbers as rn
+from tests.unit.stage5.test_valuation_engine import INPUTS, forecast
+
+# Engine-built model (tests/unit/stage5): revenue 1,000 in FY2025A, 1,046 in FY2026E, 1,089.93 in FY2027E;
+# EPS 3.33 / 3.61; price $40, P/E target $64.99, bull $77.42 / bear $46.62, WACC 9.71%, growth 3%.
+
+
+def inherited(segments: bool = False) -> dict[str, Any]:
+    fc = forecast()
+    inp = copy.deepcopy(INPUTS)
+    inp["target"] = {"method": "pe", "multiple": 18.0}
+    inp["method"] = {"primary": {"method": "pe"}, "cross_checks": [{"method": "dcf"}]}
+    facts = []
+    for i, year in enumerate(range(2021, 2026)):
+        rev = round(1000.0 / (1.08 ** (4 - i)), 2)
+        lines = {
+            "revenue": rev,
+            "gross_profit": rev * 0.4,
+            "operating_income": rev * 0.15,
+            "net_income": rev * 0.11,
+        }
+        for item, value in lines.items():
+            facts.append(
+                {
+                    "line_item": item,
+                    "period": f"FY {year - 1}-12-31..{year}-12-31",
+                    "value": round(value, 2),
+                    "unit": "USD",
+                    "scale": 1_000_000,
+                    "status": "approved",
+                    "source": f"10-K {year}",
+                }
+            )
+        if segments:
+            head = "co.segments.segment.revenues"
+            for member, label, share in (("a", "Cloud Platform", 0.7), ("b", "Devices", 0.3)):
+                facts.append(
+                    {
+                        "line_item": f"{head}.x.{member}",
+                        "period": f"FY {year - 1}-12-31..{year}-12-31",
+                        "value": round(rev * share, 2),
+                        "unit": "USD",
+                        "scale": 1_000_000,
+                        "status": "approved",
+                        "statement": "segments",
+                        "line_label": label,
+                        "parent": head,
+                        "style": "item",
+                    }
+                )
+    return {
+        StageId.BRIEF.key: {"company": {"name": "Acme", "ticker": "ACME"}, "framing": "sell_side"},
+        StageId.BUSINESS.key: {"peers": [{"ticker": "PEER", "name": "Peer Corp"}]},
+        StageId.HISTORY.key: {"facts": facts},
+        StageId.FORECAST.key: fc,
+        StageId.VALUATION.key: v.compute(fc, inp),
+    }
+
+
+CLEAN = {
+    "s1": (
+        "Investment summary",
+        "We rate Acme Buy with a 12-month price target of $65, implying 62% upside from the current price "
+        "of $40.00. Revenue grew 8% to $1,000 million in FY2025 and we forecast $1,046m in FY2026E, up 4.6%.",
+    ),
+    "s2": (
+        "Estimates",
+        "We expect FY2027 revenue of $1.09bn and EPS of $3.61. Operating margin was 15.0% in FY2025. "
+        "Consensus expects FY2026 revenue of $1,100m, and Peer Corp trades at 22x earnings. "
+        "If revenue falls below $900m we would change the rating. See Exhibit 1.\n\n"
+        "| $ millions | FY2026E | FY2027E |\n|---|---|---|\n"
+        "| Revenue | 1,046 | 1,090 |\n| EPS ($) | 3.33 | 3.61 |",
+    ),
+    "s3": (
+        "Valuation",
+        "Our WACC is 9.7% with terminal growth of 3.0%. The bull case is worth $77.42 (25% probability) and "
+        "the bear case $46.62. Net cash is $100m and the diluted share count is 50 million shares.",
+    ),
+}
+
+
+def report(**bodies: str) -> dict[str, Any]:
+    secs = [{"id": k, "title": t, "body": bodies.get(k, b)} for k, (t, b) in CLEAN.items()]
+    return {
+        "rating_or_conviction": "Buy",
+        "price_target": 65.0,
+        "sections": secs,
+        "exhibits": [{"id": "ex_1", "chart": "revenue", "section_id": "s2"}],
+        "claims": [
+            {
+                "text": "Operating margin was 15.0% in FY2025.",
+                "claim_type": "reported_fact",
+                "evidence_ids": ["https://www.sec.gov/Archives/x"],
+                "object_refs": ["stage3:history"],
+                "section_id": "s2",
+            }
+        ],
+    }
+
+
+def codes(rep: rc.Report, level: str) -> list[str]:
+    return [i.id for i in rep.of(level)]
+
+
+def test_clean_report_has_no_errors_or_warnings() -> None:
+    rep = rc.run(report(), inherited())
+    assert rep.errors == [], [i.text for i in rep.errors]
+    assert rep.of(rc.WARNING) == [], [i.text for i in rep.of(rc.WARNING)]
+    assert rep.counts()["pass"] >= 15
+    assert rc.blocking(report(), inherited()) == []
+    # consensus, peer and conditional numbers are listed as unverified, never as errors
+    unverified = " ".join(i.text for i in rep.of(rc.UNVERIFIED))
+    assert "$1,100m" in unverified and "22x" in unverified
+
+
+def test_wrong_revenue_figure_is_an_error_with_both_values_place_and_fix() -> None:
+    view = report(s2=CLEAN["s2"][1].replace("revenue of $1.09bn", "revenue of $1.25bn"))
+    rep = rc.run(view, inherited())
+    (err,) = rep.errors
+    assert err.id == "numbers.mismatch" and err.where == "Estimates" and err.target == "s2"
+    assert err.found == "$1.25bn" and err.expected == "$1.09bn"
+    assert view["sections"][1]["body"][err.start : err.end] == "$1.25bn"
+    fixed, msg = rc.apply_fix(view, err.fix or {})
+    assert "$1.09bn" in fixed["sections"][1]["body"] and "$1.25bn" not in fixed["sections"][1]["body"]
+    assert "Replaced" in msg
+    assert rc.run(fixed, inherited()).errors == []
+
+
+def test_wrong_table_cell_is_an_error() -> None:
+    view = report(s2=CLEAN["s2"][1].replace("| 1,046 |", "| 1,146 |"))
+    (err,) = rc.run(view, inherited()).errors
+    assert err.found == "1,146" and err.expected == "1,046" and "Revenue FY2026" in err.text
+
+
+def test_mismatched_price_target_in_text_and_field() -> None:
+    view = report(s1=CLEAN["s1"][1].replace("target of $65", "target of $72"))
+    (err,) = rc.run(view, inherited()).errors
+    assert err.id == "consistency.price_target" and err.found == "$72" and err.expected == "$65"
+    view = report()
+    view["price_target"] = 90.0  # the field no longer agrees with Stage 5 (64.99) or with the text
+    ids = codes(rc.run(view, inherited()), rc.ERROR)
+    assert "consistency.target_vs_valuation" in ids and "consistency.price_target" in ids
+    fix = next(i.fix for i in rc.run(view, inherited()).errors if i.id == "consistency.target_vs_valuation")
+    fixed, _ = rc.apply_fix(view, fix or {})
+    assert fixed["price_target"] == pytest.approx(64.99)
+
+
+def test_upside_must_equal_target_over_price_minus_one() -> None:
+    view = report(s1=CLEAN["s1"][1].replace("62% upside", "45% upside"))
+    (err,) = rc.run(view, inherited()).errors
+    assert err.id == "consistency.upside" and err.found == "45%"
+
+
+def test_scenario_value_and_probability_must_match_stage5() -> None:
+    view = report(s3=CLEAN["s3"][1].replace("$77.42 (25% probability)", "$95.00 (40% probability)"))
+    rep = rc.run(view, inherited())
+    assert "40%" in [i.found for i in rep.errors]
+    assert "$95.00" in [i.found for i in rep.errors + rep.of(rc.WARNING)]
+
+
+def test_claim_without_evidence_and_unreviewed_ai_claim() -> None:
+    view = report()
+    view["claims"] += [
+        {"text": "Revenue grew 8%", "claim_type": "reported_fact", "section_id": "s1"},
+        {"text": "Margins will expand", "claim_type": "ai_generated", "section_id": "s1"},
+        {"text": "EPS of $3.61", "claim_type": "reported_fact", "object_refs": ["stage5:valuation"]},
+        {"text": "Street sees $1,100m", "claim_type": "consensus", "evidence_ids": ["doc_1"]},
+    ]
+    rep = rc.run(view, inherited())
+    assert codes(rep, rc.ERROR) == ["claims.no_evidence", "claims.unreviewed"]
+    warn = [i.text for i in rep.of(rc.WARNING)]
+    assert any("reported fact should cite a filing" in t for t in warn)
+    assert any("date the consensus was taken" in t for t in warn)
+
+
+def test_bad_exhibit_reference() -> None:
+    view = report(s2=CLEAN["s2"][1].replace("See Exhibit 1.", "See Exhibit 4 and [[ex_gone]]."))
+    rep = rc.run(view, inherited())
+    assert codes(rep, rc.ERROR) == ["exhibits.bad_ref", "exhibits.bad_ref"]
+    assert any("Exhibit 4" in i.text for i in rep.errors)
+
+
+class _Out:
+    def __init__(
+        self, oid: str, version: int, status: str, payload: dict[str, Any], parents: list[str]
+    ) -> None:
+        self.output_id, self.version, self.payload = oid, version, payload
+        self.status = type("S", (), {"value": status})()
+        self.approved_at, self.parent_output_ids, self.note = date(2026, 11, 20), parents, ""
+
+
+class _Wf:
+    """Stage versions as StageWorkflow lists them: Stage 4 was re-approved (v2) after the draft used v1."""
+
+    def __init__(self, inh: dict[str, Any], new_forecast: dict[str, Any]) -> None:
+        self.rows: dict[StageId, list[_Out]] = {
+            s: [_Out(f"out_{s.key}1", 1, "approved", inh[s.key], [])] for s in StageId.VIEW.upstream
+        }
+        self.rows[StageId.FORECAST][0].status.value = "superseded"
+        self.rows[StageId.FORECAST].append(_Out("out_forecast2", 2, "approved", new_forecast, []))
+        parents = [f"out_{s.key}1" for s in StageId.VIEW.upstream]
+        self.rows[StageId.VIEW] = [_Out("out_view1", 1, "stale", {}, parents)]
+
+    def history(self, run_id: str, stage: StageId, proposals: bool = True) -> list[_Out]:
+        return self.rows[stage]
+
+    def current(self, run_id: str, stage: StageId) -> _Out:
+        return self.rows[stage][-1]
+
+
+def test_stale_exhibit_superseded_citation_and_freshness(monkeypatch: pytest.MonkeyPatch) -> None:
+    from erw.exhibits import data as exdata
+
+    monkeypatch.setattr(exdata, "load_context", lambda ticker, run_id: {})
+    inh = inherited()
+    newer = copy.deepcopy(inh[StageId.FORECAST.key])
+    for case in newer["statements"].values():
+        case["income_statement"]["revenue"] = [x * 1.2 for x in case["income_statement"]["revenue"]]
+    view = report()
+    view["claims"][0]["object_refs"] = ["stage4:out_forecast1"]
+    ctx = rc.load_context("run_1", view, inh, wf=_Wf(inh, newer))
+    ctx.today = date(2026, 3, 1)  # the share price is dated 2026-01-01
+    rep = rc.run(view, inh, ctx)
+    warn = {i.id: i.text for i in rep.of(rc.WARNING)}
+    assert "exhibits.stale" in warn
+    assert "v1 (superseded); v2 is approved now" in warn["claims.evidence_superseded"]
+    assert (
+        "Stage 4 was re-approved" in warn["freshness.upstream"]
+        and "Revenue FY2026" in warn["freshness.upstream"]
+    )
+    assert "Estimates" in warn["freshness.upstream"]  # the sections that quote the changed numbers
+    assert "older than 7 days" in warn["freshness.price"]
+    assert rep.errors == []  # staleness warns; the workflow's own stale rule is what blocks
+
+
+def test_errors_block_approval_and_warnings_do_not() -> None:
+    spec, inh = STAGES[StageId.VIEW], inherited()
+    base = [i for i in spec.approval_issues(report(), inh) if "Sell-side report" not in i]
+    assert base == []
+    bad = report(s2=CLEAN["s2"][1].replace("revenue of $1.09bn", "revenue of $1.25bn"))
+    issues = spec.approval_issues(bad, inh)
+    assert any("$1.25bn" in i and "$1.09bn" in i and "Estimates" in i for i in issues)
+    rounding = report(s2=CLEAN["s2"][1].replace("EPS of $3.61", "EPS of $3.6").replace("$1.09bn", "$1.1bn"))
+    rep = rc.run(rounding, inh)
+    assert rep.errors == []
+    assert [i for i in spec.approval_issues(rounding, inh) if "Sell-side report" not in i] == []
+    assert spec.approval_issues(bad) != issues  # without the approved inputs only the payload rule runs
+
+
+def test_company_lines_are_matched_under_their_own_labels() -> None:
+    inh = inherited(segments=True)
+    good = "Cloud Platform revenue was $700m in FY2025 and Devices revenue $300m."
+    bad = "Cloud Platform revenue was $820m in FY2025."
+    view = {"sections": [{"id": "s1", "title": "Segments", "body": good}]}
+    assert rc.run(view, inh).errors == []
+    assert rc.run(view, inh).counts()["pass"] >= 2
+    view["sections"][0]["body"] = bad
+    (err,) = rc.run(view, inh).errors
+    assert err.expected == "$700m" and "Cloud Platform" in err.text
+
+
+def test_checks_that_do_not_apply_are_skipped() -> None:
+    rep = rc.run({"sections": [{"id": "s1", "title": "Note", "body": "Revenue was $5bn in FY2025."}]}, {})
+    assert rep.errors == [] and rep.of(rc.WARNING) == []
+    assert rc.blocking({}, {}) == []
+
+
+def test_results_use_the_shared_shape() -> None:
+    out = rc.results(report(s1=CLEAN["s1"][1].replace("target of $65", "target of $72")), inherited())
+    fail = [r for r in out if r.status == "fail"]
+    assert len(fail) == 1 and fail[0].id == "consistency.price_target" and fail[0].stage == "view"
+    assert fail[0].target == "s1" and "$65" in fail[0].fix
+    assert {r.status for r in out} <= {"pass", "partial", "fail", "judgment"}
+
+
+# Realistic report prose that is right, or that the model cannot judge. None of it may be flagged.
+REALISTIC = [
+    "We raise our price target to $65 from $58 after the quarter.",
+    "Revenue rose from $926m in FY2024 to $1,000m in FY2025.",
+    "FY2026E revenue of $1,046m compares with consensus of $1,060m.",
+    "Management guided to FY2026 revenue of $1.02-1.06bn.",
+    "The stock trades at 12.0x forward earnings versus a five-year average of 16x.",
+    "Shares have fallen 18% year to date and are down 30% from the 52-week high of $57.",
+    "Q3 revenue of $262m was up 5% year on year.",
+    "We assume a WACC of 9.7%, a terminal growth rate of 3.0% and a tax rate of 21%.",
+    "A 1% change in WACC moves our value per share by about $9.",
+    "Revenue should compound at about 4% a year through FY2030.",
+    "Gross margin of 40% in FY2026E is in line with FY2025.",
+    "We would turn more positive if operating margin exceeded 20%.",
+    "Net income of $110m in FY2025 implies a net margin of 11.0%.",
+    "Our bear case of $46.62 assumes revenue declines 2% a year; we give it a 25% probability.",
+    "The base case carries a 50% weight and the bull case 25%.",
+    "On 19 Nov 2026 the company announced a $500m buyback programme.",
+    "Peer Corp reported revenue growth of 12% and an operating margin of 31%.",
+    "The industry is growing at 6-8% a year and the addressable market is about $40bn.",
+    "At $40.00 the shares trade on 12.0x FY2026E EPS of $3.33.",
+    "Our $65 target implies 62% upside, or 59% to our probability-weighted value of $63.53.",
+    "Over the last three years revenue has grown at 8% a year.",
+    "EPS grows from $3.33 in FY2026E to $4.29 in FY2030E.",
+    "The company has $200m of cash and $100m of total debt, or net cash of $100m.",
+    "Roughly 40% of revenue is recurring, on our estimate.",
+    "Adjusted EBITDA margin was 24% last year.",
+]
+
+
+def test_false_positive_rate_on_realistic_text() -> None:
+    inh = inherited()
+    refs = rn.references(inh, {"price_target": 65.0})
+    flagged, total = [], 0
+    for sentence in REALISTIC:
+        for f in rn.scan(sentence, refs):
+            total += 1
+            if f.status == rn.MISMATCH and f.strict:
+                flagged.append((sentence, f.text, f.label, f.expected))
+    assert total >= 45
+    assert flagged == [], flagged  # 0 false errors on this corpus
+
+
+def test_number_tokens_and_periods() -> None:
+    toks = {
+        t.text: t
+        for t in rn.tokens("$23.4bn, 12.5%, 150bps, 18.5x, $1,234.50, 450 million shares, 2026, 3 items")
+    }
+    assert set(toks) == {"$23.4bn", "12.5%", "150bps", "18.5x", "$1,234.50", "450 million shares"}
+    assert toks["$23.4bn"].scale == 1e3 and toks["$23.4bn"].decimals == 1
+    years = [
+        (p.year, p.style, p.suffix) for p in rn.periods("FY2026E, FY27, fiscal 2028 and 2029; 19 Nov 2026")
+    ]
+    assert years == [(2026, "FY2026", "E"), (2027, "FY26", ""), (2028, "fiscal 2026", ""), (2029, "2026", "")]
+
+
+def test_period_label_and_suffix_warnings() -> None:
+    body = "Revenue was $1,000m in FY2025E. We forecast $1,046m in FY26 and $1.09bn in FY2027E."
+    rep = rc.run({"sections": [{"id": "s1", "title": "T", "body": body}]}, inherited())
+    ids = codes(rep, rc.WARNING)
+    assert "consistency.period_suffix" in ids and "consistency.period_labels" in ids
+    assert rep.errors == []

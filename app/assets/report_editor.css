@@ -48,3 +48,10 @@ mark.erw-hl, span.erw-hl { padding: 0 2px; border-radius: 3px; color: inherit; }
 .erw-hl-ai_generated { background: var(--erw-stale-soft); box-shadow: inset 0 -2px 0 var(--erw-claim-ai); }
 .erw-hl-legend { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11.5px; margin: 0 0 12px; }
 .erw-hl-legend .erw-hl { padding: 1px 6px; }
+
+/* Checks tab (consistency checks against the approved model) */
+.erw-chk-head.erw-chk-warn { background: var(--erw-warning-soft, rgba(200, 140, 0, .12)); color: var(--erw-warning); }
+.erw-chk-list li.erw-chk-group { color: var(--erw-muted); padding-top: 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .03em; }
+.erw-chk-snippet { color: var(--erw-muted); font-size: 12px; margin: 2px 0 0 18px; }
+.erw-chk-actions { margin: 3px 0 4px 18px; }
+.erw-chk-actions .btn { font-size: 12px; }

@@ -99,8 +99,9 @@ class ViewStage(StageSpec):
     fields_in = "All approved outputs, consensus (optional)"
     approval_rule = (
         "Every key question you wrote in the brief answered with evidence (default key questions are "
-        "optional); zero claims without evidence; every number traces to an approved object; disclaimer "
-        "present."
+        "optional); zero claims without evidence; every number traces to an approved object (no number, "
+        "price target or upside in the text contradicts the approved Stages 3-5, and every exhibit "
+        "reference exists); disclaimer present."
     )
     payload_model = ViewOutput
 
@@ -146,4 +147,9 @@ class ViewStage(StageSpec):
                     issues.append(f"key question not answered: '{text[:60]}'")
         if brief and "framing" not in defaults:
             issues += template_for(brief.get("framing")).issues(model.model_dump(mode="json"))
+        # the report against the approved model: a number that contradicts it, a price target or upside
+        # that disagrees, a reference to an exhibit that does not exist (erw.services.report_checks)
+        from erw.services.report_checks import blocking  # late: the checks read every stage
+
+        issues += blocking(model.model_dump(mode="json"), inherited)
         return issues

@@ -23,6 +23,8 @@ def complete_run(
             payload["company"] = {**payload["company"], "ticker": ticker, "name": f"{ticker} Inc."}
         if s == StageId.BUSINESS:
             payload["industry_pack_id"] = pack
+        if s == StageId.VALUATION:  # the report's target must agree with the approved valuation
+            payload["methods"][0]["value_per_share"] = target
         if s == StageId.VIEW:
             payload["price_target"] = target
             payload["report_doc"] = f"# {ticker} report {target}\n\nBody."

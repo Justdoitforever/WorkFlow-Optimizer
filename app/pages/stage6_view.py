@@ -29,6 +29,7 @@ from erw.domain.stages.stage6_templates import ReportTemplate, framing_of, templ
 from erw.domain.stages.stage6_view import DEFAULT_DISCLAIMER, norm_question
 from erw.exhibits import report as exr
 from erw.export.report_pdf import report_pdf
+from erw.services import report_checks as rc
 from erw.services import report_doc as rd
 from erw.services import scorecard as sc
 
@@ -237,6 +238,18 @@ def from_valuation(view: dict[str, Any], inherited: dict[str, Any]) -> tuple[dic
 
 
 # ------------------------------------------------------------------ page
+def check_report(view: dict[str, Any], inherited: dict[str, Any], run_id: str | None) -> rc.Report:
+    """The consistency checks for the editor: with the run's records (stage versions, documents, Street
+    dates, exhibit data) when they can be read, else the checks that need only the payloads."""
+    context = None
+    if run_id and inherited:
+        try:
+            context = rc.load_context(run_id, view, inherited)
+        except Exception:  # noqa: BLE001 - the payload-only checks still run
+            context = None
+    return rc.run(view, inherited, context)
+
+
 def work_area() -> html.Div:
     return ed.layout()
 
@@ -516,9 +529,62 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             view = parse(out)
         return dump(rd.with_doc(view)), None, msg, note, ex_msg
 
+    # -------------------------------------------------- consistency checks (only while their tab is open)
+    @app.callback(
+        Output("rep-chk-body", "children"),
+        Output("rep-chk-fixes", "data"),
+        Input("rep-tabs", "active_tab"),
+        Input("rep-chk-run", "n_clicks"),
+        Input(payload, "value"),
+        State(inherited_id, "children"),
+        State("research-run", "value"),
+        prevent_initial_call=True,
+    )
+    def _checks(tab, _run, payload_text, inherited_text, run_id):  # type: ignore[no-untyped-def]
+        if tab != "checks":
+            return no_update, no_update
+        inherited = load_json(inherited_text)
+        view = editor_view(payload_text, inherited)
+        return ed.consistency_view(check_report(view, inherited, run_id), rc.GROUPS)
+
+    @app.callback(
+        Output(payload, "value", allow_duplicate=True),
+        Output("rep-origin", "data", allow_duplicate=True),
+        Output("rep-chk-msg", "children"),
+        Input({"type": "rep-chk-fix", "i": ALL}, "n_clicks"),
+        State("rep-chk-fixes", "data"),
+        State(payload, "value"),
+        State(inherited_id, "children"),
+        prevent_initial_call=True,
+    )
+    def _fix(_clicks, fixes, payload_text, inherited_text):  # type: ignore[no-untyped-def]
+        trig = ctx.triggered_id
+        if not isinstance(trig, dict) or not ctx.triggered or not ctx.triggered[0].get("value"):
+            return no_update, no_update, no_update
+        fixes = fixes or []
+        if not 0 <= trig["i"] < len(fixes):
+            return no_update, no_update, no_update
+        view = editor_view(payload_text, load_json(inherited_text))
+        fixed, message = rc.apply_fix(view, fixes[trig["i"]])
+        if fixed is view:
+            return no_update, no_update, html.Div(message, className="text-danger small")
+        return dump(rd.with_doc(fixed)), None, html.Div(message, className="text-success small")
+
+    @app.callback(
+        Output("rep-tabs", "active_tab", allow_duplicate=True),
+        Input({"type": "rep-chk-go", "t": ALL, "n": ALL}, "n_clicks"),
+        prevent_initial_call=True,
+    )
+    def _go(_clicks):  # type: ignore[no-untyped-def]
+        trig = ctx.triggered_id
+        if not isinstance(trig, dict) or not ctx.triggered or not ctx.triggered[0].get("value"):
+            return no_update
+        return ed.CHK_TABS.get(trig["t"], "write")  # a section id opens the Write tab
+
     # -------------------------------------------------- export
     @app.callback(
         Output("rep-download", "data"),
+        Output("rep-exp-msg", "children"),
         Input("rep-exp-md", "n_clicks"),
         Input("rep-exp-pdf", "n_clicks"),
         State(payload, "value"),
@@ -528,18 +594,20 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     )
     def _export(_md, _pdf, payload_text, inherited_text, run_id):  # type: ignore[no-untyped-def]
         if not ctx.triggered or not ctx.triggered[0].get("value"):
-            return no_update
+            return no_update, no_update
         inherited = load_json(inherited_text)
         view = rd.with_doc(editor_view(payload_text, inherited))
         name, ticker = _company(inherited)
         data = exv.report_data(inherited, view, run_id) if inherited else None
         stem = f"{ticker or 'report'}_research_report_draft"
+        # the same checks as the Checks tab: the file still downloads, with a warning if errors remain
+        banner = ed.export_banner(check_report(view, inherited, run_id).errors)
         if ctx.triggered_id == "rep-exp-pdf":
-            return dcc.send_bytes(report_pdf(view, name, ticker, data=data), f"{stem}.pdf")
+            return dcc.send_bytes(report_pdf(view, name, ticker, data=data), f"{stem}.pdf"), banner
         md = (
             exr.markdown(view, data) if view.get("sections") else (view.get("report_doc") or "")
         ).rstrip() + f"\n\n---\n\n*{view.get('disclaimer') or DEFAULT_DISCLAIMER}*\n"
-        return dict(content=md, filename=f"{stem}.md", type="text/markdown")
+        return dict(content=md, filename=f"{stem}.md", type="text/markdown"), banner
 
     # -------------------------------------------------- report quality (advisory; own tab)
     report_quality.register_callbacks(app, payload, inherited_id, editor_view, dump, digest)
