@@ -20,6 +20,8 @@ from typing import Any
 
 from erw.engine import target as tg
 
+MIN_COMPS = 3  # fewer valuation comps than this: competitor-only peers count too
+
 # method key -> (peer column, x for the fit, x label)
 MULTIPLE_COLS: dict[str, tuple[str, str, str]] = {
     "pe": ("pe_ntm", "eps_growth", "EPS growth FY1 to FY2"),
@@ -65,11 +67,19 @@ def build(
     peer_set: list[dict[str, Any]] | None,
     forecast: dict[str, Any],
     ticker: str = "",
-    stage2_peers: list[str] | None = None,
+    stage2_peers: list[Any] | None = None,
 ) -> dict[str, Any]:
+    """``stage2_peers``: tickers, or the Stage 2 peer dicts (their ``relation`` is read: a peer named only
+    as a business ``competitor``, never used as a valuation comp, is shown but kept out of the median and
+    the fit while at least ``MIN_COMPS`` valuation comps remain)."""
     term = terminal or {}
     by_t: dict[str, dict[str, Any]] = {}
-    allowed = {t.upper() for t in stage2_peers or []}
+    relation: dict[str, str] = {}
+    for p in stage2_peers or []:
+        t = str(p.get("ticker") if isinstance(p, dict) else p or "").strip().upper()
+        if t:
+            relation[t] = str(p.get("relation") or "") if isinstance(p, dict) else ""
+    allowed = set(relation)
     for p in peer_set or []:
         t = str(p.get("ticker") or "").upper()
         if t:
@@ -89,12 +99,24 @@ def build(
         r["in_stage2"] = (
             not allowed or r["ticker"] in allowed
         )  # terminal rows outside the Stage 2 set are flagged
-    rows.sort(key=lambda r: (not r["in_stage2"], r["ticker"]))
+        r["relation"] = relation.get(r["ticker"], "")
+    comps_only = [r for r in rows if r["relation"] != "competitor"]
+    use_competitors = len(comps_only) < MIN_COMPS
+    for r in rows:
+        # terminal peers outside the Stage 2 set still count (the analyst exported them); they are flagged
+        r["in_stats"] = use_competitors or r["relation"] != "competitor"
+        if not r["in_stats"]:
+            r["excluded_reason"] = (
+                "Named as a business competitor, not used as a valuation comp: shown, not in the median "
+                "or the fit."
+            )
+    rows.sort(key=lambda r: (not r["in_stats"], not r["in_stage2"], r["ticker"]))
+    used = [r for r in rows if r["in_stats"]] or rows
     cx = company_x(forecast)
     stats: dict[str, Any] = {}
     fits: dict[str, Any] = {}
     for m, (col, xk, xl) in MULTIPLE_COLS.items():
-        vals = [float(r[col]) for r in rows if isinstance(r.get(col), int | float) and r[col] > 0]
+        vals = [float(r[col]) for r in used if isinstance(r.get(col), int | float) and r[col] > 0]
         if not vals:
             continue
         p25, p75 = _quart(vals)
@@ -108,7 +130,7 @@ def build(
         }
         pts = [
             (float(r[xk]), float(r[col]))
-            for r in rows
+            for r in used
             if isinstance(r.get(xk), int | float) and isinstance(r.get(col), int | float) and r[col] > 0
         ]
         fit = tg.peer_fit(pts, cx.get(xk))
@@ -117,7 +139,7 @@ def build(
             x_label=xl,
             points=[
                 {"ticker": r["ticker"], "x": r[xk], "y": r[col]}
-                for r in rows
+                for r in used
                 if isinstance(r.get(xk), int | float) and isinstance(r.get(col), int | float) and r[col] > 0
             ],
         )

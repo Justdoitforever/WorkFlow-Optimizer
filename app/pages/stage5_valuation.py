@@ -1086,6 +1086,15 @@ def scenarios_view(payload: dict[str, Any]) -> Any:
     )
 
 
+def _peer_label(r: dict[str, Any]) -> str:
+    """Ticker, flagged when the peer is shown but kept out of the median and the fit."""
+    if r.get("excluded_reason"):
+        return f"{r['ticker']} (competitor, not a valuation comp)"
+    if not r.get("in_stage2", True):
+        return f"{r['ticker']} (not a Stage 2 peer)"
+    return str(r["ticker"])
+
+
 def comps_view(payload: dict[str, Any]) -> Any:
     import plotly.graph_objects as go
 
@@ -1110,7 +1119,7 @@ def comps_view(payload: dict[str, Any]) -> Any:
     body = [
         html.Tr(
             [
-                html.Td(r["ticker"] + ("" if r.get("in_stage2", True) else " (not a Stage 2 peer)")),
+                html.Td(_peer_label(r), title=r.get("excluded_reason", "")),
                 *[html.Td(_x(r.get(k), u), className="erw-num") for k, _, u in cols],
                 html.Td("; ".join(x for x in r.get("sources") or [] if x), className="erw-muted"),
             ]
@@ -1192,6 +1201,15 @@ def comps_view(payload: dict[str, Any]) -> Any:
                 dbc.Table([head, html.Tbody(body)], size="sm", className="erw-fin"),
                 className="table-responsive",
             ),
+            html.Small(
+                "Left out of the median and the fit: "
+                + "; ".join(
+                    f"{r['ticker']}: {r['excluded_reason']}" for r in rows if r.get("excluded_reason")
+                ),
+                className="erw-hint d-block",
+            )
+            if any(r.get("excluded_reason") for r in rows)
+            else None,
             graph,
         ]
     )
@@ -2103,7 +2121,7 @@ def market_blocks(
     forecast = inherited.get(StageId.FORECAST.key) or {}
     business = inherited.get(StageId.BUSINESS.key) or {}
     ticker = str(((inherited.get(StageId.BRIEF.key) or {}).get("company") or {}).get("ticker") or "").upper()
-    stage2 = [str(p.get("ticker") or "") for p in business.get("peers") or [] if p.get("ticker")]
+    stage2 = [p for p in business.get("peers") or [] if isinstance(p, dict) and p.get("ticker")]
     out: dict[str, Any] = {}
     comps = cp.build(terminal, peer_set, forecast, ticker, stage2)
     if comps["rows"]:

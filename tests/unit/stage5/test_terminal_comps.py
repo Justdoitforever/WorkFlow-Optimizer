@@ -182,6 +182,40 @@ def test_comps_build_stats_fit_and_bands():
     assert set(b) == {"pe", "ev_ebitda"} and b["pe"]["mean"] == pytest.approx(27.0)
 
 
+def test_comps_keep_competitor_only_peers_out_of_the_median():
+    term = te.parse(filled(), "x.xlsx", "NVDA")
+    fc = forecast()
+    extra = [
+        {"ticker": t, "pe_ntm": pe, "eps_growth": g}
+        for t, pe, g in (("QCOM", 18.0, 0.1), ("TXN", 22.0, 0.05))
+    ]
+    s2 = [
+        {"ticker": "AMD", "relation": "valuation_comp"},
+        {"ticker": "AVGO", "relation": "both"},
+        {"ticker": "INTC", "relation": "competitor"},
+        {"ticker": "QCOM", "relation": ""},  # older peers have no relation: a valuation comp
+    ]
+    c = cp.build(term, extra, fc, "NVDA", s2)
+    rows = {r["ticker"]: r for r in c["rows"]}
+    assert rows["INTC"]["in_stats"] is False and "competitor" in rows["INTC"]["excluded_reason"]
+    assert rows["TXN"]["in_stats"] is True and rows["TXN"]["in_stage2"] is False  # flagged, still counted
+    assert c["stats"]["pe"]["n"] == 4  # AMD, AVGO, QCOM, TXN
+    assert "INTC" not in {p["ticker"] for p in c["fits"]["pe"]["points"]}
+    # too few valuation comps: competitors count too, so the median is not built from one or two names
+    few = cp.build(
+        term,
+        None,
+        fc,
+        "NVDA",
+        [{"ticker": "AMD", "relation": "valuation_comp"}, {"ticker": "INTC", "relation": "competitor"}],
+    )
+    assert {r["ticker"] for r in few["rows"] if r["in_stats"]} == {"AMD", "AVGO", "INTC"}
+    from app.pages import stage5_valuation as page
+
+    view = str(page.comps_view({"comps": c}))
+    assert "competitor, not a valuation comp" in view and "Left out of the median" in view
+
+
 def test_market_blocks_and_page_render():
     from app.pages import stage5_valuation as page
 
