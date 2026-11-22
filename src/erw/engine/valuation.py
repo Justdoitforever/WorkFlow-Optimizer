@@ -1013,6 +1013,9 @@ def bridge_steps(
 
 
 # ------------------------------------------------------------------ broker-style price target
+MIN_PEERS_FOR_MEDIAN = 3  # fewer peers with a multiple: the median is shown, never used automatically
+
+
 def _dcf_value(result: dict[str, Any]) -> float | None:
     base = result["cases"].get("base") or {}
     vals = base.get("values") or {}
@@ -1051,6 +1054,28 @@ def price_target_block(
                 roe = s["net_income"][1] / s["equity"][0]
             out["roe_fwd"] = roe
             out["justified_pb"] = tg.justified_pb(roe, ke, g)
+            rd = _num(ind.get("reserve_development"))
+            if rd and roe is not None and s and s["equity"][0]:
+                # a reserve release (favourable development) is not repeatable: strip it, after tax
+                after_tax = rd * (1 - (_num(inp.get("tax_rate")) or 0.0))
+                under = roe - after_tax / s["equity"][0]
+                out["roe_underlying"] = under
+                out["justified_pb_reported"] = out["justified_pb"]
+                out["justified_pb"] = tg.justified_pb(under, ke, g)
+                out["roe_note"] = (
+                    f"Underlying ROE {under:.1%} strips ${rd:,.0f}M of prior-year reserve development "
+                    f"(after tax) from the forecast {roe:.1%}; the justified P/B uses the underlying ROE."
+                )
+            xc = tg.excess_capital(ind)
+            if xc is not None:
+                out["capital_note"] = (
+                    f"Excess capital ${xc:,.0f}M (CET1 {_num(ind.get('cet1_ratio')):.1%} vs target "
+                    f"{_num(ind.get('cet1_target')):.1%}) is valued at face value; the multiple applies "
+                    "to the rest of book."
+                    if xc > 0
+                    else f"CET1 is ${-xc:,.0f}M short of the target ratio: no excess capital is added, and "
+                    "rebuilding capital would hold back buybacks and dividends."
+                )
         cases: dict[str, Any] = {}
         for case in result["cases"]:
             x = _num((t.get("case_multiples") or {}).get(case)) or multiple
@@ -1072,6 +1097,7 @@ def price_target_block(
         out["upside"] = out["target"] / price - 1
         out["price"] = price
     xs: list[dict[str, Any]] = []
+    medians = t.get("peer_medians") or {}
     listed = list(choice.get("cross_checks") or [])
     if not any(c.get("method") == "dcf" for c in listed) and mt.applies(choice, "dcf"):
         listed.append({"method": "dcf", "label": "DCF (cross-check)", "reason": "Intrinsic value check."})
@@ -1096,16 +1122,65 @@ def price_target_block(
             row["value"], row["note"] = sp.get("per_share"), sp.get("note", "")
         elif m in mt.MULTIPLE_METHODS:
             x = _num((t.get("cross_multiples") or {}).get(m))
+            pm = medians.get(m) or {}
+            n_peers = int(_num(pm.get("n")) or 0)
+            if x is not None:
+                row["multiple_source"] = "entered"
+            elif _num(pm.get("median")) and n_peers >= MIN_PEERS_FOR_MEDIAN:
+                x = _num(pm.get("median"))
+                row["multiple_source"] = "peer median"
+                row["note"] = (
+                    f"{x:.1f}x: median of {n_peers} peers ({pm.get('source') or 'peer comps'}). "
+                    "Type a multiple to replace it."
+                )
+            elif _num(pm.get("median")):
+                row["peer_median"] = _num(pm.get("median"))
             if x is not None:
                 row["multiple"] = x
                 row["value"] = tg.price_target(forecast, inp, m, x, "base", vd, horizon, add_div).get(
                     "target"
                 )
             else:
-                row["note"] = "Enter a multiple for this cross-check."
+                row["note"] = (
+                    f"Enter a multiple for this cross-check (only {n_peers} peers have one, median "
+                    f"{row['peer_median']:.1f}x: too few to use automatically)."
+                    if row.get("peer_median")
+                    else "Enter a multiple for this cross-check (no peer multiples to take a median from)."
+                )
             row["current_multiple"] = tg.current_multiple(price, forecast, inp, m, vd)
             row["dcf_implied_multiple"] = tg.implied_multiple(dcf_v, forecast, inp, m, vd, horizon)
         xs.append(row)
+    if mt.applies(choice, "p_b") or method == "p_b":
+        for key, m, label, what, ret in (
+            ("tangible_book", "p_tbv", "P/TBV against ROTCE", "goodwill and intangibles", "ROTCE"),
+            ("book_ex_aoci", "p_b_ex_aoci", "P/B excluding AOCI", "AOCI", "ROE excluding AOCI"),
+        ):
+            book0 = _num(ind.get(key))
+            if not book0:
+                continue
+            adj = 0.0
+            if key == "book_ex_aoci" and _num(ind.get("reserve_development")):
+                adj = (_num(ind.get("reserve_development")) or 0.0) * (1 - (_num(inp.get("tax_rate")) or 0.0))
+            ab = tg.adjusted_book(forecast, inp, book0, ke, g, adj, vd, horizon, add_div)
+            row = {
+                "method": m,
+                "label": label,
+                "reason": f"Book value without {what}, against the return earned on it.",
+                "value": ab.get("value"),
+                "multiple": ab.get("multiple"),
+                "multiple_source": "justified",
+                "detail": ab,
+            }
+            if ab.get("value") is not None:
+                row["note"] = (
+                    f"Justified {ab['multiple']:.2f}x on {ret} {ab['return']:.1%}; "
+                    f"${ab['per_share_at_target']:,.2f} a share at the target date ({what} held flat)."
+                )
+                if price and ab.get("per_share_now"):
+                    row["current_multiple"] = price / ab["per_share_now"]
+            else:
+                row["note"] = ab.get("note", "")
+            xs.append(row)
     out["cross_checks"] = xs
     return out
 

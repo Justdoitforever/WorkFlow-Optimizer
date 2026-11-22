@@ -82,8 +82,16 @@ def _from_legacy(st: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def series(forecast: dict[str, Any], case: str = "base", anchor: date | None = None) -> dict[str, Any]:
+def series(
+    forecast: dict[str, Any],
+    case: str = "base",
+    anchor: date | None = None,
+    industry: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Per fiscal year (base actual first): fiscal year ends and each forward metric the targets use.
+
+    ``industry`` (the Stage 5 industry inputs): ``gains_on_sale`` is taken out of FFO each year (NAREIT
+    FFO excludes gains on property sales).
 
     Without a base fiscal year end (older hand-built forecasts), year ends are counted from ``anchor``
     (the valuation date): the first forecast year is then the next twelve months."""
@@ -147,7 +155,8 @@ def series(forecast: dict[str, Any], case: str = "base", anchor: date | None = N
         end0 = anchor
     ends = [_add_years(end0, i) if end0 else None for i in range(n)]
     bvps = [e / s if e is not None and s else None for e, s in zip(eq, sh, strict=True)]
-    ffo = [x + (d or 0.0) if x is not None else None for x, d in zip(ni, da, strict=True)]
+    gains = _n((industry or {}).get("gains_on_sale")) or 0.0
+    ffo = [x + (d or 0.0) - gains if x is not None else None for x, d in zip(ni, da, strict=True)]
     ffops = [x / s if x is not None and s else None for x, s in zip(ffo, sh, strict=True)]
     return {
         "periods": periods,
@@ -252,7 +261,8 @@ def price_target(
 ) -> dict[str, Any]:
     """Target multiple x forward metric at the target date (+ dividends to the target date)."""
     vd = valuation_date or date.today()
-    s = series(forecast, case, vd)
+    industry = inputs.get("industry") or {}
+    s = series(forecast, case, vd, industry)
     if not s or method not in mt.MULTIPLE_METHODS:
         return {"method": method, "note": "No forward model for this case." if not s else "Not a multiple."}
     label, basis, metric = mt.METHODS[method]
@@ -295,6 +305,16 @@ def price_target(
     if basis == "equity":
         equity_ps = multiple * fwd_t
         out["per_share_metric"] = fwd_t
+        xc = excess_capital(industry) if method == "p_b" else None
+        if xc and xc > 0 and shares and fwd_t > xc / shares:
+            # capital above the target ratio is worth its face value: the multiple applies to the rest
+            x_ps = xc / shares
+            equity_ps = multiple * (fwd_t - x_ps) + x_ps
+            out["excess_capital"] = xc
+            out["excess_capital_per_share"] = x_ps
+        gains = _n(industry.get("gains_on_sale"))
+        if metric == "ffops" and gains:
+            out["ffo_adjustment"] = f"FFO excludes ${gains:,.0f}M of gains on property sales a year."
     else:
         ev = multiple * fwd_t
         nd = at_date(s["net_debt"], ends, tdate)
@@ -332,9 +352,6 @@ def implied_multiple(
     eps = one.get("equity_per_share")
     if eps is None:
         return None
-    _, basis, _m = mt.METHODS[method]
-    if basis == "equity":
-        return value_ps / eps if eps else None
     # equity_ps(x) = (x * metric - nd + other) / shares, linear in x
     zero = price_target(forecast, inputs, method, 0.0, "base", valuation_date, horizon_months, False)
     e0 = zero.get("equity_per_share")
@@ -359,6 +376,64 @@ def justified_pb(roe: float | None, ke: float | None, g: float | None) -> float 
     if roe is None or ke is None or g is None or ke <= g:
         return None
     return (roe - g) / (ke - g)
+
+
+def excess_capital(industry: dict[str, Any] | None) -> float | None:
+    """Bank capital above (+) or below (-) the target ratio, $M: (CET1 ratio - target) x risk-weighted
+    assets. None until all three are entered."""
+    ind = industry or {}
+    c, t, rwa = _n(ind.get("cet1_ratio")), _n(ind.get("cet1_target")), _n(ind.get("rwa"))
+    if c is None or t is None or not rwa:
+        return None
+    return (c - t) * rwa
+
+
+def adjusted_book(
+    forecast: dict[str, Any],
+    inputs: dict[str, Any],
+    book0: float | None,
+    ke: float,
+    g: float,
+    ni_adjust: float = 0.0,
+    valuation_date: date | None = None,
+    horizon_months: int = 12,
+    add_dividends: bool | None = None,
+) -> dict[str, Any]:
+    """A price-to-book check on an adjusted book value (tangible book, book excluding AOCI).
+
+    ``book0`` is the adjusted book at the last balance sheet; its gap to reported book (goodwill and
+    intangibles, or AOCI) is held flat over the forecast. The multiple is the justified one on the return
+    on that book, (return - g) / (ke - g); ``ni_adjust`` is taken off forward earnings first."""
+    vd = valuation_date or date.today()
+    s = series(forecast, "base", vd)
+    if not s or s["equity"][0] is None or not book0 or book0 <= 0:
+        return {"note": "Needs opening book value and a positive adjusted book."}
+    gap = s["equity"][0] - book0
+    per_share = [
+        (e - gap) / sh if e is not None and sh else None
+        for e, sh in zip(s["equity"], s["shares"], strict=True)
+    ]
+    tdate = vd + timedelta(days=round(horizon_months * YEAR / 12))
+    b_now, b_t = at_date(per_share, s["ends"], vd), at_date(per_share, s["ends"], tdate)
+    ni1 = s["net_income"][1] if len(s["net_income"]) > 1 else None
+    ret = (ni1 - ni_adjust) / book0 if ni1 is not None else None
+    x = justified_pb(ret, ke, g)
+    out: dict[str, Any] = {
+        "book0": book0,
+        "gap": gap,
+        "per_share_now": b_now,
+        "per_share_at_target": b_t,
+        "return": ret,
+        "multiple": x,
+    }
+    if x is None or x <= 0 or b_t is None:
+        out["note"] = "No justified multiple: the return on this book is not above growth."
+        return out
+    divs = dividends_between(s["dps"], s["ends"], vd)
+    if add_dividends is None:
+        add_dividends = divs > 0
+    out["value"] = x * b_t + (divs if add_dividends else 0.0)
+    return out
 
 
 def residual_income(forecast: dict[str, Any], ke: float, g: float, case: str = "base") -> dict[str, Any]:
@@ -518,7 +593,8 @@ def multiple_x_metric_grid(
         r: dict[str, Any] = {}
         for c in cols:
             if basis == "equity":
-                v = x * m * (1 + c) + divs
+                xps = pt.get("excess_capital_per_share") or 0.0
+                v = x * (m * (1 + c) - xps) + xps + divs
             else:
                 sh = pt.get("shares")
                 v = (

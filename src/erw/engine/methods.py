@@ -295,6 +295,18 @@ def choose(f: Facts) -> Choice:
                 "why": "Excess capital above target can be valued separately or returned.",
             },
             {
+                "key": "cet1_target",
+                "label": "CET1 target (management target, or requirement plus buffer)",
+                "unit": "%",
+                "why": "Capital above this ratio is excess: valued at face value, not at the P/B multiple.",
+            },
+            {
+                "key": "rwa",
+                "label": "Risk-weighted assets ($M)",
+                "unit": "$M",
+                "why": "Turns the CET1 gap to target into dollars of excess or missing capital.",
+            },
+            {
                 "key": "tangible_book",
                 "label": "Tangible book value ($M)",
                 "unit": "$M",

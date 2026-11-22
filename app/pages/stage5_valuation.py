@@ -979,6 +979,15 @@ def results(payload: dict[str, Any], case: str = "base") -> Any:
             if payload.get("multiple_bands")
             else None,
             _section(
+                "Broker price targets over time",
+                "bi-clock-history",
+                [broker_targets_view(payload)],
+                "Each broker's price target from the dated notes you uploaded, against the share price "
+                "and this valuation's target. Raises and cuts are marked.",
+            )
+            if (payload.get("broker_targets") or {}).get("notes")
+            else None,
+            _section(
                 "Football field",
                 "bi-bar-chart-steps",
                 [
@@ -1211,6 +1220,110 @@ def comps_view(payload: dict[str, Any]) -> Any:
             if any(r.get("excluded_reason") for r in rows)
             else None,
             graph,
+        ]
+    )
+
+
+def broker_targets_view(payload: dict[str, Any]) -> Any:
+    import plotly.graph_objects as go
+
+    bt = payload.get("broker_targets") or {}
+    notes = bt.get("notes") or []
+    if not notes:
+        return None
+    fig = go.Figure()
+    if bt.get("prices"):
+        fig.add_trace(
+            go.Scatter(
+                x=[p[0] for p in bt["prices"]],
+                y=[p[1] for p in bt["prices"]],
+                mode="lines",
+                line={"color": charts.MUTED, "width": 1.5},
+                name="Share price",
+            )
+        )
+    by: dict[str, list[dict[str, Any]]] = {}
+    for n in notes:
+        by.setdefault(n["broker"], []).append(n)
+    symbol = {"raise": "triangle-up", "cut": "triangle-down"}
+    for broker, rows in by.items():
+        fig.add_trace(
+            go.Scatter(
+                x=[r["report_date"] for r in rows],
+                y=[r["price_target"] for r in rows],
+                mode="lines+markers",
+                line={"shape": "hv", "width": 1.5},
+                marker={"size": 9, "symbol": [symbol.get(r.get("pt_action"), "circle") for r in rows]},
+                name=broker,
+                text=[" ".join(x for x in (r.get("rating", ""), r.get("pt_action", "")) if x) for r in rows],
+                hovertemplate="%{x}: $%{y:,.2f} %{text}<extra>" + broker + "</extra>",
+            )
+        )
+    ours = (payload.get("price_target") or {}).get("target")
+    if isinstance(ours, int | float):
+        fig.add_hline(
+            y=ours,
+            line={"color": charts.DOWN, "dash": "dash"},
+            annotation_text=f"This valuation ${ours:,.2f}",
+            annotation_position="top left",
+        )
+    charts._layout(fig, 320, "", "Price target ($)")
+    fig.update_layout(showlegend=True)
+    latest = sorted((rows[-1] for rows in by.values()), key=lambda r: r["report_date"], reverse=True)
+    tbl = dbc.Table(
+        [
+            html.Thead(
+                html.Tr(
+                    [
+                        html.Th("Broker"),
+                        html.Th("Latest note"),
+                        html.Th("Rating"),
+                        html.Th("Target", className="erw-num"),
+                        html.Th("Before", className="erw-num"),
+                        html.Th("vs this valuation", className="erw-num"),
+                        html.Th("Source"),
+                    ]
+                )
+            ),
+            html.Tbody(
+                [
+                    html.Tr(
+                        [
+                            html.Td(r["broker"]),
+                            html.Td(r["report_date"]),
+                            html.Td(" ".join(x for x in (r.get("rating"), r.get("rating_action")) if x)),
+                            html.Td(_money(r["price_target"]), className="erw-num"),
+                            html.Td(
+                                _money(r["prior_price_target"])
+                                if isinstance(r.get("prior_price_target"), int | float)
+                                else "–",
+                                className="erw-num",
+                            ),
+                            html.Td(
+                                _pct(r["price_target"] / ours - 1)
+                                if isinstance(ours, int | float) and ours
+                                else "–",
+                                className="erw-num",
+                            ),
+                            html.Td(
+                                f"{r.get('doc_title', '')}" + (f", p. {r['page']}" if r.get("page") else ""),
+                                className="erw-muted",
+                            ),
+                        ]
+                    )
+                    for r in latest
+                ]
+            ),
+        ],
+        size="sm",
+        className="erw-fin",
+    )
+    src = f"Share price: {bt['price_source']}. " if bt.get("price_source") else ""
+    return html.Div(
+        [
+            dcc.Graph(figure=fig, config={"displayModeBar": False}),
+            html.Small(f"{src}Targets: your uploaded broker notes.", className="erw-hint d-block mb-1"),
+            html.Div(tbl, className="table-responsive"),
         ]
     )
 
@@ -1679,7 +1792,10 @@ def target_panel() -> html.Div:
                 className="mb-2",
             ),
             html.Div(id=f"{P}-pt-evidence", className="mb-2"),
-            html.Label("Cross-check multiples", className="erw-label"),
+            html.Label(
+                "Cross-check multiples (blank = the peer median, when at least 3 peers have one)",
+                className="erw-label",
+            ),
             _small_table(
                 "pt-cross",
                 [
@@ -1824,6 +1940,7 @@ def target_results(payload: dict[str, Any]) -> Any:
             lines.append(f"+ dividends over the horizon {_money(pt['dividends'])} per share")
     if pt.get("note"):
         lines.append(pt["note"])
+    lines += [pt[k] for k in ("capital_note", "roe_note", "ffo_adjustment") if pt.get(k)]
     head = [
         html.Div(
             [
@@ -1892,6 +2009,7 @@ def target_results(payload: dict[str, Any]) -> Any:
                 html.Tr(
                     [
                         html.Th("Cross-check"),
+                        html.Th("Multiple", className="erw-num"),
                         html.Th("Value", className="erw-num"),
                         html.Th("vs target", className="erw-num"),
                         html.Th("Why"),
@@ -1903,6 +2021,14 @@ def target_results(payload: dict[str, Any]) -> Any:
                     html.Tr(
                         [
                             html.Td(x.get("label")),
+                            html.Td(
+                                f"{_x(x.get('multiple'))} ({x['multiple_source']})"
+                                if x.get("multiple") is not None and x.get("multiple_source")
+                                else _x(x.get("multiple"))
+                                if x.get("multiple") is not None
+                                else "–",
+                                className="erw-num",
+                            ),
                             html.Td(_money(x.get("value")), className="erw-num"),
                             html.Td(
                                 _pct(x["value"] / pt["target"] - 1)
@@ -2115,6 +2241,8 @@ def market_blocks(
     terminal: dict[str, Any] | None = None,
     views: list[dict[str, Any]] | None = None,
     price_range: dict[str, Any] | None = None,
+    history: dict[str, list[dict[str, Any]]] | None = None,
+    prices: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Peer comps, multiple bands, the imported terminal data and the football-field rows that are not
     valuation methods (broker targets, consensus target, 52-week range). Pure: the caller loads the data."""
@@ -2134,6 +2262,9 @@ def market_blocks(
             k: terminal.get(k)
             for k in ("source", "as_of", "filename", "company", "consensus", "fiscal_years")
         }
+    bt = broker_targets(history, prices)
+    if bt:
+        out["broker_targets"] = bt
     extra: list[dict[str, Any]] = []
     pts = [
         float(v["price_target"])
@@ -2202,7 +2333,63 @@ def load_market(inherited: dict[str, Any], run_id: str | None, peer_set: Any) ->
             rng = {"low": min(closes), "high": max(closes), "last": h.get("last"), "source": h["source"]}
     except Exception:  # noqa: BLE001 - offline
         rng = None
-    return market_blocks(inherited, peer_set if isinstance(peer_set, list) else [], terminal, views, rng)
+    history: dict[str, list[dict[str, Any]]] = {}
+    prices = None
+    try:
+        from erw.services import research_docs
+
+        history = research_docs.broker_history(run_id)
+        if any(e.get("price_target") for v in history.values() for e in v):
+            prices = md.price_history(ticker)  # 5 years weekly, cached a day
+    except Exception:  # noqa: BLE001 - uploaded notes and prices are optional
+        prices = None
+    return market_blocks(
+        inherited, peer_set if isinstance(peer_set, list) else [], terminal, views, rng, history, prices
+    )
+
+
+def with_peer_medians(inputs: dict[str, Any], comps: dict[str, Any] | None) -> dict[str, Any]:
+    """The inputs with the peer median of each multiple (``target.peer_medians``), so a cross-check with no
+    typed multiple uses the peers' median and says so. Stored with the inputs: the saved payload then
+    recomputes to the same values."""
+    stats = (comps or {}).get("stats") or {}
+    med = {
+        m: {"median": v.get("median"), "n": v.get("n"), "source": (comps or {}).get("source", "")}
+        for m, v in stats.items()
+        if isinstance(v, dict) and isinstance(v.get("median"), int | float)
+    }
+    return {**inputs, "target": {**(inputs.get("target") or {}), "peer_medians": med}}
+
+
+def broker_targets(
+    history: dict[str, list[dict[str, Any]]] | None, prices: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Dated broker price targets from the uploaded reports (``research_docs.broker_history``), with the
+    share price since the first note. Empty without a dated target."""
+    notes = [
+        {
+            "broker": broker,
+            "report_date": str(e.get("report_date"))[:10],
+            "price_target": float(e["price_target"]),
+            "prior_price_target": e.get("prior_price_target"),
+            "pt_action": e.get("pt_action", ""),
+            "rating": e.get("rating", ""),
+            "rating_action": e.get("rating_action", ""),
+            "doc_title": e.get("doc_title", ""),
+            "page": e.get("page"),
+        }
+        for broker, entries in (history or {}).items()
+        for e in entries or []
+        if isinstance(e, dict)
+        and isinstance(e.get("price_target"), int | float)
+        and re.match(r"\d{4}-\d{2}-\d{2}", str(e.get("report_date") or ""))
+    ]
+    if not notes:
+        return {}
+    notes.sort(key=lambda n: (n["report_date"], n["broker"]))
+    first = notes[0]["report_date"]
+    pts = [[d, c] for d, c in (prices or {}).get("points") or [] if d >= first]
+    return {"notes": notes, "prices": pts, "price_source": (prices or {}).get("source", "") if pts else ""}
 
 
 # ------------------------------------------------------------------ live recompute (pure, tested)
@@ -2241,7 +2428,8 @@ def recompute(
     payload -> form -> recompute loop."""
     if not forecast:
         return None, "No approved forecast: approve Stage 4 first."
-    out = val.compute(forecast, inputs_from_form(form, forecast), prev)
+    comps = (market or {}).get("comps") or payload.get("comps")
+    out = val.compute(forecast, with_peer_medians(inputs_from_form(form, forecast), comps), prev)
     merged = {**payload, **out, **(market or {})}
     fails = sum(c["status"] == "fail" for c in out["checks"])
     msg = (
@@ -2412,8 +2600,10 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             prev = previous_valuation(ticker, run_id)
         except Exception:  # bridge is optional; never block the calculation on it
             prev = None
-        out = val.compute(forecast, inputs_from_form(form, forecast), prev)
-        merged = {**payload, **out, **load_market(inherited, run_id, form.get("peer_set"))}
+        market = load_market(inherited, run_id, form.get("peer_set"))
+        inputs = with_peer_medians(inputs_from_form(form, forecast), market.get("comps"))
+        out = val.compute(forecast, inputs, prev)
+        merged = {**payload, **out, **market}
         fails = sum(c["status"] == "fail" for c in out["checks"])
         msg = (
             f"Calculated. {fails} check{'s' if fails != 1 else ''} failing."

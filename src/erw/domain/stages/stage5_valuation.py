@@ -45,6 +45,8 @@ class ValuationView(BaseModel):
     market_data: dict[str, Any] = Field(default_factory=dict)  # imported terminal data, labelled
     # football-field rows that are not valuation methods: broker targets, consensus target, 52-week range
     football_extra: list[dict[str, Any]] = Field(default_factory=list)
+    # dated broker price targets from the uploaded notes: {notes, prices, price_source}
+    broker_targets: dict[str, Any] = Field(default_factory=dict)
 
 
 class ValuationStage(StageSpec):
