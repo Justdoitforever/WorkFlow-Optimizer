@@ -224,3 +224,16 @@ def test_ratings_keys_and_survey_instructions_are_not_talking_points():
     assert [p["text"] for p in pts] == [
         "Key risks include slower seat growth and pricing pressure from new entrants."
     ]
+
+
+def test_a_period_in_front_of_a_measure_is_not_part_of_its_name():
+    ident = ci.CompanyIdentity(name="Example Software Inc", ticker="EXSW", sic="7372")
+    with rx.using(ident):
+        cases = {
+            "In the quarter RPO grew 8% year over year.": "kpi.rpo_growth",
+            "This quarter net new ARR was $480 million.": "kpi.net_new_arr",
+            "For the full year, paid seats grew 11%.": "kpi.paid_seats_growth",
+        }
+        for sentence, key in cases.items():
+            got = [s.metric for s in rx.general_kpis(sentence, "Q3 FY2026", 1)]
+            assert got == [key], (sentence, got)

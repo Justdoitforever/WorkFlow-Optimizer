@@ -1691,6 +1691,14 @@ FILLER = re.compile(
 )
 
 
+# a period in front of a measure ("In the quarter RPO grew 8%", "This quarter net new ARR was...")
+PERIOD_LEAD = re.compile(
+    r"^(?:(?:in|during|for|over|this|last|the|that|each)\s+)*(?:(?:first|second|third|fourth|fiscal|"
+    r"latest|recent|current|full)\s+)*(?:quarter|year|period|half|fiscal year|q[1-4])(?=[\s,])[\s,]*",
+    re.I,
+)
+
+
 def _reported_kpis(s: str, period: str, page: int) -> list[Statement]:
     out: list[Statement] = []
     if is_question(s):
@@ -1783,6 +1791,7 @@ def general_kpis(s: str, period: str, page: int) -> list[Statement]:
         return out  # an analyst's question ("...was down 36%, right?") is not the company's figure
     for m in [*KPI_GROWTH.finditer(s), *KPI_LEVEL.finditer(s)]:
         label = FILLER.sub("", drop_company(m.group("label")).strip(" ,")).strip()
+        label = FILLER.sub("", PERIOD_LEAD.sub("", label)).strip(" ,")
         label = re.sub(r"^(?:and|but|while|with|as|so|also|where|in|for|of)\s+", "", label, flags=re.I)
         # "year-over-year increase in AI-first ARR of 30%" is AI-first ARR growth
         gm = re.match(
