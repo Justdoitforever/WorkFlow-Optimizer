@@ -12,6 +12,10 @@
 .erw-s2-name { font-weight: 600; color: var(--erw-ink); margin-right: 4px; }
 .erw-s2-badge { font-size: 11px; padding: 1px 8px; border-radius: var(--erw-radius-pill); background: var(--erw-stale-soft); color: var(--erw-stale); }
 .erw-s2-pending { background: var(--erw-warning-soft); color: var(--erw-warning); font-weight: 600; }
+.erw-s2-tier-mgmt { background: var(--erw-primary-soft); color: var(--erw-primary); font-weight: 600; }
+.erw-s2-tier-analyst { background: var(--erw-surface-2); color: var(--erw-ink-2); font-weight: 600; border: 1px solid var(--erw-border-strong); }
+.erw-s2-tier-pack { background: var(--erw-warning-soft); color: var(--erw-warning); font-weight: 600; }
+.erw-s2-packnote { margin-top: 4px; padding: 4px 8px; border-left: 3px solid var(--erw-warning); background: var(--erw-warning-soft); color: var(--erw-ink-2); font-size: 12.5px; }
 .erw-s2-srctype { background: var(--erw-primary-soft); color: var(--erw-primary); font-weight: 600; }
 .erw-s2-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .erw-s2-chip { font-size: 11px; padding: 1px 7px; border: 1px solid var(--erw-border-strong); border-radius: 4px; color: var(--erw-ink-2); background: var(--erw-surface); }

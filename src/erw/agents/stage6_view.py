@@ -101,7 +101,11 @@ def stage_summary(stage: int, inh: dict[str, Any]) -> tuple[str, ClaimType]:
         return text, ClaimType.REPORTED_FACT
     if stage == 2:
         b = inh.get(StageId.BUSINESS.key) or {}
-        peers = [p.get("ticker", "") for p in b.get("peers") or [] if isinstance(p, dict)]
+        peers = [
+            str(p.get("ticker") or p.get("name") or "")
+            for p in b.get("peers") or []
+            if isinstance(p, dict) and (p.get("ticker") or p.get("name"))
+        ]
         kpis = [k.get("name", "") for k in b.get("kpis") or [] if isinstance(k, dict)]
         return (
             f"Peers: {', '.join(peers) or 'none'}. KPIs to track: {', '.join(kpis[:6]) or 'none'}. "

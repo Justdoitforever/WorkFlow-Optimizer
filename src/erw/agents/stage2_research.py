@@ -25,8 +25,18 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
+from erw.agents import stage2_peers as pm
 from erw.agents.base import AgentContext, register
 from erw.agents.stage2_packs import EXTERNAL_SCAN, INTERNAL_SCAN, Pack, PackItem, pack_by_id, pack_for_sic
+from erw.agents.stage2_peers import (  # noqa: F401  (re-exported: the peer reader's text helpers)
+    STOP,
+    Named,
+    Passage,
+    candidate_names,
+    common_words,
+    name_matches,
+    supply_chain_role,
+)
 from erw.agents.stage2_reports import analyze, pack_names
 from erw.agents.stage2_sources import (
     LOCATORS,
@@ -54,210 +64,6 @@ from erw.ingest.sec import SecClient, SecError, default_client
 LLM_EXTRACTOR: Callable[[str, str], list[Proposal]] | None = None
 
 MAX_PEERS = 15
-MAX_CANDIDATES = 30
-STOP = {
-    # technology words and acronyms that happen to be tickers ("IP" = International Paper)
-    "ip",
-    "api",
-    "apis",
-    "soc",
-    "socs",
-    "dpu",
-    "dpus",
-    "nic",
-    "nics",
-    "ssd",
-    "pc",
-    "pcs",
-    "os",
-    "it",
-    "ar",
-    "vr",
-    "infiniband",
-    "ethernet",
-    "fibre",
-    "channel",
-    "arm-based",
-    "x86",
-    "patents",
-    "proprietary",
-    "rights",
-    "trademarks",
-    "license",
-    "licenses",
-    "edge",
-    "networking",
-    "solutions",
-    "platforms",
-    "devices",
-    "a",
-    "an",
-    "and",
-    "as",
-    "at",
-    "by",
-    "for",
-    "from",
-    "in",
-    "into",
-    "of",
-    "on",
-    "or",
-    "the",
-    "to",
-    "with",
-    # question words and speaker labels that start transcript lines
-    "how",
-    "what",
-    "why",
-    "when",
-    "where",
-    "who",
-    "which",
-    "can",
-    "could",
-    "would",
-    "will",
-    "do",
-    "does",
-    "did",
-    "is",
-    "are",
-    "so",
-    "but",
-    "if",
-    "then",
-    "now",
-    "next",
-    "ceo",
-    "cfo",
-    "coo",
-    "cto",
-    "ir",
-    "operator",
-    "moderator",
-    "speaker",
-    "participant",
-    "host",
-    "our",
-    "we",
-    "us",
-    "these",
-    "those",
-    "this",
-    "that",
-    "they",
-    "their",
-    "some",
-    "many",
-    "other",
-    "others",
-    "such",
-    "certain",
-    "including",
-    "include",
-    "includes",
-    "also",
-    "while",
-    "although",
-    "however",
-    "in addition",
-    "competition",
-    "competitors",
-    "competitor",
-    "company",
-    "companies",
-    "inc",
-    "inc.",
-    "corp",
-    "corp.",
-    "corporation",
-    "ltd",
-    "llc",
-    "plc",
-    "co",
-    "co.",
-    "item",
-    "part",
-    "table",
-    "contents",
-    "united",
-    "states",
-    "u.s.",
-    "china",
-    "europe",
-    "asia",
-    "taiwan",
-    "japan",
-    "korea",
-    "india",
-    "america",
-    "north",
-    "south",
-    "data",
-    "center",
-    "centers",
-    "cloud",
-    "ai",
-    "gpu",
-    "gpus",
-    "cpu",
-    "cpus",
-    "asic",
-    "asics",
-    "fpga",
-    "software",
-    "hardware",
-    "systems",
-    "products",
-    "services",
-    "markets",
-    "market",
-    "industry",
-    "customers",
-    "question",
-    "analyst",
-    "thank",
-    "thanks",
-    "yes",
-    "okay",
-    "good",
-    "great",
-    "january",
-    "february",
-    "march",
-    "april",
-    "may",
-    "june",
-    "july",
-    "august",
-    "september",
-    "october",
-    "november",
-    "december",
-    "first",
-    "second",
-    "third",
-    "fourth",
-    "fiscal",
-    "quarter",
-    "year",
-    "annual",
-    "report",
-    "form",
-    "sec",
-}
-PEER_CUES = (
-    "compet",
-    "peer",
-    "rival",
-    "versus",
-    " vs",
-    "comparable",
-    "market share",
-    "alternative",
-    "share gain",
-)
 
 
 @dataclass
@@ -352,183 +158,275 @@ def proposal(target: str, item: Any, rationale: str, claim: ClaimType, confidenc
 
 
 # ------------------------------------------------------------------ peers
-def candidate_names(text: str) -> list[str]:
-    """Capitalised names (and tickers) in ``text``: 'Advanced Micro Devices', 'AMD', 'Alphabet'."""
-    found: list[str] = []
-    for m in re.finditer(
-        r"\b[A-Z][A-Za-z0-9&'\-]*(?:\.(?=\s|,|$))?(?:\s+(?:&\s+)?[A-Z][A-Za-z0-9&'\-]*)*", text
-    ):
-        name = re.sub(r"\s+(Inc|Corp|Corporation|Ltd|LLC|plc|Co)\.?$", "", m.group(0).strip(" .,'"))
-        words = name.split()
-        while words and words[0].lower() in STOP:
-            words = words[1:]
-        name = " ".join(words)
-        if len(name) < 2 or name.lower() in STOP or all(w.lower() in STOP for w in words):
-            continue
-        if name not in found:
-            found.append(name)
-    return found
+# Who names each peer decides its place: management first, then analysts, then the pack (stage2_peers).
+def _relation_words(relation: str) -> str:
+    return "named as a competitor" if relation == "competitor" else "used as a valuation comp"
 
 
-# A supplier or customer is not a valuation peer: comps should share the business model and economics.
-# These phrases, near a name, say how the company relates to it ("TSMC, our foundry partner").
-SUPPLY_CHAIN = re.compile(
-    r"\bour\s+(?:[\w\-]+\s+){0,2}(?:suppliers?|foundr(?:y|ies)|vendors?|(?:contract\s+)?manufacturers?"
-    r"|partners?|customers?|clients?|distributors?|landlords?)\b"
-    r"|\b(?:we|the\s+company)\s+(?:rely|relies|depend|depends)\s+on\b"
-    r"|\b(?:manufactured|fabricated|supplied|produced|packaged|assembled)\s+(?:\w+\s+)?by\b"
-    r"|\b(?:purchase[sd]?|buys?|bought|sourced?|sources)\s+(?:[\w\-]+\s+){0,4}from\b"
-    r"|\bfoundr(?:y|ies)\b|\bsupplier\s+(?:to|for|of)\s+(?:us|our)\b|\bcustomers?\s+(?:such\s+as|like|including)\b",
-    re.I,
+def filing_peer_source(c: Corpus, part: str, quote: str, relation: str) -> SourceRef:
+    return filing_source(c, part, quote)
+
+
+def doc_peer_source(doc: UserDoc, page: int, quote: str, relation: str) -> SourceRef:
+    src = doc_source(doc, quote)
+    where = f"p. {page}" if page else src.locator
+    return src.model_copy(
+        update={"locator": f"{where} · {_relation_words(relation)}", "published": doc.published}
+    )
+
+
+def doc_role(doc: UserDoc) -> tuple[str, str]:
+    """(management | analyst | document, the label shown as "named by") for one of the run's documents."""
+    if doc.doc_type == "earnings_call" or doc.store_type == "company_presentation":
+        kind = {
+            "conference_transcript": "Conference transcript",
+            "company_presentation": "Company presentation",
+        }.get(doc.store_type, "Earnings call")
+        return "management", f"{kind} {doc.published}".strip()
+    if doc.doc_type == "analyst_report":
+        return "analyst", doc.broker or doc.title[:40] or "Analyst report"
+    if doc.doc_type == "industry_report":
+        return "analyst", doc.broker or "Industry report"
+    return "document", doc.title[:40] or "Your document"
+
+
+FILING_PARTS = (
+    ("business", "10-K Item 1 Business"),
+    ("risk", "10-K Item 1A Risk Factors"),
+    ("mdna", "10-K Item 7 MD&A"),
 )
-COMPETE = re.compile(r"\bcompet\w*|\brivals?\b", re.I)
 
 
-def supply_chain_role(sentence: str, cand: str, span: int = 60) -> bool:
-    """Whether ``sentence`` describes ``cand`` as a supplier or customer rather than a competitor.
-
-    Looks ``span`` characters either side of the name. A name the text also calls a competitor
-    ("customers such as Microsoft also compete with us") stays a peer.
-    """
-    i = sentence.find(cand)
-    if i < 0:
-        return False
-    window = sentence[max(0, i - span) : i] + " " + sentence[i + len(cand) : i + len(cand) + span]
-    return bool(SUPPLY_CHAIN.search(window)) and not COMPETE.search(window)
+def competition_text(c: Corpus) -> str:
+    return pm.competition_section(c.parts.get("business", "")) or c.parts.get("competition", "")
 
 
-def cue_sentences(text: str) -> list[str]:
-    return [s for s in clauses(text) if any(c in s.lower() for c in PEER_CUES)]
-
-
-@dataclass
-class PeerHit:
-    ticker: str
-    name: str
-    sources: list[SourceRef] = field(default_factory=list)
-
-
-NAME_SUFFIXES = {
-    "inc",
-    "corp",
-    "corporation",
-    "co",
-    "com",
-    "company",
-    "ltd",
-    "llc",
-    "plc",
-    "holdings",
-    "group",
-    "the",
-    "sa",
-    "ag",
-    "nv",
-}
-
-
-def _words(text: str) -> list[str]:
-    return [w for w in (re.sub(r"[^a-z0-9&]", "", x) for x in text.lower().split()) if w]
-
-
-def common_words(*texts: str) -> set[str]:
-    """Words the text also uses in lower case ("new", "consumers"): ordinary words, not names."""
-    return {w for t in texts for w in re.findall(r"\b[a-z][a-z'\-]+\b", t)}
-
-
-def name_matches(cand: str, name: str, ticker: str, common: AbstractSet[str] = frozenset()) -> bool:
-    """Whether ``cand`` (a capitalised phrase from the text) names the company ``name`` / ``ticker``.
-
-    * A ticker only counts when written in capitals ("AMD"), so "Sam" (Sam's Club) is not SAM.
-    * The whole first word must match ("How" must not match "Howmet").
-    * If that word is an ordinary word the text also uses in lower case ("New competitors",
-      "Consumers may..."), the candidate must name the company fully: every word of a multi-word
-      candidate is in the name, or a one-word candidate is the whole name less "Inc", "Corp" etc.
-    """
-    if cand.isupper() and ticker.upper() == cand:
-        return True
-    cw, nw = _words(cand), _words(name)
-    if not cw or not nw or len(cw[0]) < 3 or cw[0] != nw[0]:
-        return False
-    if cw[0] not in common:
-        return True
-    if len(cw) > 1:
-        return set(cw) <= set(nw)
-    return cw == [w for w in nw if w not in NAME_SUFFIXES]
-
-
-def resolve_peer(
-    client: SecClient,
-    cand: str,
-    self_cik: str,
-    common: AbstractSet[str] = frozenset(),
-) -> tuple[str, str] | None:
-    try:
-        matches = client.search(cand)
-    except SecError:
-        return None
-    for m in matches[:5]:
-        if not m.ticker or m.cik == self_cik:
-            continue
-        if name_matches(cand, m.name, m.ticker, common):
-            return m.ticker.upper(), m.name
-    return None
-
-
-def suggest_peers(client: SecClient | None, c: Corpus, pack: Pack, have: set[str]) -> list[Proposal]:
-    hits: dict[str, PeerHit] = {}
-    passages: list[tuple[str, Callable[[str], SourceRef]]] = []
-    comp = c.parts.get("competition", "")
-    for s in clauses(comp):
-        passages.append((s, partial(filing_source, c, "competition")))
-    for doc in c.docs:
-        for s in cue_sentences(doc.text):
-            passages.append((s, partial(doc_source, doc)))
-    own = {t.upper() for t in c.tickers}
-    common = common_words(*c.parts.values(), *(d.text for d in c.docs))
-    if client is not None:
-        seen: dict[str, tuple[str, str] | None] = {}
-        for sentence, make in passages:
-            for cand in candidate_names(sentence):
-                if cand.lower() in (c.company.lower(), *c.company.lower().split()[:1]):
-                    continue
-                if supply_chain_role(sentence, cand):
-                    continue  # a supplier or customer here, not a comparable company
-                if cand not in seen:
-                    if len(seen) >= MAX_CANDIDATES:
-                        continue
-                    seen[cand] = resolve_peer(client, cand, c.cik, common)
-                res = seen[cand]
-                if res is None or res[0] in have or res[0] in own:
-                    continue
-                hit = hits.setdefault(res[0], PeerHit(res[0], res[1]))
-                if not any(src.quote == sentence for src in hit.sources):
-                    hit.sources.append(make(sentence))
-    ranked = sorted(hits.values(), key=lambda h: (-len(h.sources), h.ticker))[:MAX_PEERS]
-    out = []
-    for h in ranked:
-        kinds = sorted({s.source_type for s in h.sources})
-        where = ", ".join({"10-K": "the 10-K competition section"}.get(k, k.replace("_", " ")) for k in kinds)
-        peer = Peer(
-            ticker=h.ticker,
-            name=h.name,
-            origin="suggested",
-            reason=f"Named as a competitor in {where}.",
-            sources=h.sources,
+def peer_passages(c: Corpus) -> list[Passage]:
+    """Every sentence that could name a competitor or a comp, with who is speaking and its weight."""
+    out: list[Passage] = []
+    seen: set[str] = set()
+    for s, before in pm.split_passages(competition_text(c)):
+        seen.add(s)
+        out.append(
+            Passage(
+                s,
+                partial(filing_peer_source, c, "competition"),
+                "management",
+                "10-K Item 1 Competition",
+                3.0,
+                before,
+                section=True,
+                published=c.filing_date,
+            )
         )
-        claim = ClaimType.REPORTED_FACT if "10-K" in kinds else doc_claim_for(h.sources)
-        out.append(proposal("peers[]", peer, peer.reason, claim, 0.8 if "10-K" in kinds else 0.6))
-    if not out:
-        for t in pack.sample_peers:
-            if t in have or t in own:
+    for part, label in FILING_PARTS:
+        for s in clauses(c.parts.get(part, "")):
+            if s in seen or not pm.COMPETE.search(s):
                 continue
+            seen.add(s)
+            out.append(
+                Passage(
+                    s,
+                    partial(filing_peer_source, c, part),
+                    "management",
+                    label,
+                    2.0,
+                    strict=True,
+                    published=c.filing_date,
+                )
+            )
+    newest = max((d.published for d in c.docs if d.published), default="")
+    for doc in c.docs:
+        who, label = doc_role(doc)
+        fresh = pm.recency(doc.published, newest) if newest else 1.0
+        writer = frozenset(w for w in (doc.broker.lower(), doc.broker.lower().split(" ")[0]) if len(w) >= 3)
+        lead = ""
+        for page, text in doc.pages or ((0, doc.text),):
+            found = pm.split_passages(text, lead)
+            lead = text
+            for s, before in found:
+                speaker, name, weight = who, label, fresh * (1.5 if who == "management" else 1.0)
+                if who == "management" and s.rstrip().endswith("?"):
+                    # a question on the call is the analyst asking, not management naming a rival
+                    speaker, weight = "analyst", fresh
+                    name = f"Analyst question, {label[:1].lower()}{label[1:]}"
+                out.append(
+                    Passage(
+                        s,
+                        partial(doc_peer_source, doc, page),
+                        speaker,
+                        name,
+                        weight,
+                        before,
+                        strict=who == "management",
+                        needs_company=doc.scope == "sector",
+                        published=doc.published,
+                        ignore=writer,
+                    )
+                )
+    return out
+
+
+def own_names(c: Corpus) -> set[str]:
+    core = pm.core_words(c.company)
+    return {n for n in (" ".join(core), core[0] if core else "") if len(n) >= 3}
+
+
+def add_comp_tables(
+    hits: dict[str, Named], c: Corpus, book: Any, common: AbstractSet[str], own: AbstractSet[str]
+) -> None:
+    """Companies in the comp tables of the analyst reports: valuation comps."""
+    newest = max((d.published for d in c.docs if d.published), default="")
+    names = sorted(own_names(c) | set(own))
+    mine = re.compile("|".join(rf"\b{re.escape(n)}\b" for n in names), re.I) if names else None
+    for doc in c.docs:
+        who, label = doc_role(doc)
+        if who != "analyst":
+            continue
+        weight = pm.recency(doc.published, newest) if newest else 1.0
+        for page, text in doc.pages or ((0, doc.text),):
+            # in a note on many companies a comp table counts only if this company is in it
+            must = mine if doc.scope == "sector" else None
+            for table in pm.comp_tables(text, lambda n: book.find(n, common, True), must):
+                rows = [x for x in table["companies"] if x.cik != c.cik and x.ticker not in own]
+                quote = f"{table['heading']}: " + ", ".join(x.name for x in rows[:8])
+                for comp in rows:
+                    hit = hits.setdefault(comp.key, Named(comp, seen=len(hits)))
+                    hit.relations.add("valuation_comp")
+                    if weight >= hit.analysts.get(label, (0.0, ""))[0]:
+                        hit.analysts[label] = (weight, doc.published)
+                    hit.sources.append((weight, doc_peer_source(doc, page, quote, "valuation_comp")))
+
+
+def _peer_key(p: dict[str, Any]) -> str:
+    ticker = str(p.get("ticker") or "").strip().upper()
+    return ticker or "name:" + str(p.get("name") or "").strip().lower()
+
+
+def peer_notes(c: Corpus, order: list[Named], generic: int, existing: list[dict[str, Any]]) -> list[str]:
+    """What the analyst should know about the list: who named how many, and what was not found."""
+    mgmt = sum(1 for h in order if h.tier == "management")
+    notes = [
+        f"Peers: {mgmt} named by management, {len(order) - mgmt} by analysts or your documents, "
+        f"{generic} generic from the industry pack. Management's come first, then analysts', then the pack."
+    ]
+    if not mgmt and c.parts.get("business"):
+        if competition_text(c):
+            notes.append(
+                "The 10-K's Competition section describes kinds of competitor but names no company, and "
+                "management names none elsewhere in the sources read."
+            )
+        else:
+            notes.append("No Competition section was found in the 10-K, and management names no competitor.")
+    if not any(doc_role(d)[0] == "analyst" for d in c.docs):
+        notes.append("No broker report was read: add some to see which companies analysts name.")
+    by_key = {h.company.key: h for h in order}
+    for p in existing:
+        if pm.stored_tier(p) != "pack":
+            continue
+        who = str(p.get("ticker") or p.get("name") or "")
+        if _peer_key(p) in by_key:
+            notes.append(
+                f"{who} was in your peer set from the pack only; a source names it, so a suggestion with "
+                "that evidence was added. Accepting it replaces the pack-only entry."
+            )
+        else:
+            notes.append(
+                f"{who} is in your peer set from the generic pack list only: no source read names it."
+            )
+    return notes
+
+
+def suggest_peers(
+    client: SecClient | None,
+    c: Corpus,
+    pack: Pack,
+    have: set[str],
+    existing: list[dict[str, Any]] | None = None,
+    notes: list[str] | None = None,
+    more_packs: tuple[Pack, ...] = (),
+) -> list[Proposal]:
+    """Peer suggestions in priority order: named by management, named by analysts, then the pack.
+
+    ``existing`` is the peer set already in the stage output. A peer there is not suggested again,
+    unless it came from the pack only and a source now names it: then the suggestion carries that
+    evidence (accepting it replaces the pack-only entry). The pack fills the list only while fewer
+    than ``MIN_LISTED`` listed peers are named or already chosen."""
+    existing = [p for p in existing or [] if isinstance(p, dict)]
+    own = {t.upper() for t in c.tickers}
+    have_keys = {t.upper() for t in have} | {_peer_key(p) for p in existing}
+    pack_only = {_peer_key(p) for p in existing if pm.stored_tier(p) == "pack"}
+    book = pm.book_for(client)
+    hits: dict[str, Named] = {}
+    if book is not None:
+        common = common_words(*c.parts.values(), *(d.text for d in c.docs))
+        hits = pm.collect(
+            peer_passages(c),
+            book,
+            own_cik=c.cik,
+            own_tickers=own,
+            own_names=own_names(c),
+            common=common,
+            own_terms=pm.own_vocabulary(c.parts.get("business", "")),
+        )
+        add_comp_tables(hits, c, book, common, own)
+    order = pm.ranked(hits)
+    out: list[Proposal] = []
+    for h in order:
+        key = h.company.key
+        if (key in have_keys and key not in pack_only) or len(out) >= MAX_PEERS:
+            continue
+        sources = h.refs()
+        peer = Peer(
+            ticker=h.company.ticker,
+            name=h.company.name,
+            origin="suggested",
+            reason=pm.reason(h),
+            sources=sources,
+            tier=h.tier,
+            named_by=pm.named_by(h),
+            relation=h.relation,
+            listed=bool(h.company.ticker),
+            priority=len(out) + 1,
+        )
+        filing = any(s.source_type == "10-K" for s in sources)
+        claim = ClaimType.REPORTED_FACT if filing else doc_claim_for(sources)
+        confidence = {
+            "management": 0.85 if filing else 0.75,
+            "analyst": min(0.75, 0.5 + 0.08 * len(h.analysts)),
+        }.get(h.tier, 0.5)
+        out.append(proposal("peers[]", peer, peer.reason, claim, confidence))
+    # the pack: generic names, only to fill the list, ranked last
+    listed = {h.company.key for h in order if h.company.ticker}
+    listed |= {_peer_key(p) for p in existing if pm.usable_for_multiples(p)}
+    need = max(pm.MIN_LISTED - len(listed), 0)
+    generic = 0
+    for source in (pack, *more_packs):
+        for t in source.sample_peers:
+            if generic >= need or len(out) >= MAX_PEERS:
+                break
+            if t in have_keys or t in own or t in listed:
+                continue
+            listed.add(t)
+            generic += 1
+            known = book.by_ticker.get(t) if isinstance(book, pm.TickerBook) else None
             peer = Peer(
                 ticker=t,
+                name=known.name if known else "",
                 origin="suggested",
-                reason=f"Typical peer in the {pack.name} industry pack.",
-                sources=[pack_source(pack, "Starter peer list")],
+                reason=f"Generic: on the {source.name} industry pack's starter list. No source read names "
+                "it (not management, not an analyst report), so it ranks last; check it fits.",
+                sources=[pack_source(source, "Starter peer list")],
+                tier="pack",
+                named_by=[f"Industry pack: {source.name}"],
+                priority=len(out) + 1,
             )
-            out.append(proposal("peers[]", peer, peer.reason, ClaimType.ANALYST_ASSUMPTION, 0.4))
+            out.append(proposal("peers[]", peer, peer.reason, ClaimType.ANALYST_ASSUMPTION, 0.3))
+    if notes is not None:
+        notes += peer_notes(c, order, generic, existing)
+        named = sum(1 for p in out if p.proposed_value.get("tier") != "pack")
+        if len(order) > named + sum(1 for h in order if h.company.key in have_keys):
+            notes.append(f"The sources name {len(order)} companies; the first {MAX_PEERS} are suggested.")
     return out
 
 
@@ -785,7 +683,18 @@ class ResearchAgent:
             "external_factors": _names(payload, "external_factors", "factor"),
             "internal_factors": _names(payload, "internal_factors", "factor"),
         }
-        props += suggest_peers(client, c, pack, {t.upper() for t in have["peers"]})
+        fit = (payload.get("industry_fit") or {}).get("modules") or []
+        fit_packs = [pack_by_id(str(m.get("module_id") or "")) for m in fit if isinstance(m, dict)]
+        more = tuple(dict.fromkeys(p for p in fit_packs if p.pack_id != pack.pack_id and p.sample_peers))
+        props += suggest_peers(
+            client,
+            c,
+            pack,
+            {t.upper() for t in have["peers"] if t},
+            existing=payload.get("peers") or [],
+            notes=notes,
+            more_packs=more,
+        )
         props += suggest_items(c, pack, have)
         props += suggest_from_research(c, pack, have, notes)
         if LLM_EXTRACTOR is not None:

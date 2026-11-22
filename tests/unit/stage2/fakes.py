@@ -84,6 +84,14 @@ class FakeTransport:
         self.calls.append(url)
         if "submissions" in url:
             return json.dumps(SUBMISSIONS).encode()
+        if "company_tickers" in url:  # SEC's list of listed companies, built from the same fixture
+            rows = {(cik, name, t) for cik, name, t in SEARCH.values()}
+            rows.add((CIK, "NVIDIA CORP", "NVDA"))
+            listed = [
+                {"cik_str": int(cik), "ticker": t, "title": name.rsplit(" (", 1)[0]}
+                for cik, name, t in sorted(rows)
+            ]
+            return json.dumps({str(i): r for i, r in enumerate(listed)}).encode()
         if "search-index" in url:
             q = urllib.parse.unquote(url.split("keysTyped=")[1]).lower()
             hit = SEARCH.get(q)

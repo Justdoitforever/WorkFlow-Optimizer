@@ -221,6 +221,14 @@ class UserDoc:
     text: str
     url: str
     doc_type: str  # earnings_call | analyst_report | industry_report | user_upload | url
+    # Set for documents from the run's store (erw.services.research_docs.user_docs); empty for pasted text
+    broker: str = ""
+    published: str = ""  # report or call date, ISO
+    scope: str = ""  # "sector" = a note on many companies, where a sentence must name this one
+    store_type: str = (
+        ""  # the store's own type: broker_report, conference_transcript, company_presentation...
+    )
+    pages: tuple[tuple[int, str], ...] = ()  # (page number, text) of the pages with content
 
 
 # Input kinds the analyst picks when adding a Stage 2 document -> document type (overrides ``classify``)

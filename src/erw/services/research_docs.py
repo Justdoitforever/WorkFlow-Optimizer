@@ -589,6 +589,11 @@ def user_docs(run_id: str | None, base: Path | None = None) -> list[Any]:
                 text,
                 "",
                 STAGE2_TYPE.get(rec.get("doc_type", ""), "user_upload"),
+                broker=str(rec.get("broker") or ""),
+                published=str(rec.get("report_date") or ""),
+                scope="sector" if rec.get("scope") == "sector" or state == "related" else "",
+                store_type=str(rec.get("doc_type") or ""),
+                pages=tuple((n, t) for n, t in enumerate(pages, 1) if n in keep),
             )
         )
     return out

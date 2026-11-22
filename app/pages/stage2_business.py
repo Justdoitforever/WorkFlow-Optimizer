@@ -30,6 +30,7 @@ from app.components.stage_panel import gate_view, inputs_card, pid
 from app.services import workflow
 from erw.agents import stage2_research  # noqa: F401  (registers the Stage 2 research agent)
 from erw.agents.base import AgentContext
+from erw.agents.stage2_peers import stored_tier, usable_for_multiples
 from erw.agents.stage2_research import ResearchAgent
 from erw.agents.stage2_sources import text_fragment_url
 from erw.domain.models import ClaimType, Decision, ReasonCode, StageId
@@ -46,8 +47,10 @@ SECTIONS: dict[str, tuple[str, str, tuple[str, ...], str]] = {
         "Peer set",
         "bi-people",
         ("peers",),
-        "Suggested from the 10-K competition section, earnings calls "
-        "and analyst reports you add. Add your own comparables below.",
+        "In order of who names them: the company's management first (10-K competition section, risk "
+        "factors, earnings calls), then the broker reports you add (more brokers and newer reports "
+        "first), then the industry pack's generic list, only to fill gaps. Each peer says whether it is "
+        "a business competitor or a valuation comp. Add your own comparables below.",
     ),
     "drivers": (
         "Revenue & cost drivers",
@@ -108,8 +111,71 @@ def _open_url(s: dict[str, Any]) -> str:
 # ------------------------------------------------------------------ pure helpers (tested)
 def item_name(lst: str, item: dict[str, Any]) -> str:
     if lst == "peers":
+        if not item.get("ticker"):
+            return str(item.get("name") or "")  # a private or unlisted competitor has no ticker
         return f"{item.get('ticker', '')} {('· ' + item['name']) if item.get('name') else ''}".strip()
     return str(item.get("factor") or item.get("name") or "")
+
+
+# Peer order on the page: who names the peer decides (management, then analysts, then the pack).
+PEER_ORDER = {"management": 0, "analyst": 1, "document": 2, "user": 2, "pack": 3}
+TIER_BADGE = {
+    "management": ("Management", "erw-s2-tier-mgmt"),
+    "analyst": ("Analysts", "erw-s2-tier-analyst"),
+    "document": ("Your document", "erw-s2-tier-analyst"),
+    "user": ("Your pick", ""),
+    "pack": ("Pack only", "erw-s2-tier-pack"),
+}
+RELATION_BADGE = {
+    "competitor": "Business competitor",
+    "valuation_comp": "Valuation comp",
+    "both": "Competitor & valuation comp",
+}
+PACK_ONLY_NOTE = (
+    "Pack only: from the industry pack's generic list, not named by management or by an analyst in any "
+    "source read. Remove it if it does not fit, or press Suggest from sources to check who names it."
+)
+
+
+def peer_sort_key(e: dict[str, Any]) -> tuple[int, int, int]:
+    item = e["item"]
+    return (
+        0 if e["status"] == "accepted" else 1,
+        PEER_ORDER.get(stored_tier(item), 2),
+        int(item.get("priority") or 0),
+    )
+
+
+def _peer_key(item: dict[str, Any]) -> str:
+    ticker = str(item.get("ticker") or "").strip().upper()
+    return ticker or "name:" + str(item.get("name") or "").strip().lower()
+
+
+def merge_duplicate_peers(payload: dict[str, Any]) -> dict[str, Any]:
+    """One entry per company: when an accepted suggestion names a peer that was already in the set from
+    the pack only, the newer entry (with its evidence) replaces the pack-only one."""
+    peers = [p for p in payload.get("peers") or [] if isinstance(p, dict)]
+    last = {_peer_key(p): i for i, p in enumerate(peers)}
+    keep = [
+        p
+        for i, p in enumerate(peers)
+        if last[_peer_key(p)] == i
+        or stored_tier(p) != "pack"
+        or stored_tier(peers[last[_peer_key(p)]]) == "pack"
+    ]
+    return payload if len(keep) == len(peers) else {**payload, "peers": keep}
+
+
+def stale_pack_proposals(proposals: list[dict[str, Any]]) -> list[str]:
+    """Pending peer suggestions that came from the pack's generic list: a new Suggest replaces them."""
+    return [
+        p["proposal_id"]
+        for p in proposals
+        if p.get("decision") is None
+        and _list_of(p.get("target_path", "")) == "peers"
+        and isinstance(p.get("proposed_value"), dict)
+        and stored_tier(p["proposed_value"]) == "pack"
+    ]
 
 
 def _list_of(target_path: str) -> str:
@@ -141,6 +207,8 @@ def section_entries(
                     "rationale": p.get("rationale", ""),
                 }
             )
+    if sec == "peers":
+        out.sort(key=peer_sort_key)  # stable: equal peers keep the order they were added in
     return out
 
 
@@ -236,9 +304,19 @@ def _badges(lst: str, item: dict[str, Any], status: str) -> list[Any]:
     if status == "pending":
         out.append(html.Span("Suggested", className="erw-s2-badge erw-s2-pending"))
     if lst == "peers":
-        out.append(
-            html.Span("Your pick" if item.get("origin") == "user" else "Agent", className="erw-s2-badge")
-        )
+        label, cls = TIER_BADGE.get(stored_tier(item), ("Agent", ""))
+        out.append(html.Span(label, className=f"erw-s2-badge {cls}".strip()))
+        if item.get("relation") in RELATION_BADGE:
+            out.append(html.Span(RELATION_BADGE[item["relation"]], className="erw-s2-badge"))
+        if not usable_for_multiples(item):
+            out.append(
+                html.Span(
+                    "Private or unlisted: no multiples",
+                    className="erw-s2-badge erw-s2-tier-pack",
+                    title="Not on SEC's list of listed companies, so it has no filings here to build a "
+                    "valuation multiple from. Kept as a business competitor.",
+                )
+            )
     if item.get("kind"):
         out.append(html.Span(item["kind"].title(), className="erw-s2-badge"))
     if item.get("level"):
@@ -252,10 +330,14 @@ def _badges(lst: str, item: dict[str, Any], status: str) -> list[Any]:
     return out
 
 
-def _detail(lst: str, item: dict[str, Any]) -> list[Any]:
+def _detail(lst: str, item: dict[str, Any], status: str = "accepted") -> list[Any]:
     rows: list[Any] = []
     if lst == "peers":
         rows.append(item.get("reason", ""))
+        if item.get("named_by") and stored_tier(item) != "pack":
+            rows.append(html.Div([html.B("Named by: "), "; ".join(item["named_by"])], className="erw-muted"))
+        if status == "accepted" and stored_tier(item) == "pack":
+            rows.append(html.Div(PACK_ONLY_NOTE, className="erw-s2-packnote"))
     elif lst == "kpis":
         rows.append(item.get("definition", ""))
         if item.get("unit") or item.get("why"):
@@ -344,7 +426,7 @@ def _item_row(sec: str, e: dict[str, Any]) -> html.Div:
                 ],
                 className="erw-s2-head",
             ),
-            *_detail(lst, item),
+            *_detail(lst, item, e["status"]),
             html.Div(_source_chips(item), className="erw-s2-chips"),
         ],
         id=f"s2item-{item.get('item_id', '')}",
@@ -714,12 +796,29 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             if trig == sid("suggest"):
                 cur = wf.update_draft(run_id, STAGE, payload)  # saves edits, opens a draft if needed
                 result = ResearchAgent().run(AgentContext(run_id, STAGE, cur.input, payload, cur.note))
+                # Generic pack peers still waiting for a decision are withdrawn: this run decides afresh
+                # which of them are needed, now that it knows who management and the analysts name.
+                stale = stale_pack_proposals([p.model_dump(mode="json") for p in cur.proposals])
+                if stale:
+                    cur = wf.decide_proposals(
+                        run_id,
+                        STAGE,
+                        stale,
+                        Decision.REJECTED,
+                        reason_code=ReasonCode.OTHER,
+                        note="Withdrawn by Suggest from sources: generic pack peer, replaced by the "
+                        "ranking by who names each peer.",
+                    )
                 new = dedupe_new(result.proposals, [p.model_dump(mode="json") for p in cur.proposals])
                 if new:
                     wf.add_proposals(run_id, STAGE, new)
+                    cur = None  # read again below, with the new suggestions
                 msg = _alert(
                     [
-                        html.Div(f"{len(new)} suggestion(s) added for review (pack: {result.pack_id})."),
+                        html.Div(
+                            f"{len(new)} suggestion(s) added for review (pack: {result.pack_id})."
+                            + (f" {len(stale)} generic pack peer suggestion(s) withdrawn." if stale else "")
+                        ),
                         *[html.Div(n, className="erw-muted") for n in result.notes],
                     ],
                     "success" if new else "secondary",
@@ -734,6 +833,9 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
                     decision,
                     reason_code=None if decision == Decision.ACCEPTED else ReasonCode.OTHER,
                 )
+                merged = merge_duplicate_peers(cur.payload) if decision == Decision.ACCEPTED else cur.payload
+                if merged is not cur.payload:  # the accepted peer replaces its pack-only entry
+                    cur = wf.update_draft(run_id, STAGE, merged)
                 msg = _alert(
                     "Accepted into the stage output." if decision == Decision.ACCEPTED else "Rejected."
                 )

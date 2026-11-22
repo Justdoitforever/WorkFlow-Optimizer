@@ -38,6 +38,13 @@ class Peer(BaseModel):
     origin: str = "user"  # suggested (agent, accepted) | user (added by the analyst)
     item_id: str = Field(default_factory=_item_id)
     sources: list[SourceRef] = Field(default_factory=list)
+    # Who names it (erw.agents.stage2_peers). Empty on peers saved before the ranking existed: read
+    # those with ``stage2_peers.stored_tier``, which works from ``sources``.
+    tier: str = ""  # management | analyst | document | pack | user
+    named_by: list[str] = Field(default_factory=list)  # "10-K Item 1 Competition", "UBS (2026-09-10)"
+    relation: str = ""  # competitor | valuation_comp | both
+    listed: bool = True  # False: private or not SEC-listed, so no valuation multiple (ticker is empty)
+    priority: int = 0  # the agent's rank within the run that suggested it (1 = first)
 
 
 class Kpi(BaseModel):
