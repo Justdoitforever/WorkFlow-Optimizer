@@ -187,3 +187,16 @@ def test_combined_templates_keep_the_first_key():
     assert kt.combine([ins, banks]).match("NII").key == "fin.net_investment_income"
     assert both.match("Combined ratio") is not None  # an insurer's measure, matched with its own pattern
     assert kt.combine([banks]) is banks and kt.combine([]) is None
+
+
+def test_wordings_with_symbols_and_prefixes_find_their_own_measure():
+    oil = kt.template_by_id("oil_gas_ep")
+    saas = kt.template_by_id("software_saas")
+    reits = kt.template_by_id("reits")
+    assert oil is not None and saas is not None and reits is not None
+    assert oil.match("E&P").key == "seg.upstream"
+    assert saas.match("Customers >$100K").key == "kpi.customers"
+    # a printed wording beats one reached by dropping a prefix: "Adjusted FFO" is AFFO
+    assert reits.match("Adjusted FFO").key == "kpi.affo"
+    assert reits.match("Adj. FFO per share") is None or reits.match("Adj. FFO per share").key != "kpi.ffo"
+    assert reits.match("Total FFO").key == "kpi.ffo"

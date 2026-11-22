@@ -49,10 +49,18 @@ class Measure:
     breakdown_of: str = ""
     industry: str = ""
 
+    def body(self) -> str:
+        """The wordings as one regex, normalised the way labels are (so "e&p" matches "E&P", and
+        "customers >$100k" matches "Customers >$100K")."""
+        alts = sorted({_norm(w) for w in (*self.wordings, self.label) if _norm(w)}, key=len, reverse=True)
+        return "|".join(re.escape(a).replace(r"\ ", r"\s+").replace(r"\-", "[- ]?") for a in alts)
+
     def pattern(self) -> re.Pattern[str]:
-        alts = sorted({w.lower() for w in (*self.wordings, self.label.lower())}, key=len, reverse=True)
-        body = "|".join(re.escape(a).replace(r"\ ", r"\s+").replace(r"\-", "[- ]?") for a in alts)
-        return re.compile(rf"{PREFIX}(?:{body})", re.I)
+        return re.compile(rf"{PREFIX}(?:{self.body()})", re.I)
+
+    def exact(self) -> re.Pattern[str]:
+        """The wordings alone, without the usual prefixes ("Adjusted FFO" is AFFO, not FFO)."""
+        return re.compile(rf"(?:{self.body()})", re.I)
 
     def distinctive(self) -> list[str]:
         """Wordings specific enough to name this measure in any company's document."""
@@ -77,9 +85,11 @@ class Template:
         t = _norm(label)
         if not t:
             return None
-        for m in self.measures:
-            if _compiled(m.industry or self.id, m.key).fullmatch(t):
-                return m
+        # a wording printed as it is wins over one reached by dropping a prefix ("Adjusted FFO" -> AFFO)
+        for exact in (True, False):
+            for m in self.measures:
+                if _compiled(m.industry or self.id, m.key, exact).fullmatch(t):
+                    return m
         return None
 
     def measure(self, key: str) -> Measure | None:
@@ -120,10 +130,12 @@ def templates() -> tuple[Template, ...]:
 
 
 @lru_cache(maxsize=512)
-def _compiled(template_id: str, key: str) -> re.Pattern[str]:
+def _compiled(template_id: str, key: str, exact: bool = False) -> re.Pattern[str]:
     tpl = template_by_id(template_id)
     m = tpl.measure(key) if tpl else None
-    return m.pattern() if m else re.compile(r"$^")
+    if m is None:
+        return re.compile(r"$^")
+    return m.exact() if exact else m.pattern()
 
 
 def combine(parts: list[Template]) -> Template | None:

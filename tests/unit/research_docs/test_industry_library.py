@@ -31,13 +31,14 @@ def test_the_file_is_well_formed():
             assert x.get("wordings"), x["key"]
             # "<key>_growth" means "growth of <key>", so a measure's own key must not end that way
             assert not x["key"].endswith("_growth"), x["key"]
-            # every wording the module lists must find its own measure
+            # every wording the module lists (and its label) must find its own measure, symbols included
             tpl = kt.template_by_id(m.id)
-            for w in x["wordings"]:
-                if not re.fullmatch(r"[a-z0-9 /.'-]+", w):
-                    continue  # symbols ("&", ">", "$") are normalised away before matching; known gap
+            for w in [*x["wordings"], x.get("label") or ""]:
+                if not w:
+                    continue
                 got = tpl.match(w) if tpl else None
                 assert got is not None, f"{m.id}: {w!r} matches nothing"
+                assert got.key == x["key"], f"{m.id}: {w!r} is read as {got.key}, not {x['key']}"
         if m.pack is not None:
             assert m.pack["name"] and isinstance(m.pack["kpis"], list)
     known = set(ids) | {kv.ANY}
