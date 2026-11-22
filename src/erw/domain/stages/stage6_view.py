@@ -7,7 +7,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from erw.domain.models import ClaimType, StageId
-from erw.domain.stages.base import StageSpec
+from erw.domain.stages.base import RuleCheck, StageSpec
 
 DEFAULT_DISCLAIMER = (
     "Personal research for educational purposes only. Not investment advice and not an offer "
@@ -104,6 +104,12 @@ class ViewStage(StageSpec):
         "reference exists); disclaimer present."
     )
     payload_model = ViewOutput
+    checks = (
+        RuleCheck("Every key question is answered with evidence", ("key question",)),
+        RuleCheck("Every claim has a claim type and evidence", ("claim ",)),
+        RuleCheck("The disclaimer is present", ("disclaimer",)),
+        RuleCheck("The report has everything its template requires"),  # template issues: all the rest
+    )
 
     def rule_issues(self, model: ViewOutput) -> list[str]:
         issues = []

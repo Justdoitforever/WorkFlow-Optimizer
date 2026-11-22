@@ -90,7 +90,7 @@ def test_panel_moves_inherited_inputs_into_the_bottom_section(db_url, monkeypatc
     assert "What this stage builds on" in texts and "Inherited inputs" not in texts
     for kind in ("inherited", "overrides", "inh-cards", "ovr-field", "ovr-apply", "ovr-list"):
         assert pid(kind, StageId.FORECAST) in ids
-    assert texts.index("What this stage builds on") < texts.index("Review gate")
+    assert texts.index("What this stage builds on") < texts.index("Approve stage")  # the next-step bar
     app = create_app()
     assert app.layout() is not None
     assert any("inh-cards" in k for k in app.callback_map)

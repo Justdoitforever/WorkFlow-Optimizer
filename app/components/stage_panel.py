@@ -11,7 +11,8 @@
     +------------------------------------------------------------------------------+
     | WHAT THIS STAGE BUILDS ON (collapsed): approved earlier stages + overrides     |
     +------------------------------------------------------------------------------+
-    | REVIEW GATE: pending proposals | rule issues | actions | note, send back       |
+    | NEXT STEP (stays in view): state | the one next step | Approve stage          |
+    |   approval checklist (opens) · more actions: note, send back, edit approved  |
     +------------------------------------------------------------------------------+
 
 The agent panel's contents come from ``agent_panel_body(stage)``; ``panel()`` only decides where it sits
@@ -62,6 +63,7 @@ ACTIONS = [
     "send-back",
     "edit-approved",
     "reapprove",
+    "approve-up",  # approve the earlier stage this one is waiting for, from here
 ]
 
 
@@ -71,7 +73,12 @@ def pid(kind: str, stage: Any) -> dict[str, Any]:
 
 def _btn(kind: str, stage: StageId, label: str, icon: str, color: str = "outline-secondary") -> dbc.Button:
     return dbc.Button(
-        [html.I(className=f"bi {icon}"), label], id=pid(kind, stage), n_clicks=0, color=color, size="sm"
+        [html.I(className=f"bi {icon}"), label],
+        id=pid(kind, stage),
+        n_clicks=0,
+        color=color,
+        size="sm",
+        className=f"erw-act-{kind}",  # the next-step bar shows or hides its buttons by this name
     )
 
 
@@ -114,7 +121,8 @@ def agent_dropdown(stage: StageId) -> tuple[Any, Any]:
                         html.I(className="bi bi-stars"),
                         "Agent panel",
                         html.Span(
-                            "Proposals enter the stage output only when you accept or edit them.",
+                            "Accept or edit a suggestion to add it to the draft. That does not approve "
+                            "the stage: when the draft is right, press Approve stage in the bar below.",
                             className="erw-count",
                         ),
                     ],
@@ -214,7 +222,7 @@ def panel(stage: StageId, work_area: Any = None, inputs_in_work_area: bool = Fal
                     [
                         html.H2(spec.title, className="erw-stage-title"),
                         html.Div(spec.summary, className="erw-muted"),
-                        info_pills(spec),  # Inputs / Approval rule: details in a popover on click
+                        info_pills(spec),  # Inputs (popover) and the approval checklist's summary
                     ]
                 ),
                 html.Div(
@@ -263,19 +271,26 @@ def panel(stage: StageId, work_area: Any = None, inputs_in_work_area: bool = Fal
         ],
     )
 
+    wf_solo = _solo()
     gate = html.Div(
         [
             html.Div(
                 [
-                    html.Span(
-                        [html.I(className="bi bi-shield-check"), "Review gate"], className="erw-gate-title"
-                    ),
+                    # state, next step and checklist: next_step.view, written by every gate_view() caller
                     html.Div(id=pid("gate", stage), className="erw-gate-summary"),
                     html.Span(className="erw-spacer"),
-                    _btn("new-draft", stage, "New draft / re-run", "bi-arrow-repeat"),
+                    _btn("new-draft", stage, "New draft on current inputs", "bi-arrow-repeat"),
                     _btn("save", stage, "Save draft", "bi-save"),
-                    _btn("submit", stage, "Submit for review", "bi-send", "warning"),
-                    _btn("approve", stage, "Approve", "bi-check2-circle", "success"),
+                    _btn("submit", stage, "Submit for review", "bi-send", "primary"),
+                    _btn("approve", stage, "Approve stage", "bi-patch-check", "success"),
+                    _btn("approve-up", stage, "Approve the earlier stage", "bi-patch-check", "success"),
+                    html.Button(
+                        ["More actions", html.I(className="bi bi-chevron-down")],
+                        type="button",
+                        className="erw-gate-more-toggle",
+                        title="Send back, edit an approved stage, re-approve unchanged",
+                        **{"data-erw-more": "1"},
+                    ),
                 ],
                 className="erw-gate-row",
             ),
@@ -291,10 +306,10 @@ def panel(stage: StageId, work_area: Any = None, inputs_in_work_area: bool = Fal
                     _btn("edit-approved", stage, "Save as edit of approved", "bi-pencil-square"),
                     _btn("reapprove", stage, "Re-approve unchanged", "bi-check2-all", "outline-dark"),
                 ],
-                className="erw-gate-row",
+                className="erw-gate-row erw-gate-more",
             ),
         ],
-        className="erw-gate",
+        className="erw-gate " + ("erw-gate-solo" if wf_solo else "erw-gate-two-step"),
     )
 
     return html.Div(
@@ -305,8 +320,18 @@ def panel(stage: StageId, work_area: Any = None, inputs_in_work_area: bool = Fal
             html.Div([c for c in (center, inputs) if c is not None], className="erw-workspace"),
             inherited_view.section(stage),
             gate,
-        ]
+        ],
+        className="erw-stage-panel",
+        **{"data-stage": str(int(stage))},
     )
+
+
+def _solo() -> bool:
+    """Whether the analyst approves their own stages (no separate reviewer configured)."""
+    from erw.config import settings
+
+    cfg = settings()
+    return not cfg.reviewer or cfg.reviewer == cfg.analyst
 
 
 def status_view(status: str, current: StageOutput | None) -> list[Any]:
@@ -321,7 +346,7 @@ def status_view(status: str, current: StageOutput | None) -> list[Any]:
                 [
                     html.B("Upstream changed. "),
                     current.note.removeprefix("STALE: "),
-                    " Re-run on new inputs, or re-approve unchanged with a note.",
+                    " Start a new draft on the new inputs, or re-approve unchanged with a note.",
                 ],
                 color="dark",
             )
@@ -331,24 +356,26 @@ def status_view(status: str, current: StageOutput | None) -> list[Any]:
     return children
 
 
-def gate_view(stage: StageId, current: StageOutput | None, payload: dict[str, Any]) -> list[Any]:
-    """Counts shown on the review-gate bar: pending proposals and approval-rule issues (blocking)."""
-    pending = sum(1 for p in current.proposals if p.decision is None) if current else 0
-    issues = STAGES[stage].approval_issues(payload, current.input.inherited if current else None)
-    pills = [
-        html.Span(
-            f"{pending} proposal{'s' if pending != 1 else ''} pending",
-            className="erw-pill " + ("erw-pill-wait" if pending else "erw-pill-ok"),
-        ),
-        html.Span(
-            f"{len(issues)} rule issue{'s' if len(issues) != 1 else ''} (blocking)"
-            if issues
-            else "Approval rule met",
-            title="\n".join(issues),
-            className="erw-pill " + ("erw-pill-block" if issues else "erw-pill-ok"),
-        ),
-    ]
-    return pills
+def gate_view(
+    stage: StageId,
+    current: StageOutput | None,
+    payload: dict[str, Any],
+    run_id: str | None = None,
+    wf: Any = None,
+) -> list[Any]:
+    """The next-step bar's contents: the stage's state, the one next step and the approval checklist
+    (app/components/next_step.py). ``current``: the stage's latest version; ``payload``: the draft as
+    just saved. ``run_id`` and ``wf`` (a StageWorkflow) are needed only while the stage has no version
+    yet, to say which earlier stage it is waiting for."""
+    from app.components import next_step
+    from erw.config import settings
+    from erw.services.readiness import readiness
+
+    run_id = current.run_id if current is not None else run_id
+    if not run_id:
+        return []
+    state = readiness(wf, run_id, stage, current, payload if current is not None else None, look_up=False)
+    return next_step.view(state, _solo(), settings().reviewer)
 
 
 def _evidence_cell(evidence: list[Any]) -> Any:

@@ -1,5 +1,10 @@
-"""Stage header info pills: "Inputs" and "Approval rule" as small bubbles that show their details in a
-popover only when clicked (click again or click elsewhere to close). Used by every stage header.
+"""Stage header pills, on every stage.
+
+* "Inputs": a small bubble that shows what the stage works from in a popover when clicked (click again
+  or click elsewhere to close).
+* The approval checklist's summary ("3 of 5 done", "Ready to approve", "Approved"): a click opens the
+  checklist in the next-step bar. Its text is copied from that bar in the browser
+  (app/assets/approval.js), so the two always agree and the header needs no callback of its own.
 """
 
 from __future__ import annotations
@@ -12,10 +17,8 @@ from dash import html
 from erw.domain.models import StageId
 from erw.domain.stages.base import StageSpec
 
-PILLS = (
-    ("inputs", "Inputs", "bi-box-arrow-in-right", "fields_in", "What this stage works from"),
-    ("rule", "Approval rule", "bi-shield-check", "approval_rule", "What must be true to approve this stage"),
-)
+PILLS = (("inputs", "Inputs", "bi-box-arrow-in-right", "fields_in", "What this stage works from"),)
+CHECK_PILL = "Approval checklist"
 
 
 def pill_id(stage: StageId | int, key: str) -> str:
@@ -23,7 +26,7 @@ def pill_id(stage: StageId | int, key: str) -> str:
 
 
 def info_pills(spec: StageSpec) -> html.Div:
-    """Two clickable pills with a popover each, for the stage header."""
+    """The stage header's pills: Inputs (popover) and the approval checklist's summary."""
     children: list[Any] = []
     for key, label, icon, attr, title in PILLS:
         target = pill_id(spec.id, key)
@@ -48,4 +51,18 @@ def info_pills(spec: StageSpec) -> html.Div:
                 className="erw-info-popover",
             ),
         ]
+    children.append(
+        html.Button(
+            [
+                html.I(className="bi bi-list-check"),
+                html.Span(CHECK_PILL, className="erw-apv-pill-text"),
+                html.I(className="bi bi-chevron-down erw-info-caret"),
+            ],
+            id=pill_id(spec.id, "checklist"),
+            type="button",
+            className="erw-info-pill erw-apv-pill",
+            title="What this stage needs before it can be approved, and what is done",
+            **{"data-erw-fix": "checklist"},
+        )
+    )
     return html.Div(children, className="erw-info-pills")

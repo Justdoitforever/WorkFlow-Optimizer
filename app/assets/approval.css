@@ -1,0 +1,143 @@
+/* Stage approval: the next-step bar, the approval checklist, the blocked message and the stage tabs'
+   state (app/components/next_step.py, stage_panel.py, agent_dropdown.py; script in approval.js).
+
+   The bar's buttons are always on the page. Which of them show follows the state the server wrote on
+   .erw-next (data-state), here in CSS, so a state change costs the page nothing beyond the bar's text. */
+
+/* ------------------------------------------------------------------ the bar */
+/* dcc.Tabs clips its content (overflow: hidden), which silently turned off the bar's position: sticky:
+   it sat at the very end of the page, below everything. Let the stage content overflow normally, so
+   the bar stays at the bottom of the window while the stage is on screen. */
+.erw-main .tab-parent, .erw-main .tab-content { overflow: visible !important; }
+/* (.erw-stage-panel in front: these must win over theme.css, which loads after this file) */
+.erw-stage-panel .erw-gate { padding: 12px 16px; border-top: 3px solid var(--erw-rule); }
+.erw-stage-panel .erw-gate:has(.erw-next[data-state="ready"]),
+.erw-stage-panel .erw-gate:has(.erw-next[data-state="in_review"]) { border-top-color: var(--erw-success); background: #fbfdfb; }
+.erw-stage-panel .erw-gate:has(.erw-next[data-state="stale"]),
+.erw-stage-panel .erw-gate:has(.erw-next[data-state="sent_back"]) { border-top-color: var(--erw-warning); }
+.erw-stage-panel .erw-gate:has(.erw-next[data-state="blocked"]) { border-top-color: var(--erw-border-strong); }
+.erw-gate .erw-gate-summary { display: contents; }  /* its children sit in the bar's own row */
+.erw-gate-summary:empty::before { content: "Open or start a run to begin."; color: var(--erw-muted); font-size: 13px; }
+
+.erw-next { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; flex: 1 1 420px; min-width: 0; }
+.erw-next-state {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: var(--erw-radius-pill);
+  font-size: 12.5px; font-weight: 700; letter-spacing: .02em; text-transform: uppercase; white-space: nowrap;
+  background: var(--erw-stale-soft); color: var(--erw-stale);
+}
+.erw-next-state-draft { background: var(--erw-primary-soft); color: var(--erw-primary); }
+.erw-next-state-ready, .erw-next-state-in_review { background: var(--erw-warning-soft); color: var(--erw-warning); }
+.erw-next-state-approved { background: var(--erw-success-soft); color: var(--erw-success); }
+.erw-next-state-stale { background: var(--erw-ink); color: var(--erw-surface); }
+.erw-next-state-sent_back { background: var(--erw-danger-soft); color: var(--erw-danger); }
+.erw-next-text { flex: 1 1 260px; min-width: 0; }
+.erw-next-headline { font-family: var(--erw-serif); font-size: 15.5px; font-weight: 600; color: var(--erw-ink); line-height: 1.3; }
+.erw-next-hint { font-size: 12.5px; color: var(--erw-muted); line-height: 1.4; margin-top: 1px; }
+.erw-next-link { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; flex: 0 0 auto; width: auto; }
+
+/* which buttons show in which state */
+.erw-gate .erw-act-new-draft, .erw-gate .erw-act-save, .erw-gate .erw-act-submit,
+.erw-gate .erw-act-approve, .erw-gate .erw-act-approve-up { display: none; }
+.erw-gate:has(.erw-next[data-state="not_started"]) .erw-act-save,
+.erw-gate:has(.erw-next[data-state="draft"]) .erw-act-save,
+.erw-gate:has(.erw-next[data-state="ready"]) .erw-act-save,
+.erw-gate:has(.erw-next[data-state="sent_back"]) .erw-act-new-draft,
+.erw-gate:has(.erw-next[data-state="stale"]) .erw-act-new-draft,
+.erw-gate:has(.erw-next[data-state="blocked"][data-up-ready="1"]) .erw-act-approve-up,
+.erw-gate:has(.erw-next[data-state="in_review"]) .erw-act-approve,
+.erw-gate-solo:has(.erw-next[data-state="ready"]) .erw-act-approve,
+.erw-gate-two-step:has(.erw-next[data-state="ready"]) .erw-act-submit { display: inline-flex; }
+.erw-gate .btn { align-items: center; gap: 6px; white-space: nowrap; }
+.erw-gate .erw-act-approve, .erw-gate .erw-act-approve-up, .erw-gate .erw-act-submit { font-weight: 600; padding: 5px 14px; }
+/* the moment the last item is done, the Approve button draws the eye once */
+.erw-gate:has(.erw-next[data-state="ready"]) .erw-act-approve,
+.erw-gate:has(.erw-next[data-state="ready"]) .erw-act-submit { animation: erw-approve-ready 1.6s ease-out 1; }
+@keyframes erw-approve-ready {
+  0% { box-shadow: 0 0 0 0 rgba(28, 122, 74, .55); }
+  100% { box-shadow: 0 0 0 14px rgba(28, 122, 74, 0); }
+}
+@media (prefers-reduced-motion: reduce) { .erw-gate .btn { animation: none !important; } }
+
+/* more actions: shown on request, and whenever the state needs them (a note to re-approve or send back) */
+.erw-gate-more-toggle {
+  border: 0; background: transparent; color: var(--erw-muted); font-size: 12.5px; font-weight: 600; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 4px; padding: 4px 2px;
+}
+.erw-gate-more-toggle:hover { color: var(--erw-ink); }
+.erw-gate .erw-gate-more { display: none; padding-top: 10px; border-top: 1px dashed var(--erw-border-strong); }
+.erw-gate.erw-more-open .erw-gate-more,
+.erw-gate:has(.erw-next[data-state="stale"]) .erw-gate-more,
+.erw-gate-two-step:has(.erw-next[data-state="in_review"]) .erw-gate-more { display: flex; }
+.erw-gate.erw-more-open .erw-gate-more-toggle i { transform: rotate(180deg); }
+.erw-gate-more .btn { display: inline-flex; }
+
+/* ------------------------------------------------------------------ the checklist */
+.erw-apv-box { order: 20; flex: 1 1 100%; min-width: 0; }
+.erw-apv-box > summary {
+  cursor: pointer; color: var(--erw-muted); font-size: 12.5px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px;
+}
+.erw-apv-box > summary:hover { color: var(--erw-ink); }
+.erw-apv-box[open] > summary { color: var(--erw-ink); margin-bottom: 8px; }
+.erw-apv-box[open] { max-height: 46vh; overflow-y: auto; padding-top: 8px; border-top: 1px dashed var(--erw-border-strong); }
+.erw-apv-box.erw-flash { animation: erw-flash 1.2s ease-out 1; }
+@keyframes erw-flash { 0% { background: var(--erw-warning-soft); } 100% { background: transparent; } }
+.erw-apv-list { list-style: none; padding: 0; margin: 0 0 8px; }
+.erw-apv { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding: 5px 0; border-top: 1px solid var(--erw-border); font-size: 13.5px; }
+.erw-apv:first-child { border-top: 0; }
+.erw-apv > i { font-size: 13px; position: relative; top: 1px; }
+.erw-apv-done > i { color: var(--erw-success); }
+.erw-apv-done .erw-apv-label { color: var(--erw-muted); }
+.erw-apv-todo > i { color: var(--erw-danger); }
+.erw-apv-todo .erw-apv-label { color: var(--erw-ink); font-weight: 600; }
+.erw-apv-fix {
+  border: 0; background: transparent; padding: 0; color: var(--erw-primary); font-size: 12.5px; font-weight: 600;
+  text-decoration: underline; cursor: pointer;
+}
+.erw-apv-detail { flex: 1 1 100%; margin: 0 0 2px 21px; padding-left: 16px; color: var(--erw-muted); font-size: 12.5px; }
+.erw-apv-plain { margin-top: 6px; }
+.erw-apv-plain li { padding: 3px 0 3px 21px; font-size: 13px; color: var(--erw-text); position: relative; }
+.erw-apv-plain li::before { content: "○"; position: absolute; left: 3px; color: var(--erw-faint); }
+.erw-apv-rule { font-size: 12px; color: var(--erw-muted); }
+
+/* header pill: the checklist's summary, copied from the bar by approval.js */
+.erw-apv-pill[data-state="ready"] { border-color: var(--erw-warning); background: var(--erw-warning-soft); color: var(--erw-warning); }
+.erw-apv-pill[data-state="approved"] { border-color: var(--erw-success); background: var(--erw-success-soft); color: var(--erw-success); }
+.erw-apv-pill[data-state="stale"] { border-color: var(--erw-ink); }
+.erw-apv-pill[data-state="ready"] i, .erw-apv-pill[data-state="approved"] i { color: inherit; }
+
+/* ------------------------------------------------------------------ "an earlier stage is not approved" */
+.erw-blocked {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 12px 16px;
+  border: 1px solid var(--erw-border-strong); border-left: 3px solid var(--erw-warning); border-radius: var(--erw-radius);
+  background: var(--erw-warning-soft); color: var(--erw-ink); font-size: 14px;
+}
+.erw-blocked > i { color: var(--erw-warning); font-size: 18px; }
+.erw-blocked > div { flex: 1 1 320px; }
+
+/* a place the checklist sent you to */
+.erw-fix-target { animation: erw-fix-target 1.6s ease-out 1; }
+@keyframes erw-fix-target { 0% { box-shadow: 0 0 0 3px var(--erw-warning); } 100% { box-shadow: 0 0 0 3px transparent; } }
+
+/* ------------------------------------------------------------------ stage tabs: where each stage stands */
+.erw-steps [class*="erw-step-is-"]::before {
+  font-family: "bootstrap-icons"; font-weight: 400; font-size: 13px; margin-right: 6px; position: relative; top: 1px;
+  content: "\F28A"; color: var(--erw-faint);                                          /* circle: not started */
+}
+.erw-steps .erw-step-is-blocked::before { content: "\F47B"; }                          /* lock */
+.erw-steps .erw-step-is-draft::before { content: "\F4CB"; color: var(--erw-primary); } /* pencil */
+.erw-steps .erw-step-is-ready::before,
+.erw-steps .erw-step-is-in_review::before { content: "\F26B"; color: var(--erw-warning); }   /* check-circle */
+.erw-steps .erw-step-is-approved::before { content: "\F4B5"; color: var(--erw-success); }    /* patch-check-fill */
+.erw-steps .erw-step-is-stale::before { content: "\F130"; color: var(--erw-ink); }           /* arrow-repeat */
+.erw-steps .erw-step-is-sent_back::before { content: "\F132"; color: var(--erw-danger); }    /* arrow-return-left */
+.erw-steps .erw-step-is-approved { color: var(--erw-success) !important; }
+.erw-steps .erw-step-is-ready, .erw-steps .erw-step-is-in_review { color: var(--erw-warning) !important; }
+.erw-steps .erw-step--selected[class*="erw-step-is-"] { color: var(--erw-ink) !important; }
+
+@media (max-width: 720px) {
+  .erw-next { flex-basis: 100%; }
+}
+
+.erw-gate .btn i { margin: 0; }
+.erw-gate .erw-apv-box { display: block; }
+.erw-gate .erw-apv-box .erw-apv-label { flex: 0 1 auto; }

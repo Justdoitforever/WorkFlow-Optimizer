@@ -9,7 +9,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from erw.domain.models import Framing, RunType, StageId
-from erw.domain.stages.base import StageSpec
+from erw.domain.stages.base import RuleCheck, StageSpec
 
 
 class Company(BaseModel):
@@ -228,6 +228,13 @@ class BriefStage(StageSpec):
         "left blank (question, 2+ key questions with stages, 2+ decision criteria, horizon, dates)."
     )
     payload_model = ResearchBrief
+    checks = (
+        RuleCheck("The company has a ticker or CIK", ("company needs",)),
+        RuleCheck("At least one expected deliverable", ("deliverables is empty",)),
+        RuleCheck("Question, dates and horizon are filled in", (" is empty",)),
+        RuleCheck("At least 2 key questions, each with a stage", ("key question",)),
+        RuleCheck("At least 2 decision criteria, each complete", ("decision criteria", "decision rule")),
+    )
 
     def prepare(self, payload: dict[str, Any]) -> dict[str, Any]:
         return apply_defaults(payload)

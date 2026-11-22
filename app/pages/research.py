@@ -9,7 +9,7 @@ import dash_bootstrap_components as dbc
 from dash import MATCH, Input, Output, State, ctx, dcc, html, no_update
 from dash.exceptions import PreventUpdate
 
-from app.components import agent_panel, call_auto_view, delta, run_box
+from app.components import agent_panel, call_auto_view, delta, next_step, run_box
 from app.components.stage_panel import (
     ACTIONS,
     STATUS_LABEL,
@@ -34,6 +34,7 @@ from erw.domain.stages import STAGES
 from erw.ingest.company import lookup
 from erw.ingest.sec import SecError, default_client
 from erw.services import WorkflowError, agent_runs
+from erw.services.readiness import readiness
 
 # Stage-specific work areas (docs/stage-contract.md section 6); other stages use the raw JSON editor.
 WORK_AREAS = {
@@ -341,7 +342,9 @@ def _render(
             stage_input = wf.preview_input(run_id, stage)
         except WorkflowError as exc:
             stage_input = None
-            msg = msg or dbc.Alert(str(exc), color="secondary")
+            # what is missing and a button to go to it, not only the rule that was broken
+            blocked = next_step.blocked_alert(readiness(wf, run_id, stage, None, look_up=False), wf.solo)
+            msg = msg or blocked or dbc.Alert(str(exc), color="secondary")
         payload = STAGES[stage].empty_payload()
     if decision is not None and current is not None:
         skip: Any = no_update
@@ -355,7 +358,7 @@ def _render(
                 skip,
                 skip if listed else agent_panel.proposal_cards(stage, current, filters, wf),
                 skip,
-                gate_view(stage, current, payload),
+                gate_view(stage, current, payload, run_id, wf),
                 skip,
                 agent_panel.learn_view(wf, stage),
                 skip,
@@ -388,7 +391,7 @@ def _render(
         uins,
         agent_panel.proposal_cards(stage, current, filters, wf),
         history,
-        gate_view(stage, current, payload),
+        gate_view(stage, current, payload, run_id, wf),
         agent_panel.history_view(wf, run_id, stage),
         agent_panel.learn_view(wf, stage),
         agent_panel.field_options(current),
@@ -540,6 +543,16 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         return send(_render(stage, run_id, alert, filters, decided_only(action, None, failed)))
 
 
+def approved_message(stage: StageId) -> str:
+    later = [s for s in StageId if int(s) > int(stage)]
+    if not later:
+        return f"Stage {int(stage)} approved. The run is complete."
+    return (
+        f"Stage {int(stage)} approved: Stage {int(later[0])} can use it now. Any later stage built on an "
+        "earlier version is marked out of date."
+    )
+
+
 def _do(
     wf,
     action,
@@ -576,13 +589,29 @@ def _do(
         decision = Decision.ACCEPTED if action == "bulk-accept" else Decision.REJECTED
         reason = ReasonCode(bulk_reason or "other") if decision == Decision.REJECTED else None
         msg = agent_runs.bulk_decide(wf, run_id, stage, shown, decision, reason, confirmed=bulk_confirmed)
-        return msg + (" Review the output, then save and approve." if decision == Decision.ACCEPTED else "")
+        return msg + (
+            " They are in the draft now; the stage itself is not approved until you press Approve stage."
+            if decision == Decision.ACCEPTED
+            else ""
+        )
     if action == "submit":
         wf.submit(run_id, stage)
-        return "Submitted for review."
+        return f"Submitted for review. {wf.reviewer} approves it or sends it back."
     if action == "approve":
-        wf.approve(run_id, stage, note=note)
-        return "Approved. Any later stage built on an earlier version is now STALE."
+        # One analyst: one click submits and approves, both recorded (StageWorkflow.approve_stage).
+        # With a separate reviewer the draft was submitted first and this is the reviewer's approval.
+        (wf.approve_stage if wf.solo else wf.approve)(run_id, stage, note=note)
+        return approved_message(stage)
+    if action == "approve-up":
+        # This stage is waiting for an earlier one that is ready: approve that one from here. The same
+        # checks run as on its own page; nothing is approved that could not be approved there.
+        missing, _ids = wf.upstream_gap(run_id, stage)
+        if missing is None:
+            raise WorkflowError("Every earlier stage is already approved.")
+        if not wf.solo:
+            raise WorkflowError(f"Stage {int(missing)} is approved by {wf.reviewer}, on its own page.")
+        wf.approve_stage(run_id, missing, note=note)
+        return approved_message(missing) + f" Stage {int(stage)} can start."
     if action == "send-back":
         wf.send_back(run_id, stage, note)
         return "Sent back."

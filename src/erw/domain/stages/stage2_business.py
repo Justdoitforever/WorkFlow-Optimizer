@@ -7,7 +7,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from erw.domain.models import ClaimType, StageId, new_id
-from erw.domain.stages.base import StageSpec
+from erw.domain.stages.base import RuleCheck, StageSpec
 
 
 def _item_id() -> str:
@@ -125,6 +125,11 @@ class BusinessStage(StageSpec):
     fields_in = "Brief, uploaded docs, URLs"
     approval_rule = "Every driver and KPI has a definition and a data source; 3+ peers or a stated reason."
     payload_model = BusinessView
+    checks = (
+        RuleCheck("Every driver has a definition and a data source", ("driver '",)),
+        RuleCheck("Every KPI has a definition and a data source", ("kpi '",)),
+        RuleCheck("3 or more peers, or a stated reason for fewer", ("peer set",)),
+    )
 
     def rule_issues(self, model: BusinessView) -> list[str]:
         issues = []

@@ -7,7 +7,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from erw.domain.models import StageId
-from erw.domain.stages.base import StageSpec
+from erw.domain.stages.base import RuleCheck, StageSpec
 
 
 class FactRef(BaseModel):
@@ -78,6 +78,12 @@ class HistoryStage(StageSpec):
     fields_in = "Stage 2 output, filings"
     approval_rule = "No open High flags; every fact entering the model is approved; statements tie."
     payload_model = HistoryView
+    checks = (
+        RuleCheck("No High flag is still open", ("high flag",)),
+        RuleCheck("Every fact is approved or rejected", ("not yet approved",)),
+        RuleCheck("Every adjusted value has a reason", ("adjusted value",)),
+        RuleCheck("The statements tie", ("statements do not tie",)),
+    )
 
     def rule_issues(self, model: HistoryView) -> list[str]:
         issues = [

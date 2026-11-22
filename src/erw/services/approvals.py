@@ -10,10 +10,15 @@ Typical flow for one stage::
     wf.decide_proposal(run, stage, pid, Decision.ACCEPTED)
     wf.submit(run, stage)
     wf.approve(run, stage)                        # runs the stage's approval rule
+
+One analyst working alone signs a stage off with ``wf.approve_stage(run, stage)``: submit and approve in
+one step, both recorded. What stands between a version and approval is ``blockers()``; ``approve`` and
+the checklist the analyst sees (erw.services.readiness) both read it, so they cannot disagree.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy.orm import Session, sessionmaker
@@ -36,6 +41,30 @@ from erw.services.repository import Repository
 from erw.services.stale import WorkflowError, check_fresh, inherited_input, propagate
 
 OPEN = {Status.DRAFT.value, Status.IN_REVIEW.value, Status.SENT_BACK.value, Status.STALE.value}
+
+
+@dataclass(frozen=True)
+class Blockers:
+    """Everything that stops a version from being approved. Empty means it can be approved now."""
+
+    upstream: str = ""  # why it is not built on the current approved earlier stages ("" = it is)
+    undecided: int = 0  # AI proposals still waiting for accept, edit or reject
+    issues: list[str] = field(default_factory=list)  # the stage's approval rule (StageSpec.approval_issues)
+
+    @property
+    def clear(self) -> bool:
+        return not (self.upstream or self.undecided or self.issues)
+
+
+def blockers(
+    stage: StageId,
+    payload: dict[str, Any],
+    inherited: dict[str, Any] | None,
+    undecided: int,
+    upstream: str = "",
+) -> Blockers:
+    """The approval checks for one version: the only place they are put together."""
+    return Blockers(upstream, undecided, STAGES[stage].approval_issues(payload, inherited))
 
 
 def _inherited(row: Any) -> dict[str, Any]:
@@ -67,9 +96,17 @@ def set_path(payload: dict[str, Any], path: str, value: Any) -> dict[str, Any]:
 
 
 class StageWorkflow:
-    def __init__(self, session_factory: sessionmaker[Session], analyst: str = "analyst") -> None:
+    def __init__(
+        self, session_factory: sessionmaker[Session], analyst: str = "analyst", reviewer: str | None = None
+    ) -> None:
         self.Session = session_factory
         self.analyst = analyst
+        self.reviewer = (reviewer or "").strip() or analyst  # who approves; the analyst unless configured
+
+    @property
+    def solo(self) -> bool:
+        """One person writes and approves (no separate reviewer configured)."""
+        return self.reviewer == self.analyst
 
     # ---------------------------------------------------------------- reads
     def status(self, run_id: str, stage: StageId) -> str:
@@ -95,6 +132,18 @@ class StageWorkflow:
         with self.Session() as s:
             repo = Repository(s)
             return [repo.to_output(r, proposals=proposals) for r in repo.versions(run_id, stage)]
+
+    def upstream_gap(self, run_id: str, stage: StageId) -> tuple[StageId | None, list[str]]:
+        """(first earlier stage with no approved output, or None; ids of the approved earlier outputs)."""
+        with self.Session() as s:
+            repo = Repository(s)
+            ids: list[str] = []
+            for up in stage.upstream:
+                output_id = repo.approved_id(run_id, up)
+                if output_id is None:
+                    return up, ids
+                ids.append(output_id)
+            return None, ids
 
     def preview_input(self, run_id: str, stage: StageId) -> StageInput:
         """Inherited input a new draft would get now (raises if upstream is not approved)."""
@@ -291,47 +340,97 @@ class StageWorkflow:
     def submit(self, run_id: str, stage: StageId) -> StageOutput:
         with self.Session.begin() as s:
             repo = Repository(s)
-            row = repo.latest(run_id, stage)
-            if row is None or row.status != Status.DRAFT.value:
-                raise WorkflowError("Only a draft can be submitted for review.")
-            check_fresh(repo, run_id, stage, row.parent_output_ids)
-            row.status = Status.IN_REVIEW.value
-            s.flush()
+            row: Any = repo.latest(run_id, stage)
+            self._submit(repo, row, run_id, stage)
             return repo.to_output(row)
+
+    def _submit(
+        self, repo: Repository, row: Any, run_id: str, stage: StageId, *, log: bool = False
+    ) -> ReviewEvent:
+        """Draft -> in review. ``log``: also write the step to the feedback log (the one-click approval,
+        where the version never rests in review, so the status alone would leave no trace of it)."""
+        if row is None or row.status != Status.DRAFT.value:
+            raise WorkflowError("Only a draft can be submitted for review.")
+        check_fresh(repo, run_id, stage, row.parent_output_ids)
+        row.status = Status.IN_REVIEW.value
+        if log:
+            repo.log_feedback(
+                run_id=run_id, output_id=row.output_id, stage=stage, decision="submitted", agent_id=row.author
+            )
+        repo.s.flush()
+        return ReviewEvent(
+            run_id=run_id, stage=stage, output_id=row.output_id, action="submitted", agent_id=row.author
+        )
 
     def approve(self, run_id: str, stage: StageId, *, note: str = "") -> StageOutput:
         """Approve the draft or in-review version. Runs the stage approval rule, supersedes the
         previous approved version and marks downstream outputs that used it STALE."""
         with self.Session.begin() as s:
             repo = Repository(s)
-            row = repo.latest(run_id, stage)
-            if row is None or row.status not in (Status.DRAFT.value, Status.IN_REVIEW.value):
-                raise WorkflowError("Nothing in draft or review to approve.")
-            check_fresh(repo, run_id, stage, row.parent_output_ids)
+            row: Any = repo.latest(run_id, stage)
+            event = self._approve(repo, row, run_id, stage, note)
             out = repo.to_output(row)
-            undecided = [p.proposal_id for p in out.proposals if p.decision is None]
-            if undecided:
-                raise WorkflowError(f"{len(undecided)} AI proposal(s) still need a decision.")
-            issues = STAGES[stage].approval_issues(row.payload_json, _inherited(row))
-            if issues:
-                raise WorkflowError("Approval blocked: " + "; ".join(issues))
-            marked = self._approve_row(repo, row, note or "approved")
-            out = repo.to_output(row)
-            event = ReviewEvent(
-                run_id=run_id,
-                stage=stage,
-                output_id=row.output_id,
-                action="approved",
-                note=f"{note} stale: {[int(m) for m in marked]}".strip(),
-            )
         events.publish(event)
         return out
+
+    def approve_stage(self, run_id: str, stage: StageId, *, note: str = "") -> StageOutput:
+        """Sign the stage off in one step: submit the draft for review, then approve it.
+
+        For one analyst who is both author and reviewer. Nothing is skipped: the same checks run
+        (``blockers``), and both steps are recorded, each with its own feedback-log row ("submitted",
+        "approved") and review event. One transaction: if approval is blocked, the draft stays a draft."""
+        published: list[ReviewEvent] = []
+        with self.Session.begin() as s:
+            repo = Repository(s)
+            row: Any = repo.latest(run_id, stage)
+            if row is not None and row.status == Status.DRAFT.value:
+                self._check(repo, row, run_id, stage)  # say what blocks before anything is recorded
+                published.append(self._submit(repo, row, run_id, stage, log=True))
+            published.append(self._approve(repo, row, run_id, stage, note, log=True))
+            out = repo.to_output(row)
+        for event in published:
+            events.publish(event)
+        return out
+
+    def _check(self, repo: Repository, row: Any, run_id: str, stage: StageId) -> None:
+        """Raise unless the version can be approved now."""
+        check_fresh(repo, run_id, stage, row.parent_output_ids)
+        undecided = sum(1 for p in repo.to_output(row).proposals if p.decision is None)
+        found = blockers(stage, row.payload_json, _inherited(row), undecided)
+        if found.undecided:
+            raise WorkflowError(f"{found.undecided} AI proposal(s) still need a decision.")
+        if found.issues:
+            raise WorkflowError("Approval blocked: " + "; ".join(found.issues))
+
+    def _approve(
+        self, repo: Repository, row: Any, run_id: str, stage: StageId, note: str, *, log: bool = False
+    ) -> ReviewEvent:
+        if row is None or row.status not in (Status.DRAFT.value, Status.IN_REVIEW.value):
+            raise WorkflowError("Nothing in draft or review to approve.")
+        self._check(repo, row, run_id, stage)
+        marked = self._approve_row(repo, row, note or "approved")
+        if log:
+            repo.log_feedback(
+                run_id=run_id,
+                output_id=row.output_id,
+                stage=stage,
+                decision="approved",
+                agent_id=self.reviewer,
+                note=note,
+            )
+        return ReviewEvent(
+            run_id=run_id,
+            stage=stage,
+            output_id=row.output_id,
+            action="approved",
+            note=f"{note} stale: {[int(m) for m in marked]}".strip(),
+        )
 
     def _approve_row(self, repo: Repository, row, note: str) -> list[StageId]:  # type: ignore[no-untyped-def]
         stage = StageId(row.stage)
         prev = repo.approved(row.run_id, stage)
         row.status = Status.APPROVED.value
-        row.approved_by = self.analyst
+        row.approved_by = self.reviewer
         row.approved_at = utcnow()
         row.note = note
         if prev is not None and prev.output_id != row.output_id:

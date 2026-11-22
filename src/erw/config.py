@@ -59,6 +59,7 @@ class Settings:
     analyst: str  # recorded as approved_by / decided_by
     sec_user_agent: str = DEFAULT_SEC_USER_AGENT
     cache_dir: Path = PROJECT_ROOT / "data" / "cache"
+    reviewer: str = ""  # a second person who approves stages; empty = the analyst approves their own
 
 
 def _env(name: str, default: str) -> str:
@@ -93,4 +94,5 @@ def settings() -> Settings:
         analyst=_env("ERW_ANALYST", "analyst"),
         sec_user_agent=_env("ERW_SEC_USER_AGENT", DEFAULT_SEC_USER_AGENT),
         cache_dir=_repo_path(_env("ERW_CACHE_DIR", "data/cache")),
+        reviewer=_env("ERW_REVIEWER", ""),
     )

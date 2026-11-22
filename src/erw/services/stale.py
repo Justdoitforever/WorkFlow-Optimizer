@@ -24,7 +24,8 @@ def inherited_input(repo: Repository, run_id: str, stage: StageId) -> tuple[Stag
         row = repo.approved(run_id, up)
         if row is None:
             raise WorkflowError(
-                f"Stage {int(up)} has no approved output yet; approve it before Stage {int(stage)}."
+                f"Stage {int(up)} isn't approved yet. Open Stage {int(up)} and press Approve stage: "
+                f"Stage {int(stage)} builds on its approved output."
             )
         inherited[up.key] = row.payload_json
         parents.append(row.output_id)

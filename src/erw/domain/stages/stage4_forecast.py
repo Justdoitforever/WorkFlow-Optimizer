@@ -7,7 +7,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from erw.domain.models import StageId
-from erw.domain.stages.base import StageSpec
+from erw.domain.stages.base import RuleCheck, StageSpec
 
 
 class Assumption(BaseModel):
@@ -70,6 +70,12 @@ class ForecastStage(StageSpec):
         "case weights sum to 100%."
     )
     payload_model = ForecastView
+    checks = (
+        RuleCheck("The model has a base year and is recalculated", ("no base year", "out of date")),
+        RuleCheck("Model checks pass in every year", ("check failed",)),
+        RuleCheck("Every outlier assumption has a justification", ("outlier assumption",)),
+        RuleCheck("Case weights sum to 100%", ("case weights",)),
+    )
 
     def rule_issues(self, model: ForecastView) -> list[str]:
         issues: list[str] = []

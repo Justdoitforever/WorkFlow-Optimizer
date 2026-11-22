@@ -7,7 +7,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from erw.domain.models import StageId
-from erw.domain.stages.base import StageSpec
+from erw.domain.stages.base import RuleCheck, StageSpec
 
 
 class MethodResult(BaseModel):
@@ -59,6 +59,12 @@ class ValuationStage(StageSpec):
         "approved forecast and the inputs."
     )
     payload_model = ValuationView
+    checks = (
+        RuleCheck("At least one valuation method", ("no valuation methods",)),
+        RuleCheck("Every check passes or has an override with a reason", ("check failed", "override on")),
+        RuleCheck("Method weights sum to 100% in each case", ("method weights",)),
+        RuleCheck("The valuation matches the approved forecast", ("out of date", "no approved forecast")),
+    )
 
     def rule_issues(self, model: ValuationView) -> list[str]:
         issues = [f"check failed: {c.name}" for c in model.checks if c.status == "fail"]

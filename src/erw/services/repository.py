@@ -207,6 +207,20 @@ class Repository:
         )
         return self.s.scalars(q).first()
 
+    def approved_id(self, run_id: str, stage: StageId) -> str | None:
+        """Id of the stage's approved version, without loading its payload."""
+        q = (
+            select(StageOutputRow.output_id)
+            .where(
+                StageOutputRow.run_id == run_id,
+                StageOutputRow.stage == int(stage),
+                StageOutputRow.status == Status.APPROVED.value,
+            )
+            .order_by(StageOutputRow.version.desc())
+            .limit(1)
+        )
+        return self.s.scalars(q).first()
+
     def live_rows(self, run_id: str) -> list[StageOutputRow]:
         q = select(StageOutputRow).where(
             StageOutputRow.run_id == run_id, StageOutputRow.status != Status.SUPERSEDED.value

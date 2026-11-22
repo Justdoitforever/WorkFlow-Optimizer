@@ -20,7 +20,8 @@ def session_factory():  # type: ignore[no-untyped-def]
 
 
 def workflow() -> StageWorkflow:
-    return StageWorkflow(_factory(), analyst=settings().analyst)
+    cfg = settings()
+    return StageWorkflow(_factory(), analyst=cfg.analyst, reviewer=cfg.reviewer)
 
 
 def runs() -> RunService:
