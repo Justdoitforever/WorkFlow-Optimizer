@@ -242,7 +242,8 @@ def test_from_valuation_takes_the_approved_price_target_over_the_dcf_value():
     """Stage 5 approves a price target on its primary method (a multiple); the DCF is a cross-check. The
     report's 12-month price target must be that target, not the probability-weighted DCF value."""
     inh = inherited()
-    inh[StageId.VALUATION.key] = {**inh[StageId.VALUATION.key], "price_target": {"target": 47.5, "method": "pe"}}
+    approved = {"target": 47.5, "method": "pe"}
+    inh[StageId.VALUATION.key] = {**inh[StageId.VALUATION.key], "price_target": approved}
     v, note = s6.from_valuation({}, inh)
     assert v["price_target"] == 47.5
     assert v["fair_value_range"] == [30.0, 80.0]  # the range still spans the cases
