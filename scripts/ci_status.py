@@ -43,7 +43,7 @@ def classify(jobs: list[dict[str, Any]]) -> tuple[int, list[str]]:
             "NOT RUNNING: GitHub started none of the jobs (no step ran in any of them).",
             "Usual cause: the account's included Actions minutes are used up, or a payment failed",
             "(GitHub: Settings > Billing and plans). Until that is fixed nothing is tested in CI:",
-            'run the full suite here before pushing shared code (uv run pytest -q -m "slow or not slow").',
+            "run the whole suite here before pushing shared code (uv run python scripts/prepush.py --full).",
         ]
     lines = []
     for j in failed:
