@@ -179,3 +179,23 @@ def test_page_editor_options_apply_and_list():
     with pytest.raises(E.EditError):
         page.apply_edit(data, "add", None, "", "income", None, None, None, None)
     assert page.edits_list(payload()) is None
+
+
+def test_picker_lists_quarter_only_lines():
+    """A KPI read from an earnings call has a quarter figure only; it can still be renamed or moved."""
+    from app.pages import stage3_history as page
+
+    data = payload()
+    data["facts"].append(
+        fact(
+            "doc.segments.arr",
+            "3M 2025-10-27..2026-01-25",
+            25.0,
+            line_label="Total ARR",
+            statement="segments",
+        )
+    )
+    lines, parents, _ = page.editor_options(data, "segments")
+    assert "doc.segments.arr" in [o["value"] for o in lines]
+    assert "doc.segments.arr" in [p["value"] for p in parents]
+    assert len({o["value"] for o in lines}) == len(lines)  # each line listed once

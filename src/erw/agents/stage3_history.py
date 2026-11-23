@@ -8,12 +8,15 @@ low-severity flags, and the balance-sheet identity check is proposed for ``state
 
 from __future__ import annotations
 
+from typing import Any
+
 from erw.agents.base import AgentContext, register
 from erw.domain.models import ClaimType, Evidence, Proposal, StageId
+from erw.engine import gap_audit as gaps
 from erw.engine.statements import already_present
 from erw.ingest.company_lines import CompanyLine, CompanyStatements, company_statements
 from erw.ingest.sec import COMPANYFACTS_URL, SecClient, SecError, default_client, pad_cik
-from erw.ingest.xbrl import ReportedFact, balance_check, extract
+from erw.ingest.xbrl import ReportedFact, balance_check, calendar, extract
 
 TITLES = {
     "income": "income statement",
@@ -128,7 +131,9 @@ class HistoryAgent:
                             confidence=0.8,
                         )
                     )
-        proposals += self._company_proposals(ctx, client, cik, companyfacts, current)
+        layout_skipped: list[str] = []
+        proposals += self._company_proposals(ctx, client, cik, companyfacts, current, layout_skipped)
+        proposals += self._gap_proposals(ctx, companyfacts, current, proposals, layout_skipped)
         checks = balance_check(facts)
         if checks:
             ties = all(ok for _, ok, _ in checks)
@@ -151,14 +156,23 @@ class HistoryAgent:
         return proposals
 
     def _company_proposals(
-        self, ctx: AgentContext, client: SecClient, cik: str, companyfacts: dict, current: list[dict]
+        self,
+        ctx: AgentContext,
+        client: SecClient,
+        cik: str,
+        companyfacts: dict,
+        current: list[dict],
+        skipped: list[str] | None = None,
     ) -> list[Proposal]:
         """The company's own statements from its latest 10-K: one layout proposal per statement (lines,
-        order, headings, company labels) and one proposal per statement for the company lines' values."""
+        order, headings, company labels) and one proposal per statement for the company lines' values.
+        ``skipped`` collects why the filings could not be read (the gap audit flags it)."""
         try:
             cs = company_statements(client, cik, companyfacts, years=5, quarters=8)
         except SecError as exc:
             ctx.notes.append(f"Company statement layout skipped: {exc}")
+            if skipped is not None:
+                skipped.append(str(exc))
             return []
         ctx.notes.extend(cs.notes)
         out: list[Proposal] = []
@@ -208,6 +222,156 @@ class HistoryAgent:
                 )
             )
         return out
+
+    def _gap_proposals(
+        self,
+        ctx: AgentContext,
+        companyfacts: dict,
+        current: list[dict],
+        drafted: list[Proposal],
+        layout_skipped: list[str],
+    ) -> list[Proposal]:
+        """The gap audit (:mod:`erw.engine.gap_audit`) on the statements as drafted (the run's facts plus
+        this run's proposals): filed industry measures no line uses, statements that don't add up, lines
+        with quarters but no full year, and filings that could not be read."""
+        payload = ctx.current_payload or {}
+        rows = list(current) + [
+            r for p in drafted if p.target_path == "facts[]" for r in (p.proposed_value or [])
+        ]
+        lines = list(payload.get("lines", []))
+        flags = {str(f.get("title")) for f in payload.get("flags", []) if isinstance(f, dict)}
+        out: list[Proposal] = []
+
+        def flag(title: str, severity: str, why: str) -> None:
+            if title in flags:
+                return
+            out.append(
+                Proposal(
+                    agent_id=self.agent_id,
+                    target_path="flags[]",
+                    proposed_value={
+                        "title": title,
+                        "severity": severity,
+                        "status": "open",
+                        "source": "gap audit",
+                    },
+                    rationale=why,
+                    claim_type=ClaimType.AI_GENERATED,
+                    confidence=0.8,
+                )
+            )
+
+        if layout_skipped:
+            flag(
+                "The company's own statements could not be read from its filings, so only the standard lines "
+                "are shown: no company lines (such as deferred revenue), no revenue or cost split by product "
+                "or service, no segment figures from the 10-K",
+                "high",
+                "Gap audit: reading the 10-K's statements failed ("
+                + "; ".join(layout_skipped)[:300]
+                + "). Run the agent again once SEC filings can be read; the figures shown are still right.",
+            )
+        fy_ends, quarter_ends = calendar(companyfacts, years=5, quarters=8)
+        for m in gaps.filed_measures(companyfacts, rows, _industry(ctx), fy_ends, quarter_ends):
+            out.append(_measure_proposal(self.agent_id, m))
+        for g in gaps.footing(rows, lines):
+            fix = [
+                {
+                    "status": "approved",
+                    **spec,
+                    "edit": "move" if "parent" in spec else "rename",
+                    "by": self.agent_id,
+                    "note": "gap audit",
+                }
+                for spec in g.fix
+            ]
+            if not fix:
+                years = ", ".join(g.years)
+                flag(
+                    f"The income statement does not add up ({g.check.replace('_', ' ')}): {years}",
+                    "medium",
+                    "Gap audit: " + g.text,
+                )
+            elif not _applied(fix, lines):
+                out.append(
+                    Proposal(
+                        agent_id=self.agent_id,
+                        target_path="lines[]",
+                        proposed_value=fix,
+                        rationale="Gap audit: " + g.text,
+                        claim_type=ClaimType.AI_GENERATED,
+                        confidence=0.75,
+                    )
+                )
+        partial = gaps.quarter_only(rows)
+        if partial:
+            names = "; ".join(f"{label} ({', '.join(ps)})" for label, ps in partial[:8])
+            flag(
+                f"{len(partial)} line(s) have quarter figures but no full year",
+                "low",
+                f"Gap audit: {names}. Full-year figures come from the 10-K or a broker model; import one so "
+                "these lines can be compared and forecast by year.",
+            )
+        return out
+
+
+def _industry(ctx: AgentContext) -> str:
+    from erw.ingest import kpi_vocab as kv
+
+    business = ctx.input.effective().get("business")
+    return kv.industry_of(business if isinstance(business, dict) else {}) or ""
+
+
+def _applied(fix: list[dict[str, Any]], lines: list[dict[str, Any]]) -> bool:
+    """Every edit of ``fix`` is already among the run's line edits (accepted earlier)."""
+    keys = ("line_id", "statement", "parent", "label")
+    have = [
+        {k: ln.get(k) for k in keys if k in ln} for ln in lines if ln.get("status", "approved") != "rejected"
+    ]
+    return all({k: f[k] for k in keys if k in f} in have for f in fix)
+
+
+def _measure_proposal(agent_id: str, m: gaps.FiledMeasure) -> Proposal:
+    usd = m.unit == "USD"
+    scale = 1_000_000 if usd else 1
+    rows: list[dict[str, Any]] = [
+        {
+            "line_item": m.line_item or f"co.segments.filed.{m.concept}",
+            "period": f.period,
+            "value": round(f.value / scale, 4),
+            "unit": "USD" if usd else "count",
+            "scale": scale,
+            "source": f"{f.form} {f.accession} filed {f.filed}; {f.concept}; {f.url}",
+            "status": "approved",
+            "line_label": m.line_label or m.family_label,
+            "statement": "segments",
+            "parent": "",
+            "kind": "stock" if f.period.startswith("at ") else "flow",
+            "style": "item",
+            "sign": 1,
+        }
+        for f in m.facts
+    ]
+    shown = ", ".join(f"{f.end}: {f.value / scale:,.0f}" for f in m.facts[-4:])
+    return Proposal(
+        agent_id=agent_id,
+        target_path="facts[]",
+        proposed_value=rows,
+        rationale=(
+            f"Gap audit: {m.family_label} is a measure of this company's industry and the company files it "
+            f"({m.label}; {m.concept}), but the statements don't show its filed figures. {len(rows)} figures"
+            + (" in $ millions" if usd else "")
+            + f" ({shown}). "
+            + (
+                f"Accepting adds the filed history to the {m.line_label} line already read from a document."
+                if m.line_item
+                else "Accepting adds it to Segments & KPIs."
+            )
+        ),
+        evidence=[_evidence(f) for f in m.facts[-6:]],
+        claim_type=ClaimType.REPORTED_FACT,
+        confidence=0.85,
+    )
 
 
 def _line_fields(line: CompanyLine) -> dict[str, object]:

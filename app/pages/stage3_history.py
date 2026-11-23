@@ -915,20 +915,27 @@ def editor_options(
     annual = S.build(facts, "annual", include_proposed=True, lines=lines)
     quarterly = S.build(facts, "quarterly", include_proposed=True, lines=lines)
     line_opts: list[dict[str, Any]] = []
-    for key, st in annual.items():
-        for r in st.rows:
-            if r.style in ("ratio",) and not r.custom:
-                continue  # derived ratios are not edited
-            line_opts.append({"label": f"{r.label} \u00b7 {line_edits.STATEMENT_NAMES[key]}", "value": r.key})
+    listed: set[str] = set()
+    # a line with quarter figures only (a KPI from an earnings call) is in the quarterly statements only
+    for sts in (annual, quarterly):
+        for key, st in sts.items():
+            for r in st.rows:
+                if (r.style in ("ratio",) and not r.custom) or r.key in listed:
+                    continue  # derived ratios are not edited
+                listed.add(r.key)
+                line_opts.append(
+                    {"label": f"{r.label} \u00b7 {line_edits.STATEMENT_NAMES[key]}", "value": r.key}
+                )
     lay = S.layout(facts, lines, include_proposed=True)
     for key in sorted(lay.hidden):
         d = lay.defs.get(key)
         line_opts.append({"label": f"{d.label if d else key} (hidden)", "value": key})
-    parents = [
-        {"label": ("\u2003" * r.depth) + r.label, "value": r.key}
-        for r in annual.get(statement or "income", S.Statement("", "", [], [])).rows
-        if r.style != "ratio"
-    ]
+    empty = S.Statement("", "", [], [])
+    parents: list[dict[str, Any]] = []
+    for sts in (annual, quarterly):
+        for r in sts.get(statement or "income", empty).rows:
+            if r.style != "ratio" and r.key not in {p["value"] for p in parents}:
+                parents.append({"label": ("\u2003" * r.depth) + r.label, "value": r.key})
     cols = [c.label for c in next(iter(annual.values())).columns if c.kind != "LTM"] if annual else []
     cols += [c.label for c in next(iter(quarterly.values())).columns] if quarterly else []
     periods = [{"label": c, "value": c} for c in reversed(cols)]

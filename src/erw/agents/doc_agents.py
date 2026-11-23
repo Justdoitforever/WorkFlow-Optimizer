@@ -201,7 +201,8 @@ class DocKpiAgent:
                     p.rationale = (
                         f"{names[r['metric']]} from your upload {title} (p.{r['page']}). "
                         + p.rationale.split(": ", 1)[-1]
-                        + " Not in the SEC data; shown on the Segments & KPIs tab."
+                        + " No line from the SEC filings in this run matches it; shown on the Segments & KPIs"
+                        + " tab."
                     )
                     if r["source"] != "company":
                         p.rationale += f" Figure as quoted by {r['source']}, not the company's own document."
