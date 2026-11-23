@@ -17,8 +17,9 @@ from erw.exhibits import data as exdata
 from erw.exhibits import report as exr
 from erw.exhibits.catalog import Built
 from erw.exhibits.style import GRAPH_CONFIG
+from erw.services.bounded import Bounded
 
-_CTX: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+_CTX: Bounded[tuple[str, str], tuple[float, dict[str, Any]]] = Bounded(4)  # the runs on screen
 CTX_SECONDS = 120.0
 
 

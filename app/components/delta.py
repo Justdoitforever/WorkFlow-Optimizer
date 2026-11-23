@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import zlib
 from collections import OrderedDict
 from difflib import SequenceMatcher
 from threading import Lock
@@ -30,7 +31,7 @@ from plotly.utils import PlotlyJSONEncoder
 
 KEEP = 48  # lists remembered (a few per open stage and browser tab); the oldest are dropped first
 MAX_OPS = 60  # more changes than this: sending the whole list is as cheap, and simpler for the browser
-_sent: OrderedDict[str, Any] = OrderedDict()
+_sent: OrderedDict[str, bytes] = OrderedDict()
 _lock = Lock()
 
 
@@ -48,10 +49,16 @@ def signature(tree: Any) -> str:
 
 
 def remember(tree: Any) -> str:
-    """Keep ``tree`` (plain form) as a list the browser now shows; returns its signature."""
-    sig = signature(tree)
+    """Keep ``tree`` (plain form) as a list the browser now shows; returns its signature.
+
+    It is kept as compressed JSON, not as Python objects: a 600 KB list is about 4 MB of dicts and
+    strings but 30 to 50 KB compressed, and up to ``KEEP`` of them are held (docs/perf/memory.md).
+    Reading one back costs a few milliseconds, once per answer that is sent as differences."""
+    text = _text(tree)
+    sig = hashlib.sha1(text.encode()).hexdigest()[:20]
+    packed = zlib.compress(text.encode(), 1)
     with _lock:
-        _sent[sig] = tree
+        _sent[sig] = packed
         _sent.move_to_end(sig)
         while len(_sent) > KEEP:
             _sent.popitem(last=False)
@@ -60,7 +67,8 @@ def remember(tree: Any) -> str:
 
 def recall(sig: Any) -> Any:
     with _lock:
-        return _sent.get(sig) if isinstance(sig, str) else None
+        packed = _sent.get(sig) if isinstance(sig, str) else None
+    return None if packed is None else json.loads(zlib.decompress(packed))
 
 
 def forget() -> None:

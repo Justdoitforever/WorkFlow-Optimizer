@@ -9,12 +9,20 @@ stage it was added at, the stages that can use it and the stages whose proposals
 used, context only (about a related company) or left out, and why; "Include" / "Exclude" overrides that.
 A second copy of a file already in the run is linked to it, not stored again. Stages that already have a
 version are told about documents added since (:mod:`erw.services.doc_flow`): flagged, never made stale.
+
+How a file gets here (docs/perf/memory.md): the drop box is plain HTML and ``assets/doc_upload.js`` sends
+the dropped files to :data:`UPLOAD_URL` one after another, each as a streamed form upload that the web
+server spools to disk, and shows which file is being read. The earlier ``dcc.Upload`` sent every dropped
+file together as one base64 string inside one JSON callback: eight PDFs (52 MB) were about 70 MB of text
+held by the browser and three times over by the server, read in one request that never came back on a
+machine short of memory. The server reads one upload at a time (:data:`_ONE_AT_A_TIME`).
 """
 
 from __future__ import annotations
 
 import base64
 import re
+import threading
 from typing import Any
 
 from dash import ALL, MATCH, Input, Output, State, callback_context, dcc, html, no_update
@@ -22,6 +30,13 @@ from dash.exceptions import PreventUpdate
 
 from app.components.stage_panel import pid
 from erw.ingest.doc_formats import ACCEPT
+
+UPLOAD_URL = "/erw/documents/upload"  # one file per request (assets/doc_upload.js)
+FINISH_URL = UPLOAD_URL + "/finish"  # after the last file of a drop: which stages to re-run
+NO_RUN = "Pick a research run first: documents are stored per run."
+# One upload is read at a time, whatever the browser (or several browser tabs) send: reading a scanned
+# PDF renders and OCRs its pages, and two at once double the memory the server needs at its peak.
+_ONE_AT_A_TIME = threading.Lock()
 
 
 def doc_box(stage: Any, drop: bool = True) -> html.Div:
@@ -31,20 +46,24 @@ def doc_box(stage: Any, drop: bool = True) -> html.Div:
     ]
     if drop:
         children.append(
-            dcc.Upload(
+            html.Div(
+                [
+                    html.Div(
+                        [
+                            html.I(className="bi bi-file-earmark-arrow-up"),
+                            html.Span(
+                                " Drop broker reports, call transcripts, decks, Word files or spreadsheets "
+                                "(.pdf, .docx, .txt, .md, .xlsx, .csv), or click"
+                            ),
+                        ]
+                    ),
+                ],
                 id=pid("doc-upload", stage),
-                children=html.Div(
-                    [
-                        html.I(className="bi bi-file-earmark-arrow-up"),
-                        html.Span(
-                            " Drop broker reports, call transcripts, decks, Word files or spreadsheets "
-                            "(.pdf, .docx, .txt, .md, .xlsx, .csv), or click"
-                        ),
-                    ]
-                ),
-                accept=ACCEPT,
-                multiple=True,
-                className="erw-drop",
+                className="erw-drop erw-doc-drop",
+                role="button",
+                tabIndex=0,
+                # the script makes the file picker itself (Dash's html has no <input>)
+                **{"data-stage": str(int(stage)), "data-url": UPLOAD_URL, "data-accept": ACCEPT},
             )
         )
     children += [
@@ -133,56 +152,57 @@ def route_sheet(ticker: str, data: bytes, name: str) -> str:
     return ""
 
 
-def add_files(run_id: str, stage: int, contents: list[str], filenames: list[str]) -> str:
-    """Store uploaded files for the run; a one-line result per file, then which stages to re-run.
-
-    Every supported file goes into the run's one document store. A spreadsheet that is a Capital IQ or
-    terminal export is also imported where it belongs (the Street chips) and listed, but not read again as
-    a document. Unsupported types, unreadable files and scans without text get a message saying why."""
-    from erw.ingest.doc_formats import UnsupportedFile, kind_of
-    from erw.services import doc_flow
-    from erw.services import research_docs as docs
-
+def _context(run_id: str) -> tuple[str, str, Any]:
+    """(company name, ticker, identity) the run's uploads are read with."""
     company, ticker = _run(run_id)
     if company.upper() == ticker.upper():
         company = ""
-    identity = _identity(run_id)
-    out = []
-    added: list[dict[str, Any]] = []
-    for content, name in zip(contents, filenames, strict=False):
-        try:
-            data = base64.b64decode(content.split(",", 1)[1])
-            kind = kind_of(name, data)
-            routed = route_sheet(ticker, data, name) if kind == "sheet" else ""
-            rec = docs.add_document(
-                run_id, name, data, company=company, ticker=ticker, stage=stage, identity=identity
-            )
-            if routed and not rec.get("duplicate"):
-                docs.set_routed(run_id, rec["doc_id"], routed)
-                rec["routed"] = routed
-        except UnsupportedFile as exc:
-            out.append(f"{name}: {exc}")
-            continue
-        except Exception as exc:  # noqa: BLE001 - shown to the analyst
-            out.append(f"{name}: could not read it ({exc}).")
-            continue
-        if rec.get("duplicate"):
-            same = "the same file" if rec.get("similarity", 1) >= 0.999 else "the same report"
-            out.append(
-                f"{name}: {same} as {rec.get('filename', 'a file')} already in this run; linked to it."
-            )
-            continue
-        added.append(rec)
-        line = f"{name}: {docs.summary(rec)}"
-        if rec.get("routed"):
-            line += f"; imported as {rec['routed']}"
-        elif kind == "sheet":
-            line += "; its tables are offered in Stage 3 (Import financials, from documents)"
-        state, why = docs.status(rec)
-        if state != "used" and not rec.get("routed"):
-            line += f" [{'context only' if state == 'related' else 'not used'}: {why}]"
-        out.append(line + ".")
-    from erw.services import street
+    return company, ticker, _identity(run_id)
+
+
+def add_one(
+    run_id: str, stage: int, name: str, data: bytes, context: tuple[str, str, Any] | None = None
+) -> tuple[str, dict[str, Any] | None]:
+    """Store one uploaded file for the run: (the line shown for it, its record when it was added).
+
+    A supported file goes into the run's one document store. A spreadsheet that is a Capital IQ or
+    terminal export is also imported where it belongs (the Street chips) and listed, but not read again as
+    a document. An unsupported type, an unreadable file or a scan without text gets a line saying why, and
+    a second copy of a stored file is linked to it: both return no record."""
+    from erw.ingest.doc_formats import UnsupportedFile, kind_of
+    from erw.services import research_docs as docs
+
+    company, ticker, identity = context or _context(run_id)
+    try:
+        kind = kind_of(name, data)
+        routed = route_sheet(ticker, data, name) if kind == "sheet" else ""
+        rec = docs.add_document(
+            run_id, name, data, company=company, ticker=ticker, stage=stage, identity=identity
+        )
+        if routed and not rec.get("duplicate"):
+            docs.set_routed(run_id, rec["doc_id"], routed)
+            rec["routed"] = routed
+    except UnsupportedFile as exc:
+        return f"{name}: {exc}", None
+    except Exception as exc:  # noqa: BLE001 - shown to the analyst
+        return f"{name}: could not read it ({exc}).", None
+    if rec.get("duplicate"):
+        same = "the same file" if rec.get("similarity", 1) >= 0.999 else "the same report"
+        return f"{name}: {same} as {rec.get('filename', 'a file')} already in this run; linked to it.", None
+    line = f"{name}: {docs.summary(rec)}"
+    if rec.get("routed"):
+        line += f"; imported as {rec['routed']}"
+    elif kind == "sheet":
+        line += "; its tables are offered in Stage 3 (Import financials, from documents)"
+    state, why = docs.status(rec)
+    if state != "used" and not rec.get("routed"):
+        line += f" [{'context only' if state == 'related' else 'not used'}: {why}]"
+    return line + ".", rec
+
+
+def finish(run_id: str, added: bool) -> str:
+    """After the last file of a drop: forget memoised Street data and say which stages to re-run."""
+    from erw.services import doc_flow, street
 
     street.clear_memo()
     tail = " Run the agent at each stage to use them."
@@ -198,7 +218,42 @@ def add_files(run_id: str, stage: int, contents: list[str], filenames: list[str]
             )
     except Exception:  # noqa: BLE001 - the hint is optional
         pass
-    return " ".join(out) + tail
+    return tail
+
+
+def add_files(run_id: str, stage: int, contents: list[str], filenames: list[str]) -> str:
+    """Store files given as ``dcc.Upload`` contents (base64 data URLs: the single-file boxes of Stage 2
+    still send those); a one-line result per file, then which stages to re-run. The drop box in every
+    stage's inputs card does not come through here: see :func:`add_one` and :data:`UPLOAD_URL`."""
+    context = _context(run_id)
+    out = []
+    added = False
+    for content, name in zip(contents, filenames, strict=False):
+        try:
+            data = base64.b64decode(content.split(",", 1)[1])
+        except Exception as exc:  # noqa: BLE001 - shown to the analyst
+            out.append(f"{name}: could not read it ({exc}).")
+            continue
+        with _ONE_AT_A_TIME:
+            line, rec = add_one(run_id, stage, name, data, context)
+        del data
+        out.append(line)
+        added = added or rec is not None
+    return " ".join(out) + finish(run_id, added)
+
+
+def upload_one(run_id: str, stage: int, upload: Any) -> dict[str, Any]:
+    """One file from the drop box (a werkzeug ``FileStorage``, already spooled to disk by the web
+    server): read it, store it, answer with its line. Waits its turn behind any upload being read."""
+    name = str(getattr(upload, "filename", "") or "document")
+    with _ONE_AT_A_TIME:
+        data = upload.read()
+        try:
+            upload.close()
+        except Exception:  # noqa: BLE001 - the spool file is removed with the request anyway
+            pass
+        line, rec = add_one(run_id, stage, name, data)
+    return {"line": line, "added": rec is not None}
 
 
 def _subject(rec: dict[str, Any]) -> str:
@@ -308,22 +363,32 @@ def list_needed(trigger: Any, shown_run: str | None, run_id: str | None) -> bool
 
 
 def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
-    @app.callback(
-        Output(pid("doc-msg", MATCH), "children"),
-        Output(pid("doc-tick", MATCH), "data"),
-        Input(pid("doc-upload", MATCH), "contents"),
-        State(pid("doc-upload", MATCH), "filename"),
-        State(pid("doc-upload", MATCH), "id"),
-        State(pid("doc-tick", MATCH), "data"),
-        State("research-run", "value"),
-        prevent_initial_call=True,
-    )
-    def _upload(contents, filenames, cid, tick, run_id):  # type: ignore[no-untyped-def]
-        if not contents:
-            return no_update, no_update
+    from flask import jsonify, request
+
+    def _stage_of(value: Any) -> int:
+        try:
+            return min(6, max(1, int(value)))
+        except (TypeError, ValueError):
+            return 1
+
+    # The drop box posts here (assets/doc_upload.js), one file per request; the answer is that file's
+    # line. Nothing of the file goes through a Dash callback or stays in the page.
+    @app.server.route(UPLOAD_URL, methods=["POST"])
+    def _upload():  # type: ignore[no-untyped-def]
+        run_id = (request.form.get("run") or "").strip()
+        upload = request.files.get("file")
         if not run_id:
-            return "Pick a research run first: documents are stored per run.", no_update
-        return add_files(run_id, int(cid["stage"]), list(contents), list(filenames or [])), (tick or 0) + 1
+            return jsonify(line=NO_RUN, added=False, no_run=True)
+        if upload is None:
+            return jsonify(line="No file was received.", added=False), 400
+        return jsonify(upload_one(run_id, _stage_of(request.form.get("stage")), upload))
+
+    @app.server.route(FINISH_URL, methods=["POST"])
+    def _upload_finish():  # type: ignore[no-untyped-def]
+        run_id = (request.form.get("run") or "").strip()
+        if not run_id:
+            return jsonify(tail="")
+        return jsonify(tail=finish(run_id, request.form.get("added") == "1"))
 
     @app.callback(
         Output(pid("doc-list", MATCH), "children"),

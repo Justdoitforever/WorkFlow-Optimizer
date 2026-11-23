@@ -51,6 +51,9 @@ packages = ["src/erw", "app"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src", "."]
+markers = [
+    "slow: takes seconds, not milliseconds (image and PDF export, OCR, timing and memory checks)",
+]
 
 [tool.ruff]
 line-length = 110

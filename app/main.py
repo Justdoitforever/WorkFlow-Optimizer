@@ -105,8 +105,12 @@ def create_app() -> Dash:
     @app.server.route("/healthz")
     def _healthz():  # type: ignore[no-untyped-def]
         # The live-server supervisor checks a new server answers, and on which commit, before switching
+        # ... and reads ``memory`` on every check: past its limit it starts a fresh copy of the app
+        # and switches over (scripts/live_server.py, docs/perf/memory.md).
+        from erw import memory
+
         v = version.current()
-        return {"ok": True, "commit": v.commit, "started": v.started}
+        return {"ok": True, "commit": v.commit, "started": v.started, "memory": memory.usage()}
 
     @app.callback(
         Output("app-tabs", "value"),

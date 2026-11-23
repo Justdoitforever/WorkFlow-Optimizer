@@ -1,5 +1,7 @@
 # Why the app lagged, and what was changed (November 2026)
 
+Memory (the server growing to 700+ MB, uploads that never finished) is in [memory.md](memory.md).
+
 Measured on the development laptop (Windows 11, Intel i5-12450H, 7.7 GB RAM) with a copy of the real
 database (two runs: ADBE and NVDA), the app on port 8061 with `ERW_DEBUG=0`, and a headless Chrome driven
 by `scripts/perf/browser_timing.py`. "Seconds" is the time until the page is idle again after an action.

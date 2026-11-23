@@ -134,18 +134,28 @@ def _limit_threads() -> None:
 
 
 @lru_cache(maxsize=1)
-def default_backend() -> FinBertBackend:
-    return FinBertBackend()
+def default_backend() -> SentimentBackend:
+    """The model the app scores with. It runs in a child process that is stopped when idle, so the
+    server never holds torch or the model (:mod:`erw.nlp.finbert_worker`); ``ERW_FINBERT_INPROCESS=1``
+    loads it in this process instead, as before."""
+    if os.environ.get("ERW_FINBERT_INPROCESS") == "1":
+        return FinBertBackend()
+    from erw.nlp.finbert_worker import WorkerBackend
+
+    return WorkerBackend()
 
 
 def available() -> bool:
-    """True when torch and transformers are installed (the model itself may still need downloading)."""
+    """True when torch and transformers are installed (the model itself may still need downloading).
+
+    Asked without importing them: the page layout calls this, and importing torch and transformers
+    costs the server about 175 MB it then never gives back (docs/perf/memory.md)."""
+    from importlib.util import find_spec
+
     try:
-        import torch  # noqa: F401
-        import transformers  # noqa: F401
-    except ImportError:
+        return find_spec("torch") is not None and find_spec("transformers") is not None
+    except (ImportError, ValueError):
         return False
-    return True
 
 
 # ------------------------------------------------------------------ results

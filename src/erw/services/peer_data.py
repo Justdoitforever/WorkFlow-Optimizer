@@ -43,6 +43,7 @@ from erw.agents.stage2_peers import Company, TickerBook, _words, aliases, core_w
 from erw.domain.stages.stage2_business import has_financials
 from erw.ingest.peer_fundamentals import ANNUAL, fundamentals, with_trailing_multiples
 from erw.ingest.sec import SecClient, SecError, default_client, pad_cik
+from erw.services.bounded import Bounded
 
 DATA, NO_DATA, UNRECOGNIZED, AMBIGUOUS = "data", "no_data", "unrecognized", "ambiguous"
 NOT_IN_COMPS = "Kept as a named competitor; not used in valuation comps."
@@ -74,7 +75,7 @@ class Lookup:
         return self.recognition == DATA
 
 
-_books: dict[str, tuple[float, TickerBook | None]] = {}
+_books: Bounded[str, tuple[float, TickerBook | None]] = Bounded(2)  # one per cache folder
 _books_lock = threading.Lock()
 
 
@@ -367,7 +368,7 @@ def keep_as_typed(query: str) -> Lookup:
 
 # ------------------------------------------------------------------ a company's data file
 _client_lock = threading.Lock()
-_shared: dict[str, SecClient] = {}
+_shared: Bounded[str, SecClient] = Bounded(4)
 
 
 def _client() -> SecClient:
@@ -382,7 +383,7 @@ def _file(cache_dir: Path, cik: str) -> Path:
     return cache_dir / "peers" / f"{pad_cik(cik)}.json"
 
 
-_memo: dict[str, tuple[float, dict[str, Any]]] = {}
+_memo: Bounded[str, tuple[float, dict[str, Any]]] = Bounded(64)  # peers of the runs in use
 
 
 def cached(cik: str, cache_dir: Path | None = None) -> dict[str, Any] | None:
@@ -520,7 +521,8 @@ def comps_row(rec: dict[str, Any] | None) -> dict[str, Any] | None:
     return row
 
 
-_cik_of: dict[str, str] = {}  # ticker -> CIK, learned from peers, the ticker list and loads
+# ticker -> CIK, learned from peers, the ticker list and loads
+_cik_of: Bounded[str, str] = Bounded(20_000)
 
 
 def cik_for(ticker: str, client: SecClient | None = None, load: bool = True) -> str:
@@ -562,7 +564,7 @@ def comps_row_for(ticker: str, client: SecClient | None = None) -> dict[str, Any
 _pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="peer-data")  # one EDGAR call at a time
 _jobs_lock = threading.Lock()
 _running: dict[str, Future[Any]] = {}  # ticker -> the load in progress
-_failed: dict[str, tuple[float, str]] = {}  # ticker -> (when, why)
+_failed: Bounded[str, tuple[float, str]] = Bounded(512)  # ticker -> (when, why)
 
 
 def _load(ticker: str, cik: str, client: SecClient | None) -> None:

@@ -21,6 +21,7 @@ from dash import Input, Output, State, ctx, dcc, html, no_update
 from erw.domain.models import StageId
 from erw.services import report_doc as rd
 from erw.services import report_quality as rq
+from erw.services.bounded import Bounded
 from erw.services.check_result import FAIL, NA, PARTIAL, PASS
 
 TAB = "quality"
@@ -378,7 +379,7 @@ def na_list(q: rq.Quality) -> Any:
 
 
 # ------------------------------------------------------------------ run context
-_PRIOR: dict[tuple[str, str], tuple[float, int]] = {}
+_PRIOR: Bounded[tuple[str, str], tuple[float, int]] = Bounded(64)
 
 
 def prior_reports(ticker: str, run_id: str | None) -> int | None:

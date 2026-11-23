@@ -207,7 +207,7 @@ def default_set(d: ReportData, view: dict[str, Any]) -> list[dict[str, str]]:
 
 # ------------------------------------------------------------------ building (memoised)
 _CACHE: OrderedDict[str, Built] = OrderedDict()
-_CACHE_SIZE = 256
+_CACHE_SIZE = 64  # a built Plotly figure is 0.3 to 1 MB of objects: a few versions of one report
 VIEW_KEYS = ("price_target", "risks", "catalysts")  # the view fields charts read
 
 

@@ -23,7 +23,7 @@ import plotly.graph_objects as go
 PRINT_WIDTH = {"column": 400, "wide": 400, "front": 330}
 SCALE = 3
 _CACHE: OrderedDict[str, bytes] = OrderedDict()
-_CACHE_SIZE = 128
+_CACHE_SIZE = 48  # PNGs at 3x are 0.1 to 0.4 MB each: about four reports' worth (docs/perf/memory.md)
 LAST_ERROR = ""
 
 

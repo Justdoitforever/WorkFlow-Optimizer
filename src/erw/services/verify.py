@@ -42,6 +42,7 @@ from sqlalchemy import select
 
 from erw.db.tables import FeedbackLogRow
 from erw.domain.models import ClaimType, Decision, Proposal, StageId, StageOutput
+from erw.services.bounded import Bounded
 from erw.services.stale import WorkflowError
 
 VERIFIED_NOTE = "bulk-accepted: matched SEC XBRL"
@@ -271,7 +272,8 @@ def check_proposal(p: Proposal, companyfacts: dict[str, Any] | None) -> Proposal
 
 
 # ------------------------------------------------------------------ companyfacts (cached)
-_CF_MEMO: dict[str, tuple[float, dict[str, Any] | None]] = {}
+# One company's companyfacts is tens of MB as Python objects: only the last few are kept.
+_CF_MEMO: Bounded[str, tuple[float, dict[str, Any] | None]] = Bounded(3)
 _CF_TTL_S = 600.0
 
 

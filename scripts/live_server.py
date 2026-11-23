@@ -19,6 +19,11 @@ How it works:
   layout to build. Only then does the proxy switch over and the old app stop. Nobody sees a restart.
 * If the new commit fails to start, the old one keeps serving and the error goes to the log and
   ``status.json``; that commit is not retried until main moves again.
+* On every check it also reads the app's memory from ``/healthz``. Past ``--memory-limit-mb`` (600 by
+  default; ``ERW_LIVE_MEMORY_LIMIT_MB``; 0 turns it off) it starts a fresh copy of the same commit in the
+  idle slot and switches over, exactly like a deploy, so nobody sees a restart; the old copy is stopped
+  once the requests it is still answering have finished. At most one such restart every
+  ``MEMORY_COOLDOWN_S``, each logged with the figure that set it off.
 * The data stays the user's own: the apps run with ``ERW_HOME=<main checkout>`` so ``.env``,
   ``data/erw.db`` and ``data/cache`` come from there (see ``erw.config``). Nothing is copied. Backups go
   to ``<main checkout>/data/backups/erw-live-*.db`` (the newest 10 are kept).
@@ -63,6 +68,9 @@ HOP_HEADERS = {
 }
 KEEP_BACKUPS = 10
 START_TIMEOUT_S = 240
+MEMORY_LIMIT_MB = 600  # the app holds 150 to 250 MB in normal use (docs/perf/memory.md)
+MEMORY_COOLDOWN_S = 600  # never restart for memory more often than this
+DRAIN_TIMEOUT_S = 180  # how long a replaced app may finish the requests it is answering
 
 log = logging.getLogger("live")
 
@@ -88,6 +96,10 @@ class Status:
     last_check: str = ""
     last_error: str = ""
     failed_commit: str = ""
+    memory_mb: float = 0.0  # what the app holds (the larger of resident and private memory)
+    memory_limit_mb: int = 0
+    memory_restarts: int = 0
+    last_memory_restart: str = ""
     supervisor_pid: int = field(default_factory=os.getpid)
     supervisor_started: str = field(default_factory=now)
 
@@ -100,7 +112,11 @@ class Supervisor:
         self.interval: int = args.interval
         self.repo = self.root / "repo"
         self.logs = self.root / "logs"
-        self.status = Status(proxy_port=self.port)
+        self.memory_limit: int = max(0, int(getattr(args, "memory_limit_mb", 0) or 0))
+        self.status = Status(proxy_port=self.port, memory_limit_mb=self.memory_limit)
+        self.in_flight: dict[int, int] = {}  # app port -> requests the proxy is waiting on
+        self.flight_lock = threading.Lock()
+        self.last_memory_restart = 0.0
         self.procs: dict[str, subprocess.Popen[bytes]] = {}
         self.lock = threading.Lock()
         self.backed_up_this_run = False
@@ -139,11 +155,12 @@ class Supervisor:
     def idle_slot(self) -> str:
         return "b" if self.status.slot == "a" else "a"
 
-    def deploy(self, sha: str) -> None:
+    def deploy(self, sha: str, why: str = "") -> bool:
+        """Start ``sha`` in the idle slot and switch to it once it is healthy. True when it now serves."""
         slot = self.idle_slot()
         path = self.root / slot
         short = sha[:7]
-        log.info("deploying %s into slot %s", short, slot)
+        log.info("%s %s into slot %s", why or "deploying", short, slot)
         self.save(state="deploying" if self.status.commit else "starting")
         old_sha = self.status.commit
         try:
@@ -171,10 +188,11 @@ class Supervisor:
             self.save(
                 state="serving" if old_sha else "down",
                 last_error=f"{now()} {msg}",
-                failed_commit=sha,
+                # a restart of the commit already being served must not mark that commit as failed
+                failed_commit=sha if sha != old_sha else self.status.failed_commit,
             )
-            return
-        old_slot = self.status.slot
+            return False
+        old_slot, old_port = self.status.slot, self.status.app_port
         self.save(
             state="serving",
             commit=sha,
@@ -187,10 +205,72 @@ class Supervisor:
         )
         log.info("now serving %s from slot %s (port %s)", short, slot, port)
         if old_slot and old_slot != slot:
-            time.sleep(2)  # let requests already sent to the old app finish
+            self.drain(old_port)  # let requests already sent to the old app finish
             self.stop_slot(old_slot)
         with contextlib.suppress(RuntimeError):  # keep repo\ (and this script on disk) at the served commit
             self.git("checkout", "--quiet", "--detach", "--force", sha)
+        return True
+
+    # -------------------------------------------------------------- requests in flight, memory
+
+    def flight(self, port: int, change: int) -> None:
+        with self.flight_lock:
+            self.in_flight[port] = max(0, self.in_flight.get(port, 0) + change)
+
+    def drain(self, port: int, timeout: float = DRAIN_TIMEOUT_S) -> None:
+        """Wait until the proxy has no request left with the app on ``port`` (new ones already go to the
+        other app), at least two seconds and at most ``timeout``: an upload or an agent run that was
+        under way is answered, not cut off."""
+        time.sleep(2)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self.flight_lock:
+                left = self.in_flight.get(port, 0)
+            if left <= 0:
+                return
+            time.sleep(0.5)
+        log.warning("stopping the old app with %s request(s) still unanswered after %ss", left, int(timeout))
+
+    def app_memory(self) -> float | None:
+        """What the serving app holds, in MB, from its ``/healthz``; None when it does not say."""
+        port = self.backend_port()
+        if not port:
+            return None
+        try:
+            figures = json.loads(http_get(port, "/healthz")).get("memory") or {}
+        except (OSError, ValueError, http.client.HTTPException, RuntimeError):
+            return None
+        values = [
+            float(figures[k]) for k in ("rss_mb", "private_mb") if isinstance(figures.get(k), int | float)
+        ]
+        return max(values) if values else None
+
+    def check_memory(self) -> bool:
+        """Restart the app (same commit, fresh process) when it holds more than the limit. True if it did."""
+        held = self.app_memory()
+        if held is None:
+            return False
+        self.save(memory_mb=round(held, 1))
+        if not self.memory_limit or held <= self.memory_limit or not self.status.commit:
+            return False
+        since = time.monotonic() - self.last_memory_restart
+        if self.last_memory_restart and since < MEMORY_COOLDOWN_S:
+            return False
+        self.last_memory_restart = time.monotonic()
+        log.warning(
+            "the app holds %.0f MB, over the %s MB limit: starting a fresh copy", held, self.memory_limit
+        )
+        if not self.deploy(self.status.commit, why="memory restart of"):
+            return False
+        self.save(
+            memory_restarts=self.status.memory_restarts + 1,
+            last_memory_restart=f"{now()} at {held:.0f} MB (limit {self.memory_limit} MB)",
+        )
+        fresh = self.app_memory()
+        if fresh is not None:
+            self.save(memory_mb=round(fresh, 1))
+            log.info("memory restart done: %.0f MB before, %.0f MB now", held, fresh)
+        return True
 
     def run_step(self, cwd: Path, cmd: list[str], what: str) -> None:
         env = app_env(self.home)
@@ -275,6 +355,8 @@ class Supervisor:
                     self.save(state="down", last_error=msg, commit="", failed_commit="")
                 if target != self.status.commit and target != self.status.failed_commit:
                     self.deploy(target)
+                elif not died:
+                    self.check_memory()
             except Exception as exc:  # noqa: BLE001 - keep serving whatever happens
                 log.exception("check failed")
                 self.save(last_error=f"{now()} {exc}")
@@ -296,6 +378,7 @@ def start_proxy(sup: Supervisor) -> None:
                 return self._unavailable()
             headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP_HEADERS}
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=900)
+            sup.flight(port, +1)  # counted so a replaced app is stopped only when it has answered
             try:
                 conn.request(self.command, self.path, body=body, headers=headers)
                 resp = conn.getresponse()
@@ -304,6 +387,7 @@ def start_proxy(sup: Supervisor) -> None:
                 return self._unavailable()
             finally:
                 conn.close()
+                sup.flight(port, -1)
             self.send_response(resp.status, resp.reason)
             for k, v in resp.getheaders():
                 if k.lower() not in HOP_HEADERS:
@@ -560,6 +644,12 @@ def parse(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--root", type=Path, help="live folder (default: <home>-live)")
     p.add_argument("--port", type=int, default=8050)
     p.add_argument("--interval", type=int, default=45, help="seconds between checks of origin/main")
+    p.add_argument(
+        "--memory-limit-mb",
+        type=int,
+        default=int(os.environ.get("ERW_LIVE_MEMORY_LIMIT_MB") or MEMORY_LIMIT_MB),
+        help="restart the app when it holds more than this (0 = never); default %(default)s",
+    )
     p.add_argument("--stop", action="store_true", help="stop the running live server")
     p.add_argument("--status", action="store_true", help="print status.json")
     p.add_argument("--prepare-db", action="store_true", help=argparse.SUPPRESS)
@@ -591,6 +681,7 @@ def main(argv: list[str] | None = None) -> int:
         script = bootstrap(args.root, args.home)
         cmd = [sys.executable, str(script), "--home", str(args.home), "--root", str(args.root)]
         cmd += ["--port", str(args.port), "--interval", str(args.interval)]
+        cmd += ["--memory-limit-mb", str(args.memory_limit_mb)]
         try:
             return subprocess.call(cmd)
         except KeyboardInterrupt:
@@ -599,6 +690,7 @@ def main(argv: list[str] | None = None) -> int:
     with single_instance(args.root):
         sup = Supervisor(args)
         log.info("live server: home %s, root %s", args.home, args.root)
+        log.info("memory limit for the app: %s", f"{sup.memory_limit} MB" if sup.memory_limit else "off")
         try:
             sup.run()
         except KeyboardInterrupt:

@@ -136,6 +136,13 @@ def page_from_words(no: int, words: list[Word], ocr: bool, width: float) -> Page
 # ------------------------------------------------------------------ text layer
 def _text_words(page: Any, height: float) -> list[Word]:
     tp = page.get_textpage()
+    try:
+        return _words_of(tp, height)
+    finally:
+        tp.close()
+
+
+def _words_of(tp: Any, height: float) -> list[Word]:
     n = tp.count_chars()
     text = tp.get_text_range(0, n) if n else ""
     words: list[Word] = []
@@ -249,21 +256,39 @@ def read_pdf(data: bytes, ocr: bool = True) -> PdfRead:
     try:
         for i in range(len(doc)):
             page = doc[i]
-            width, height = page.get_size()
-            words = _text_words(page, height)
-            if sum(len(w.text) for w in words) >= MIN_TEXT_CHARS:
-                out.pages.append(page_from_words(i + 1, words, False, width))
-                continue
-            if not engine:
-                out.unreadable_pages.append(i + 1)
-                out.pages.append(Page(i + 1, [], False, width))
-                continue
-            image = page.render(scale=OCR_SCALE).to_pil().convert("RGB")
-            out.pages.append(page_from_words(i + 1, _ocr_words(image, engine), True, width * OCR_SCALE))
-            out.ocr_pages.append(i + 1)
+            try:
+                width, height = page.get_size()
+                words = _text_words(page, height)
+                if sum(len(w.text) for w in words) >= MIN_TEXT_CHARS:
+                    out.pages.append(page_from_words(i + 1, words, False, width))
+                    continue
+                if not engine:
+                    out.unreadable_pages.append(i + 1)
+                    out.pages.append(Page(i + 1, [], False, width))
+                    continue
+                out.pages.append(
+                    page_from_words(i + 1, _ocr_words(_render(page), engine), True, width * OCR_SCALE)
+                )
+                out.ocr_pages.append(i + 1)
+            finally:
+                page.close()  # one page's objects at a time, not the whole document's until it is closed
     finally:
         doc.close()
     return out
+
+
+def _render(page: Any) -> Any:
+    """The page as an RGB image for OCR. The PDF library's bitmap (about 17 MB for a letter page at this
+    scale) is freed as soon as the image is copied out of it, not when the garbage collector gets to it."""
+    bitmap = page.render(scale=OCR_SCALE)
+    try:
+        pil = bitmap.to_pil()
+        image = pil.convert("RGB")
+        if image is pil:  # already RGB: ``to_pil`` may share the bitmap's memory, so take a copy
+            image = pil.copy()
+        return image
+    finally:
+        bitmap.close()
 
 
 def read_text(text: str) -> PdfRead:

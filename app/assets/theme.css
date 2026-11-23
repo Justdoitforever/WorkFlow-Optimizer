@@ -654,3 +654,4 @@ mark.erw-hl-pos { background: rgba(47, 109, 181, 0.13); box-shadow: inset 0 -2px
   font-family: var(--erw-font) !important; font-size: 14.5px !important; line-height: 1.6;
   background: var(--erw-surface); color: var(--erw-text);
 }
+.erw-drop--over { border-color: var(--erw-primary); color: var(--erw-primary); background: var(--erw-surface); }

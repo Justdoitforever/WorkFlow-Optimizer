@@ -15,11 +15,12 @@ from pathlib import Path
 from typing import Any
 
 from erw.ingest import street_ciq, street_yahoo, terminal_export
+from erw.services.bounded import Bounded
 
 # Where the uploaded-documents extractor publishes ``broker_estimates(ticker, run_id) -> (rows, views)``
 # (or a dict with "estimates" and "views"). First module found wins.
 EXTRACTOR_MODULES = ("erw.services.research_docs", "erw.ingest.research_docs", "erw.services.broker_docs")
-_MEMO: dict[tuple[str, str], tuple[float, StreetData]] = {}
+_MEMO: Bounded[tuple[str, str], tuple[float, StreetData]] = Bounded(16)
 MEMO_SECONDS = 60.0
 
 

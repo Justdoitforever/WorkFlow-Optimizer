@@ -95,6 +95,11 @@ Never print that value, write it to a file, or send it anywhere but SEC EDGAR.
   makes `erw.config` read `.env`, `data/erw.db` and `data/cache` from there. Backups before migrations go
   to `data/backups/erw-live-*.db` (newest 10 kept).
 - The page footer says which commit is live: "Running commit abc1234 (committed …, started …)".
+- It also reads the app's memory from `/healthz` on every check and, past 600 MB
+  (`--memory-limit-mb`, or `ERW_LIVE_MEMORY_LIMIT_MB`; 0 = off), starts a fresh copy of the same commit
+  and switches over like a deploy. Why, and what the app should hold: `docs/perf/memory.md`.
+- A change to `scripts/live_server.py` itself takes effect when the supervisor is next started
+  (`scripts\stop-live.cmd`, then `scripts\start-live.cmd`): the user does that, sessions don't.
 - `WorkFlow-Optimizer-live\status.json` has the commit, last restart and last error;
   `WorkFlow-Optimizer-live\logs\live.log` the history; `logs\app-a.log` / `app-b.log` each app's output.
 - Stop it with `scripts\stop-live.cmd` (or close its window).
