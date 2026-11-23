@@ -143,3 +143,16 @@ def test_emptied_sub_sections_collapse_too():
     rows = vd.diff(old, {"statements": {}})
     paths = {(r["path"], r["kind"]) for r in rows}
     assert ("statements › base", "removed") in paths and len(rows) <= 3
+
+
+def test_grid_is_filled_only_for_a_picked_table():
+    """Opening a stage fills no grid: a hidden, auto-sized grid of a stage's facts hung the tab (ADBE)."""
+    assert te.pick_field(None, ["facts", "lines"]) is None
+    assert te.pick_field("lines", ["facts", "lines"]) == "lines"
+    assert te.pick_field("gone", ["facts"]) is None
+
+
+def test_grid_scrolls_instead_of_drawing_every_row():
+    grid = te.section(StageId.HISTORY).children[1].children[2]
+    assert grid.style.get("height") and "domLayout" not in grid.dashGridOptions
+    assert not grid.defaultColDef.get("autoHeight") and not grid.defaultColDef.get("wrapText")

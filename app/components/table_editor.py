@@ -158,9 +158,16 @@ def column_defs(cols: list[str], value: Any, kind: str) -> list[dict[str, Any]]:
         elif types.get(c) == "json":
             d.update(cellEditor="agLargeTextCellEditor", cellEditorPopup=True, cellDataType="text")
         else:
-            d.update(cellDataType="text")
+            d.update(cellDataType="text", tooltipField=c)  # rows don't wrap: the full text on hover
         defs.append(d)
     return defs
+
+
+def pick_field(current: str | None, values: list[str]) -> str | None:
+    """The table shown in the grid: the analyst's pick while it still exists, else none. Nothing is
+    picked for them: the grid sits in a closed section, and filling it there with a stage's whole fact
+    list (ADBE: 410 rows, every cell wrapped and measured at zero width) hung the browser tab."""
+    return current if current in values else None
 
 
 # ------------------------------------------------------------------ layout
@@ -211,18 +218,18 @@ def section(stage: Any) -> html.Details:
                             "sortable": True,
                             "filter": True,
                             "minWidth": 110,
-                            "wrapText": True,
-                            "autoHeight": True,
                         },
+                        # a fixed height that scrolls: only the rows in view are drawn, so a table of
+                        # hundreds of facts stays light (auto-height drew and measured every cell)
                         dashGridOptions={
                             "rowSelection": {"mode": "multiRow", "enableClickSelection": False},
                             "undoRedoCellEditing": True,
                             "stopEditingWhenCellsLoseFocus": True,
-                            "domLayout": "autoHeight",
+                            "tooltipShowDelay": 300,
                         },
                         getRowId="params.data._row",
                         className="erw-tbl-grid",
-                        style={"width": "100%"},
+                        style={"width": "100%", "height": "420px"},
                     ),
                     html.Div(id=pid("tbl-msg", stage), className="erw-muted mt-2 small"),
                 ],
@@ -246,7 +253,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         fields = table_fields(load(payload_text))
         options = [{"label": f["label"], "value": f["value"]} for f in fields]
         values = [f["value"] for f in fields]
-        value = current if current in values else (values[0] if values else None)
+        value = pick_field(current, values)
         # unchanged after an in-grid edit: don't re-render the grid under the analyst's cursor
         return (no_update if options == current_options else options), (
             no_update if value == current else value
