@@ -367,9 +367,14 @@ def summarize(
     outlook_rows = [r for r in rows if r["outlook"]]
     outlook = _agg("Outlook language", outlook_rows) if outlook_rows else None
 
-    ranked = sorted(rows, key=lambda r: r["tone"])
+    # "Where did the company turn cautious" is about what the company said: an analyst's pointed
+    # question is not the company's tone, so the extremes leave questions out and list them apart.
+    asked = [r for r in rows if r["group"] == ANALYSTS]
+    said = [r for r in rows if r["group"] != ANALYSTS] or rows
+    ranked = sorted(said, key=lambda r: r["tone"])
     most_negative = [_quote(r, n, drivers) for r in ranked[:quotes] if r["label"] == "negative"]
     most_positive = [_quote(r, n, drivers) for r in reversed(ranked[-quotes:]) if r["label"] == "positive"]
+    questions = [_quote(r, n) for r in sorted(asked, key=lambda r: r["tone"])[:3] if r["label"] == "negative"]
 
     by_topic: list[dict[str, Any]] = []
     silent: list[dict[str, str]] = []
@@ -412,6 +417,7 @@ def summarize(
         "topics_not_discussed": silent[:30],
         "most_negative": most_negative,
         "most_positive": most_positive,
+        "analyst_questions": questions,  # the most negative questions asked, kept apart from the above
         "claim_type": "ai_generated",
         # what was read
         "call_key": record.get("call_key", ""),
@@ -431,7 +437,7 @@ def summarize(
 
 def outlook_quotes(record: dict[str, Any], top: int = 3) -> dict[str, list[dict[str, Any]]]:
     """The most positive and most negative guidance-type sentences (for the forecast stage)."""
-    rows = [r for r in record["rows"] if finbert.OUTLOOK.search(r["text"])]
+    rows = [r for r in record["rows"] if r["group"] != ANALYSTS and finbert.OUTLOOK.search(r["text"])]
     n = len(record["rows"])
     ranked = sorted(rows, key=lambda r: r["tone"])
     return {

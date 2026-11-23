@@ -221,14 +221,14 @@ def _topic_moves(change: dict[str, Any] | None) -> Any:
 
 
 def _notes(shown: dict[str, Any], summary: dict[str, Any] | None) -> list[Any]:
-    out: list[Any] = [
-        dbc.Alert(
-            note,
-            color="warning" if i == 0 and summary and not summary.get("complete") else "light",
-            className="py-2 mt-2 mb-0",
-        )
-        for i, note in enumerate(shown.get("notes") or [])
-    ]
+    notes = list(shown.get("notes") or [])
+    out: list[Any] = []
+    for i, note in enumerate(notes):
+        if i == 0 and summary and not summary.get("complete"):
+            # the one thing the analyst must know: this is not the call
+            out.append(dbc.Alert(note, color="warning", className="py-2 mt-2 mb-0"))
+        else:  # side notes (EDGAR not reached, an older transcript): a line, not an alert on every stage
+            out.append(html.Small(note, className="erw-hint d-block mt-2"))
     if summary:
         out.append(html.Small(summary.get("limits", ""), className="erw-hint d-block mt-2"))
     return out
@@ -275,6 +275,9 @@ def strip_view(stage: StageId, shown: dict[str, Any] | None) -> Any:
                 ],
                 className="g-4 mt-1",
             ),
+            sv.quotes("Most negative analyst questions", summary["analyst_questions"])
+            if summary.get("analyst_questions")
+            else None,
             _trend(shown.get("trend") or []),
             _topic_moves(change),
         ]

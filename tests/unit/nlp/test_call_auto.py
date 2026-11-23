@@ -428,3 +428,35 @@ def test_exhibit_is_offered_only_once_the_tone_is_accepted_in_stage2():
         built.fig is not None and "Membership renewal" in built.takeaway and "Gross margin" in built.takeaway
     )
     assert "not the full call" in built.source and "does not check facts" in built.note
+
+
+def test_edgar_refusing_the_filing_pages_is_reported_as_unreachable_not_as_no_filings(
+    run, session_factory, tmp_path
+):
+    """www.sec.gov answers 403 without a declared User-Agent while data.sec.gov still lists the filings:
+    the note must say EDGAR could not be read, never that the company furnishes no 8-K."""
+
+    def fetch(url: str, headers: dict[str, str]) -> bytes:
+        if "submissions" in url:
+            return json.dumps(SUBMISSIONS).encode()
+        raise SecError(f"SEC returned HTTP 403 for {url} (SEC wants ERW_SEC_USER_AGENT with a contact email)")
+
+    client = SecClient("no contact", tmp_path / "cache", min_interval=0, fetch=fetch)
+    with pytest.raises(SecError):
+        er.latest(client, CIK, SUBMISSIONS)
+    st = job(run, session_factory, tmp_path, client)
+    assert "could not be read" in st["msg"] and "403" in st["msg"] and "ERW_SEC_USER_AGENT" in st["msg"]
+    assert "No earnings release found" not in st["msg"]
+
+
+def test_extreme_passages_are_the_companys_and_questions_are_listed_apart():
+    mat = er.Material(
+        er.TRANSCRIPT, "2026-09-25", "Northwind call", [er.Part("Call transcript", er.TRANSCRIPT, CALL)]
+    )
+    s = ca.summarize(ca.score(mat, KeywordBackend()))
+    quoted = [*s["most_negative"], *s["most_positive"]]
+    assert quoted and all(q["group"] == ca.MANAGEMENT for q in quoted)
+    assert [q["speaker"] for q in s["analyst_questions"]] == ["Dana Kim"]
+    assert "weak results" in s["analyst_questions"][0]["text"]
+    # tone by group still counts the questions
+    assert {g["name"] for g in s["by_group"]} == {ca.MANAGEMENT, ca.ANALYSTS}

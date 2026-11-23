@@ -377,17 +377,24 @@ def latest(
     client: SecClient, cik: str, submissions: dict[str, Any], n: int = 4, company: str = ""
 ) -> list[Material]:
     """Up to ``n`` most recent results releases, newest first. Empty when the company has furnished no
-    8-K Item 2.02 recently (a new listing, a foreign filer on 6-K, a company that stopped reporting)."""
+    8-K Item 2.02 recently (a new listing, a foreign filer on 6-K, a company that stopped reporting).
+
+    Raises :class:`SecError` when filings exist but none could be fetched (EDGAR refused or could not be
+    reached): that is "could not read", never "the company files nothing"."""
     out: list[Material] = []
+    refused: SecError | None = None
     for ref in result_filings(submissions, n + 3):
         try:
             mat = material(client, cik, ref, company)
-        except SecError:
+        except SecError as exc:
+            refused = exc
             continue
         if mat is not None and is_results(mat):
             out.append(mat)
         if len(out) >= n:
             break
+    if not out and refused is not None:
+        raise refused
     return out
 
 
