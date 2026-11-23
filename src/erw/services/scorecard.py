@@ -134,6 +134,21 @@ def price_target_label(valuation: dict[str, Any]) -> str:
     return f"{x:.1f}x {label}" if x is not None and label else label
 
 
+def expected_value(valuation: dict[str, Any], forecast: dict[str, Any]) -> float | None:
+    """The value the expected return is measured to: the approved price target when Stage 5 has one (the
+    report's headline), else the probability-weighted value (older valuations, DCF-only runs)."""
+    t = price_target(valuation)
+    return t if t is not None else weighted_value(valuation, forecast)
+
+
+def expected_basis(valuation: dict[str, Any]) -> str:
+    """What ``expected_value`` was measured to, for labels."""
+    if price_target(valuation) is None:
+        return "probability-weighted value"
+    label = price_target_label(valuation)
+    return f"price target ({label})" if label else "price target"
+
+
 def _return(value: float | None, price: float | None) -> float | None:
     return value / price - 1 if value is not None and price else None
 
@@ -168,8 +183,9 @@ METRICS: dict[str, Metric] = {
         Metric(
             "expected_return",
             "Expected return",
-            "Probability-weighted value per share / share price - 1",
-            lambda v, f: _return(weighted_value(v, f), share_price(v)),
+            "Stage 5 price target / share price - 1; without a price target, the probability-weighted "
+            "value per share",
+            lambda v, f: _return(expected_value(v, f), share_price(v)),
         ),
         Metric(
             "target_return",

@@ -100,7 +100,13 @@ def scorecard_block(
                 className="table table-sm mb-1",
             ),
             html.Small(
-                "Values come from the approved valuation. Rules with the same action must all be met.",
+                "Values come from the approved valuation"
+                + (
+                    f"; expected return is measured to the {sc.expected_basis(valuation or {})}"
+                    if any(r.metric == "expected_return" for r in results)
+                    else ""
+                )
+                + ". Rules with the same action must all be met.",
                 className="erw-hint",
             ),
         ],

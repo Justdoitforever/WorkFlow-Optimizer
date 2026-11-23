@@ -253,3 +253,25 @@ def test_discount_rate_payload_rows_say_their_unit():
     wb = v.compute(forecast(), copy.deepcopy(INPUTS))["wacc_build"]
     assert wb["diluted_shares_m"]["unit"] == "m" and wb["net_cash_musd"]["unit"] == "usd_m"
     assert wb["equity_investments_musd"]["unit"] == "usd_m"
+
+
+def test_expected_return_is_measured_to_the_price_target_when_one_is_set():
+    from app.components.plan_view import scorecard_block
+
+    fcst = forecast()
+    choice = mt.choose(mt.Facts(sic="3674", net_income=110.0, revenue=1000.0)).as_dict()
+    val = v.compute(fcst, {**INPUTS, "method": choice, "target": {"multiple": 25.0}})
+    price, target = scorecard.share_price(val), val["price_target"]["target"]
+    assert target != pytest.approx(scorecard.weighted_value(val, fcst))  # the two differ in this setup
+    er = scorecard.METRICS["expected_return"].compute(val, fcst)
+    assert er == pytest.approx(target / price - 1)
+    assert scorecard.expected_basis(val).startswith("price target (25.0x P/E")
+    rules = [{"metric": "expected_return", "op": ">=", "threshold": 0.15, "action": "own"}]
+    assert scorecard.evaluate(rules, val, fcst)[0].value == pytest.approx(er)
+    assert "measured to the price target" in str(scorecard_block({"decision_rules": rules}, val, fcst))
+    # a DCF-only valuation (older payloads) keeps the probability-weighted value
+    old = v.compute(fcst, copy.deepcopy(INPUTS))
+    assert scorecard.METRICS["expected_return"].compute(old, fcst) == pytest.approx(
+        scorecard.weighted_value(old, fcst) / scorecard.share_price(old) - 1
+    )
+    assert scorecard.expected_basis(old) == "probability-weighted value"
