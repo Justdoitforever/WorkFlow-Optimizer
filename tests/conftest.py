@@ -34,3 +34,10 @@ def runs(session_factory):
 def _no_price_downloads(monkeypatch):
     """Tests never call out for share prices (erw.ingest.prices_yahoo); tests that need prices pass them."""
     monkeypatch.setenv("ERW_PRICES_YAHOO", "0")
+
+
+@pytest.fixture(autouse=True)
+def _no_peer_downloads(monkeypatch):
+    """Tests never load peers' financials from SEC EDGAR in the background (erw.services.peer_data);
+    tests of the loader turn it on with a stubbed client."""
+    monkeypatch.setenv("ERW_PEER_FETCH", "0")

@@ -376,6 +376,10 @@ def gate_view(
         return []
     state = readiness(wf, run_id, stage, current, payload if current is not None else None, look_up=False)
     advisory = _quality_line(current, payload) if stage == StageId.VIEW and current is not None else None
+    if stage == StageId.BUSINESS and current is not None:
+        from erw.domain.stages.stage2_business import peer_note
+
+        advisory = peer_note(payload)  # few public peers: said, never a blocker
     return next_step.view(state, _solo(), settings().reviewer, advisory)
 
 

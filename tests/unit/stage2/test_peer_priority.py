@@ -429,7 +429,7 @@ def test_the_page_sorts_by_who_names_the_peer_and_flags_pack_only_ones(tmp_path)
     alfa = rows["ALFA · Alfa Design Corp"]
     assert "Management" in alfa and "Business competitor" in alfa and "10-K Item 1 Competition" in alfa
     zeta = rows["Zeta Labs"]  # a private competitor: no ticker, flagged
-    assert "Private or unlisted: no multiples" in zeta and "Named by:" in zeta
+    assert "No financial data: not used in valuation comps" in zeta and "Named by:" in zeta
 
 
 def test_suggest_withdraws_waiting_generic_pack_peers():

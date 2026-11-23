@@ -23,6 +23,7 @@ from typing import Any
 
 from erw.agents.base import AgentContext, register
 from erw.domain.models import ClaimType, Evidence, Proposal, StageId
+from erw.domain.stages.stage2_business import has_financials
 from erw.domain.stages.stage6_templates import framing_of, template_for
 from erw.domain.stages.stage6_view import norm_question
 from erw.exhibits import data as exdata
@@ -117,8 +118,18 @@ def stage_summary(stage: int, inh: dict[str, Any]) -> tuple[str, ClaimType]:
             if isinstance(p, dict) and (p.get("ticker") or p.get("name"))
         ]
         kpis = [k.get("name", "") for k in b.get("kpis") or [] if isinstance(k, dict)]
+        no_data = [
+            str(p.get("name") or "")
+            for p in b.get("peers") or []
+            if isinstance(p, dict) and p.get("name") and not has_financials(p)
+        ]
+        few = str(b.get("peer_set_reason") or "").strip()
+        peer_notes = (f" No public financial data for: {', '.join(no_data)}." if no_data else "") + (
+            f" Why public peers are few: {few.rstrip('.')}." if few else ""
+        )
         return (
-            f"Peers: {', '.join(peers) or 'none'}. KPIs to track: {', '.join(kpis[:6]) or 'none'}. "
+            f"Peers: {', '.join(peers) or 'none'}.{peer_notes} KPIs to track: "
+            f"{', '.join(kpis[:6]) or 'none'}. "
             f"Moat: {str(b.get('moat') or 'not stated')[:200]}",
             ClaimType.REPORTED_FACT,
         )

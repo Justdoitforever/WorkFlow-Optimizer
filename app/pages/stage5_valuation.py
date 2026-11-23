@@ -36,6 +36,7 @@ from app.components import valuation_charts as charts
 from app.components.stage_panel import pid
 from app.services import session_factory, workflow
 from erw.domain.models import StageId
+from erw.domain.stages.stage2_business import has_financials
 from erw.engine import comps as cp
 from erw.engine import consensus as cons
 from erw.engine import discount as disc
@@ -678,7 +679,15 @@ def _comps_view(payload: dict[str, Any]) -> Any:
                 f"→ {_money(ps.get('p25'))} / {_money(ps.get('median'))} / {_money(ps.get('p75'))} per share "
                 "(25th / median / 75th).",
                 className="erw-muted",
+            ),
+            html.Div(
+                f"Only {c['n']} peer multiple{'s' if c['n'] != 1 else ''}: not enough public peers for a "
+                "dependable median. Read it as those companies' own multiples, and give comps little or "
+                "no weight.",
+                className="erw-hint",
             )
+            if c["n"] < val.MIN_PEERS_FOR_MEDIAN
+            else None,
         ]
     )
 
@@ -1142,11 +1151,17 @@ def comps_view(payload: dict[str, Any]) -> Any:
         for r in rows
     ]
     stats = c.get("stats") or {}
-    med = {s["column"]: s["median"] for s in stats.values()}
+    # A "median" of one or two companies would mislead: it is shown only from MIN_PEERS_FOR_MEDIAN up
+    med = {s["column"]: s["median"] for s in stats.values() if s.get("n", 0) >= val.MIN_PEERS_FOR_MEDIAN}
+    thin = bool(stats) and not med
     body.append(
         html.Tr(
             [
-                html.Td("Median"),
+                html.Td(
+                    f"Median: not enough public peers (fewer than {val.MIN_PEERS_FOR_MEDIAN} have a multiple)"
+                    if thin
+                    else "Median"
+                ),
                 *[html.Td(_x(med.get(k)) if u == "x" else "", className="erw-num") for k, _, u in cols],
                 html.Td(""),
             ],
@@ -1896,9 +1911,16 @@ def target_evidence(payload: dict[str, Any]) -> Any:
     ]
     comps = payload.get("comps") or {}
     stat = (comps.get("stats") or {}).get(pt["method"]) or {}
-    if stat.get("median") is not None:
-        basis = ", trailing" if stat.get("basis") == "trailing" else ""
+    basis = ", trailing" if stat.get("basis") == "trailing" else ""
+    if stat.get("median") is not None and stat.get("n", 0) >= val.MIN_PEERS_FOR_MEDIAN:
         rows.append((f"Peer median ({stat.get('n', 0)} peers{basis})", stat["median"]))
+    elif stat.get("median") is not None:
+        rows.append(
+            (
+                f"Peers ({stat.get('n', 0)} with this multiple{basis})",
+                "not enough public peers for a median",
+            )
+        )
     bm = (payload.get("broker_multiples") or {}).get(pt["method"]) or {}
     for b in bm.get("brokers") or []:
         rows.append((f"{b.get('broker')} target multiple ({b.get('report_date', '')})", b.get("multiple")))
@@ -2262,7 +2284,7 @@ def market_blocks(
     forecast = inherited.get(StageId.FORECAST.key) or {}
     business = inherited.get(StageId.BUSINESS.key) or {}
     ticker = str(((inherited.get(StageId.BRIEF.key) or {}).get("company") or {}).get("ticker") or "").upper()
-    stage2 = [p for p in business.get("peers") or [] if isinstance(p, dict) and p.get("ticker")]
+    stage2 = [p for p in business.get("peers") or [] if isinstance(p, dict) and has_financials(p)]
     out: dict[str, Any] = {}
     comps = cp.build(terminal, peer_set, forecast, ticker, stage2)
     if comps["rows"]:

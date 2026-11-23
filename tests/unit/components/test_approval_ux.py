@@ -54,7 +54,7 @@ def suggest(wf, run_id, stage, n=2):
 # ------------------------------------------------------------------ the checklist
 def test_every_stage_words_its_rule_as_requirements():
     for stage, spec in STAGES.items():
-        assert len(spec.checks) >= 3, stage
+        assert len(spec.checks) >= 2, stage
         assert all(isinstance(c, RuleCheck) and c.label for c in spec.checks)
         # a passing payload: every requirement is shown, and shown as met
         items = spec.checklist(spec.approval_issues(VALID[stage]))
@@ -84,7 +84,7 @@ def test_stage_issues_are_grouped_under_the_right_requirement():
     by_label = {i.label: i for i in spec.checklist(spec.approval_issues(payload))}
     assert len(by_label["Every KPI has a definition and a data source"].issues) == 2
     assert len(by_label["Every driver has a definition and a data source"].issues) == 1
-    assert not by_label["3 or more peers, or a stated reason for fewer"].done
+    assert not any("peer" in label.lower() for label in by_label)  # a thin peer set never blocks
     brief = STAGES[StageId.BRIEF]
     labels = {i.label: i.done for i in brief.checklist(brief.approval_issues({}))}
     assert labels["The company has a ticker or CIK"] is False
@@ -245,7 +245,8 @@ def test_next_step_sentences(wf, run_id):
     headline, _, links = next_step.step(rd.readiness(wf, run_id, stage))
     assert headline == "Stage 2 can use it now."
     assert "Continue to Stage 2" in text_of(links) and 'data-erw-goto": "2"' in text_of(links)
-    wf.update_draft(run_id, StageId.BUSINESS, {"peers": [{"ticker": "WMT"}]})
+    # one peer is enough to approve (competitors may be private); a KPI without a source is not
+    wf.update_draft(run_id, StageId.BUSINESS, {"peers": [{"ticker": "WMT"}], "kpis": [{"name": "Renewal"}]})
     headline, _, links = next_step.step(rd.readiness(wf, run_id, StageId.BUSINESS))
     assert headline == "1 thing left before you can approve."
     assert 'data-erw-fix": "checklist"' in text_of(links)

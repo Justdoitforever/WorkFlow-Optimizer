@@ -34,9 +34,9 @@ from erw.agents.stage2_peers import stored_tier, usable_for_multiples
 from erw.agents.stage2_research import ResearchAgent
 from erw.agents.stage2_sources import text_fragment_url
 from erw.domain.models import ClaimType, Decision, ReasonCode, StageId
-from erw.domain.stages.stage2_business import Peer, SourceRef
+from erw.domain.stages.stage2_business import Peer, SourceRef, peer_note
 from erw.ingest.doc_formats import ACCEPT as DOC_ACCEPT
-from erw.services import WorkflowError
+from erw.services import WorkflowError, peer_data
 
 STAGE = StageId.BUSINESS
 P = "s2"
@@ -50,7 +50,8 @@ SECTIONS: dict[str, tuple[str, str, tuple[str, ...], str]] = {
         "In order of who names them: the company's management first (10-K competition section, risk "
         "factors, earnings calls), then the broker reports you add (more brokers and newer reports "
         "first), then the industry pack's generic list, only to fill gaps. Each peer says whether it is "
-        "a business competitor or a valuation comp. Add your own comparables below.",
+        "a business competitor or a valuation comp. Add your own below by ticker or name: a public company's "
+        "financials are loaded from SEC EDGAR; a private or foreign one is kept as a named competitor.",
     ),
     "drivers": (
         "Revenue & cost drivers",
@@ -131,6 +132,10 @@ RELATION_BADGE = {
     "valuation_comp": "Valuation comp",
     "both": "Competitor & valuation comp",
 }
+FEW_PEERS_OK = (
+    "Stage 2 can be approved with any number of peers, including none: competitors may be private. "
+    "Stage 5 takes a peer median only from 3 or more public peers."
+)
 PACK_ONLY_NOTE = (
     "Pack only: from the industry pack's generic list, not named by management or by an analyst in any "
     "source read. Remove it if it does not fit, or press Suggest from sources to check who names it."
@@ -249,28 +254,57 @@ def remove_item(payload: dict[str, Any], item_id: str) -> dict[str, Any]:
 def add_peer(
     payload: dict[str, Any], ticker: str, name: str, reason: str, sec_url: str = ""
 ) -> dict[str, Any]:
+    """Add a listed company by its ticker (no lookup). The page uses ``add_found``."""
     ticker = ticker.strip().upper()
     if not ticker:
         raise WorkflowError("Enter a ticker to add a comparable.")
-    if any(
-        str(p.get("ticker", "")).upper() == ticker for p in payload.get("peers") or [] if isinstance(p, dict)
-    ):
-        raise WorkflowError(f"{ticker} is already in the peer set.")
+    return add_found(payload, peer_data.Lookup(ticker, peer_data.DATA, name.strip(), ticker), reason, sec_url)
+
+
+def add_found(
+    payload: dict[str, Any], found: peer_data.Lookup, reason: str = "", sec_url: str = ""
+) -> dict[str, Any]:
+    """Add the company ``found`` (``erw.services.peer_data.lookup``) to the peer set. A company with SEC
+    financials goes in by its ticker. One without (private, listed only abroad, or not recognized) is
+    kept by name as a business competitor: no ticker, ``listed`` False, so Stage 5 leaves it out of
+    the multiples."""
+    usable = found.usable and bool(found.ticker)
+    ticker = found.ticker.upper() if usable else ""
+    name = found.name.strip() or ("" if usable else found.query)
+    for p in payload.get("peers") or []:
+        if not isinstance(p, dict):
+            continue
+        same_company = bool(found.cik) and str(p.get("cik") or "") == found.cik
+        same_ticker = bool(ticker) and str(p.get("ticker") or "").upper() == ticker
+        same_name = not ticker and not p.get("ticker") and _peer_key(p) == "name:" + name.lower()
+        if same_company or same_ticker or same_name:
+            was = item_name("peers", p)
+            raise WorkflowError(
+                f"{ticker or name} is already in the peer set"
+                + (f" as {was} (the same company)." if same_company and not same_ticker else ".")
+            )
+    if not sec_url and found.cik:
+        sec_url = f"https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK={found.cik}"
     src = SourceRef(
         source_type="analyst",
         title="Added by you",
         url=sec_url,
-        ref=ticker,
+        ref=ticker or name,
         locator="Your peer choice",
         quote=reason.strip() or "Comparable chosen by the analyst.",
         claim_type=ClaimType.ANALYST_JUDGMENT,
     )
     peer = Peer(
         ticker=ticker,
-        name=name.strip(),
+        name=name,
         reason=reason.strip() or "Chosen by the analyst.",
         origin="user",
         sources=[src],
+        listed=usable,
+        relation="" if usable else "competitor",
+        cik=found.cik,
+        recognition=found.recognition if found.note else "",
+        recognition_note=found.note,
     )
     return {**payload, "peers": [*(payload.get("peers") or []), peer.model_dump(mode="json")]}
 
@@ -313,12 +347,15 @@ def _badges(lst: str, item: dict[str, Any], status: str) -> list[Any]:
         if not usable_for_multiples(item):
             out.append(
                 html.Span(
-                    "Private or unlisted: no multiples",
+                    "No financial data: not used in valuation comps",
                     className="erw-s2-badge erw-s2-tier-pack",
-                    title="Not on SEC's list of listed companies, so it has no filings here to build a "
-                    "valuation multiple from. Kept as a business competitor.",
+                    title="Private, listed only outside the US, or not recognized: it files no financial "
+                    "statements with the SEC, so there is nothing here to build a valuation multiple "
+                    "from. Kept as a named business competitor.",
                 )
             )
+            if item.get("recognition") == peer_data.UNRECOGNIZED:
+                out.append(html.Span("Not recognized", className="erw-s2-badge erw-s2-pending"))
     if item.get("kind"):
         out.append(html.Span(item["kind"].title(), className="erw-s2-badge"))
     if item.get("level"):
@@ -332,10 +369,35 @@ def _badges(lst: str, item: dict[str, Any], status: str) -> list[Any]:
     return out
 
 
-def _detail(lst: str, item: dict[str, Any], status: str = "accepted") -> list[Any]:
+DATA_ICON = {
+    "loaded": "bi-check-circle",
+    "fetching": "bi-arrow-repeat erw-spin",
+    "failed": "bi-exclamation-triangle",
+    peer_data.NO_DATA: "bi-slash-circle",
+}
+
+
+def _data_line(state: dict[str, Any] | None) -> Any:
+    """The peer's financial data as it stands: fetching, loaded (which years, what basis) or why not."""
+    if not state or state.get("status") not in DATA_ICON:
+        return None
+    status = state["status"]
+    return html.Div(
+        [html.I(className=f"bi {DATA_ICON[status]} me-1"), state.get("text", "")],
+        className=f"erw-s2-data erw-s2-data-{status}",
+    )
+
+
+def _detail(
+    lst: str, item: dict[str, Any], status: str = "accepted", state: dict[str, Any] | None = None
+) -> list[Any]:
     rows: list[Any] = []
     if lst == "peers":
         rows.append(item.get("reason", ""))
+        if item.get("recognition_note"):
+            rows.append(html.Div(item["recognition_note"], className="erw-muted erw-s2-recog"))
+        if status == "accepted":
+            rows.append(_data_line(state))
         if item.get("named_by") and stored_tier(item) != "pack":
             rows.append(html.Div([html.B("Named by: "), "; ".join(item["named_by"])], className="erw-muted"))
         if status == "accepted" and stored_tier(item) == "pack":
@@ -361,7 +423,7 @@ def _detail(lst: str, item: dict[str, Any], status: str = "accepted") -> list[An
         rows.append(item.get("detail", ""))
     else:
         rows.append(item.get("definition", ""))
-    return [html.Div(r) for r in rows if r]
+    return [html.Div(r) if isinstance(r, str) else r for r in rows if r]
 
 
 def _source_chips(item: dict[str, Any]) -> list[Any]:
@@ -385,7 +447,7 @@ def _source_chips(item: dict[str, Any]) -> list[Any]:
     return chips
 
 
-def _item_row(sec: str, e: dict[str, Any]) -> html.Div:
+def _item_row(sec: str, e: dict[str, Any], state: dict[str, Any] | None = None) -> html.Div:
     item, lst = e["item"], e["list"]
     actions: list[Any] = []
     if e["status"] == "pending":
@@ -428,7 +490,7 @@ def _item_row(sec: str, e: dict[str, Any]) -> html.Div:
                 ],
                 className="erw-s2-head",
             ),
-            *_detail(lst, item, e["status"]),
+            *_detail(lst, item, e["status"], state),
             html.Div(_source_chips(item), className="erw-s2-chips"),
         ],
         id=f"s2item-{item.get('item_id', '')}",
@@ -492,7 +554,15 @@ def _source_row(sec: str, entry: dict[str, Any]) -> html.Div:
     )
 
 
-def render_sections(payload: dict[str, Any], proposals: list[dict[str, Any]]) -> list[Any]:
+def render_sections(
+    payload: dict[str, Any],
+    proposals: list[dict[str, Any]],
+    peer_states: dict[str, dict[str, Any]] | None = None,
+) -> list[Any]:
+    """``peer_states``: each accepted peer's data state by item id (``peer_data.states``); without it
+    the rows say nothing about data (the pure form the tests use)."""
+    states = peer_states or {}
+    few = peer_note(payload)
     cards = []
     for sec, (title, icon, _lists, hint) in SECTIONS.items():
         entries = section_entries(payload, proposals, sec)
@@ -506,32 +576,27 @@ def render_sections(payload: dict[str, Any], proposals: list[dict[str, Any]]) ->
                     className="erw-muted erw-s2-empty",
                 )
             )
-        items_body += [_item_row(sec, e) for e in entries]
+        items_body += [_item_row(sec, e, states.get(str(e["item"].get("item_id") or ""))) for e in entries]
         if sec == "peers":
             items_body.append(
                 html.Div(
                     [
-                        html.Span("Add a comparable of your choosing", className="erw-label"),
+                        html.Span("Add a company of your choosing", className="erw-label"),
                         dbc.Row(
                             [
                                 dbc.Col(
                                     dbc.Input(
                                         id=sid("peer-ticker"),
-                                        placeholder="Ticker, e.g. AMD",
+                                        placeholder="Ticker or company name, e.g. AMD or Canva",
                                         size="sm",
-                                        className="erw-upper",
                                     ),
-                                    md=3,
-                                ),
-                                dbc.Col(
-                                    dbc.Input(id=sid("peer-name"), placeholder="Name (optional)", size="sm"),
-                                    md=3,
+                                    md=4,
                                 ),
                                 dbc.Col(
                                     dbc.Input(
                                         id=sid("peer-reason"), placeholder="Why it is comparable", size="sm"
                                     ),
-                                    md=4,
+                                    md=6,
                                 ),
                                 dbc.Col(
                                     dbc.Button(
@@ -545,6 +610,46 @@ def render_sections(payload: dict[str, Any], proposals: list[dict[str, Any]]) ->
                                 ),
                             ],
                             className="g-2",
+                        ),
+                        html.Small(
+                            "The company is looked up on SEC EDGAR straight away. A public company's "
+                            "financials load in the background; a private company, or one that does not "
+                            "file with the SEC, is kept as a named competitor and left out of the comps.",
+                            className="erw-hint d-block mt-1",
+                        ),
+                        html.Div(
+                            [
+                                html.Span(
+                                    "Few public peers? Say why (optional; goes into the report)",
+                                    className="erw-label",
+                                ),
+                                html.Div(few or FEW_PEERS_OK, className="erw-hint"),
+                                dbc.Row(
+                                    [
+                                        dbc.Col(
+                                            dbc.Input(
+                                                id=sid("peer-set-reason"),
+                                                value=str(payload.get("peer_set_reason") or ""),
+                                                placeholder="e.g. The closest competitors are private",
+                                                size="sm",
+                                            ),
+                                            md=10,
+                                        ),
+                                        dbc.Col(
+                                            dbc.Button(
+                                                "Save",
+                                                id=sid("peer-set-reason-save"),
+                                                n_clicks=0,
+                                                size="sm",
+                                                color="outline-primary",
+                                            ),
+                                            md=2,
+                                        ),
+                                    ],
+                                    className="g-2",
+                                ),
+                            ],
+                            className="erw-s2-fewpeers",
                         ),
                     ],
                     className="erw-s2-add",
@@ -669,6 +774,9 @@ def work_area() -> html.Div:
             # Signatures of the two section lists the browser shows: a decision then sends only the rows
             # that changed (app/components/delta.py). None: the next redraw sends the lists whole.
             dcc.Store(id=sid("sent"), data=None),
+            # Runs only while a peer's financials are loading in the background: each beat redraws the
+            # peer rows (as a difference, so nothing is sent when nothing changed) until they are in.
+            dcc.Interval(id=sid("peer-poll"), interval=POLL_MS, disabled=True),
             html.Div(id=sid("sections-peers"), children=render_sections({}, [])[:1]),
             research_inputs(),
             html.Div(id=sid("sections"), children=render_sections({}, [])[1:]),
@@ -693,6 +801,50 @@ def _proposals(run_id: str | None) -> list[dict[str, Any]]:
     return [p.model_dump(mode="json") for p in cur.proposals] if cur else []
 
 
+POLL_MS = 2000
+
+
+def peer_states(payload: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], bool]:
+    """Each accepted peer's data state, after starting a background load for any public peer that has
+    none yet. Second value: whether a load is still going (the page then keeps polling)."""
+    peers = [p for p in payload.get("peers") or [] if isinstance(p, dict)]
+    try:
+        peer_data.ensure(peers)
+        states = peer_data.states(peers)
+    except Exception:  # noqa: BLE001 - the data line is extra: it must never break the page
+        return {}, False
+    return states, any(s.get("status") == "fetching" for s in states.values())
+
+
+def options_alert(found: peer_data.Lookup) -> dbc.Alert:
+    """Nothing was added: the close matches to choose from, and the choice to keep the name as typed."""
+    picks = [
+        dbc.Button(
+            f"{peer_data.display_name(o.name)} ({o.ticker})" if o.ticker else peer_data.display_name(o.name),
+            id={"type": sid("peer-pick"), "t": o.ticker, "n": o.name, "c": o.cik, "how": "pick"},
+            n_clicks=0,
+            size="sm",
+            color="outline-primary",
+            className="me-2 mb-1",
+        )
+        for o in found.options
+    ]
+    keep = dbc.Button(
+        f"Keep “{found.query}” as typed (no financial data)",
+        id={"type": sid("peer-pick"), "t": "", "n": found.query, "c": "", "how": "asis"},
+        n_clicks=0,
+        size="sm",
+        color="outline-secondary",
+        className="mb-1",
+    )
+    return dbc.Alert(
+        [html.Div(found.note, className="mb-2"), html.Div([*picks, keep])],
+        color="warning",
+        dismissable=True,
+        className="mt-2 mb-0",
+    )
+
+
 def _alert(text: str, color: str = "success") -> dbc.Alert:
     return dbc.Alert(text, color=color, dismissable=True, className="mt-2 mb-0")
 
@@ -704,17 +856,23 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Output(sid("sections-peers"), "children"),
         Output(sid("sections"), "children"),
         Output(sid("sent"), "data"),
+        Output(sid("peer-poll"), "disabled"),
         Input(payload_id, "value"),
         Input(sid("tick"), "data"),
+        Input(sid("peer-poll"), "n_intervals"),
         State("research-run", "value"),
         State(sid("sent"), "data"),
     )
-    def _render(payload_text, _tick, run_id, sent):  # type: ignore[no-untyped-def]
-        cards = render_sections(_payload(payload_text) or {}, _proposals(run_id))
+    def _render(payload_text, _tick, _beat, run_id, sent):  # type: ignore[no-untyped-def]
+        payload = _payload(payload_text) or {}
+        states, loading = peer_states(payload) if run_id else ({}, False)
+        cards = render_sections(payload, _proposals(run_id), states)
         sent = sent if isinstance(sent, dict) else {}
         peers, peers_sig = delta.changes(sent.get("peers"), cards[:1])
+        if ctx.triggered_id == sid("peer-poll"):  # a beat: only the peer rows can have changed
+            return peers, no_update, {"peers": peers_sig, "rest": sent.get("rest")}, not loading
         rest, rest_sig = delta.changes(sent.get("rest"), cards[1:])
-        return peers, rest, {"peers": peers_sig, "rest": rest_sig}
+        return peers, rest, {"peers": peers_sig, "rest": rest_sig}, not loading
 
     @app.callback(
         Output(pid("uin-text", STAGE), "value"),
@@ -759,11 +917,13 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Input({"type": sid("decide"), "proposal": ALL, "d": ALL}, "n_clicks"),
         Input({"type": sid("remove"), "item": ALL}, "n_clicks"),
         Input(sid("peer-add"), "n_clicks"),
+        Input({"type": sid("peer-pick"), "t": ALL, "n": ALL, "c": ALL, "how": ALL}, "n_clicks"),
+        Input(sid("peer-set-reason-save"), "n_clicks"),
         State("research-run", "value"),
         State(payload_id, "value"),
         State(sid("peer-ticker"), "value"),
-        State(sid("peer-name"), "value"),
         State(sid("peer-reason"), "value"),
+        State(sid("peer-set-reason"), "value"),
         State(sid("tick"), "data"),
         State(pid("sent", STAGE), "data"),
         State(pid("flt-type", STAGE), "value"),
@@ -774,7 +934,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         State(sid("sent"), "data"),
         prevent_initial_call=True,
     )
-    def _act(_s, _d, _r, _a, run_id, payload_text, ticker, name, reason, tick, sent, *more):  # type: ignore[no-untyped-def]
+    def _act(_s, _d, _r, _a, _p, _w, run_id, payload_text, query, reason, why_few, tick, sent, *more):  # type: ignore[no-untyped-def]
         *flt, panel_open, rows_sent = more
         trig = ctx.triggered_id
         keep = no_update
@@ -844,23 +1004,31 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             elif isinstance(trig, dict) and trig.get("type") == sid("remove"):
                 cur = wf.update_draft(run_id, STAGE, remove_item(payload, trig["item"]))
                 msg = _alert("Removed from the peer set.")
-            elif trig == sid("peer-add"):
-                sec_url = ""
+            elif trig == sid("peer-add") or (isinstance(trig, dict) and trig.get("type") == sid("peer-pick")):
+                # Who the company is, checked on SEC EDGAR now (one small cached call); its financials
+                # then load in the background and the row says how that went.
                 try:
-                    from erw.ingest.sec import default_client
-
-                    match = default_client().resolve(ticker or "")
-                    if match and match.ticker.upper() == (ticker or "").strip().upper():
-                        name = name or match.name
-                        sec_url = (
-                            f"https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK={match.cik}"
-                        )
-                except Exception:  # noqa: BLE001 - EDGAR is optional for a user-added peer
-                    pass
-                cur = wf.update_draft(
-                    run_id, STAGE, add_peer(payload, ticker or "", name or "", reason or "", sec_url)
+                    if trig == sid("peer-add"):
+                        found = peer_data.lookup(query or "")
+                    elif trig.get("how") == "asis":
+                        found = peer_data.keep_as_typed(trig.get("n") or "")
+                    else:
+                        found = peer_data.pick(trig.get("t") or "", trig.get("n") or "", trig.get("c") or "")
+                except ValueError as exc:
+                    raise WorkflowError(str(exc)) from exc
+                if found.recognition == peer_data.AMBIGUOUS or (
+                    found.recognition == peer_data.UNRECOGNIZED and trig == sid("peer-add")
+                ):
+                    return keep, options_alert(found), keep, keep, keep, keep, keep, keep, keep
+                cur = wf.update_draft(run_id, STAGE, add_found(payload, found, reason or ""))
+                msg = _alert(found.note, "success" if found.usable else "warning")
+            elif trig == sid("peer-set-reason-save"):
+                cur = wf.update_draft(run_id, STAGE, {**payload, "peer_set_reason": (why_few or "").strip()})
+                msg = _alert(
+                    "Saved: the reason goes with the peer set into Stage 5 and the report."
+                    if (why_few or "").strip()
+                    else "Reason cleared."
                 )
-                msg = _alert(f"Added {(ticker or '').upper()} to the peer set.")
             else:
                 return (keep,) * 9
         except WorkflowError as exc:
@@ -873,8 +1041,9 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         # sections come back in this same answer, so the row changes one round trip after the click;
         # ``_render`` then runs for the new payload text and finds nothing left to change.
         cards, sig = agent_panel.list_for(STAGE, cur, agent_panel.filters_from(*flt), wf, panel_open, sent)
+        states, _loading = peer_states(new_payload)  # starts the load for a peer just added or accepted
         sections = render_sections(
-            new_payload, [p.model_dump(mode="json") for p in cur.proposals] if cur else []
+            new_payload, [p.model_dump(mode="json") for p in cur.proposals] if cur else [], states
         )
         rows_sent = rows_sent if isinstance(rows_sent, dict) else {}
         peers, peers_sig = delta.changes(rows_sent.get("peers"), sections[:1])

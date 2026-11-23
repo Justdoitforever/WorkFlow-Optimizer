@@ -56,8 +56,8 @@ All transitions go through `erw.services.StageWorkflow`:
 | edit after approval | `edit_approved` | note required; new approved version; downstream goes STALE |
 
 Approval rules (blueprint 2.4) live in each stage file's `rule_issues`:
-1 all fields filled and 2+ decision criteria; 2 every driver and KPI has a definition and source,
-3+ peers or a reason; 3 no open High flags, all facts decided, statements tie; 4 checks pass,
+1 all fields filled and 2+ decision criteria; 2 every driver and KPI has a definition and source
+(any number of peers, including none: a thin peer set is an information line, not a blocker); 3 no open High flags, all facts decided, statements tie; 4 checks pass,
 outliers justified, case weights sum to 100%; 5 checks pass or overridden with a reason, method
 weights sum to 100% per case; 6 no AI-generated or unevidenced claims, disclaimer present.
 

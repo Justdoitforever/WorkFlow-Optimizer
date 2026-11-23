@@ -41,3 +41,12 @@ a.erw-s2-chip:hover { border-color: var(--erw-primary); color: var(--erw-primary
 .erw-saving-removed::after { content: "Removing\2026"; }
 .erw-saving-edited::after { content: "\2713  Saving your edit\2026"; color: var(--erw-success, #1a7f4b); }
 .erw-row-saving { opacity: .6; }
+
+/* A peer's financial data (erw.services.peer_data): fetching, loaded, or why there is none */
+.erw-s2-data { margin-top: 4px; font-size: 12.5px; color: var(--erw-ink-2); }
+.erw-s2-data-loaded .bi { color: var(--erw-success, #1a7f4b); }
+.erw-s2-data-failed, .erw-s2-data-no_data { color: var(--erw-warning); }
+.erw-s2-recog { font-size: 12.5px; }
+.erw-s2-fewpeers { margin-top: 12px; }
+@keyframes erw-spin { to { transform: rotate(360deg); } }
+.erw-spin { display: inline-block; animation: erw-spin 1s linear infinite; }

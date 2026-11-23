@@ -636,26 +636,16 @@ def bridge_proposals(
 
 
 def sec_peer(ticker: str) -> dict[str, Any] | None:
-    from erw.ingest.peer_fundamentals import fundamentals
-    from erw.ingest.sec import default_client
+    """One peer's row for the comps table, from its per-company file (erw.services.peer_data): Stage 2
+    loads it in the background when the peer is added, so this is usually a file read. The row has the
+    latest annual results and, where a share price is available and comparable, trailing multiples
+    (``peer_fundamentals.with_trailing_multiples``)."""
+    from erw.services import peer_data
 
     try:
-        client = default_client()
-        m = client.resolve(ticker)
-        row = fundamentals(client.companyfacts(m.cik), ticker) if m else None
+        return peer_data.comps_row_for(ticker)
     except Exception:  # offline or not an SEC filer
         return None
-    if row is None:
-        return None
-    from erw.ingest import market_data as md
-    from erw.ingest.peer_fundamentals import with_trailing_multiples
-
-    try:
-        h = md.price_history(ticker, "1y", "1d")
-    except Exception:  # offline: the row keeps its fundamentals, without multiples
-        h = None
-    h = h or {}
-    return with_trailing_multiples(row, h.get("last"), h.get("last_date", ""), h.get("source", ""))
 
 
 def peer_proposals(
@@ -664,7 +654,23 @@ def peer_proposals(
     """SEC fundamentals (growth, margins, ROE, net debt) for the approved Stage 2 peers, for the comps table.
     Forward multiples come from the terminal export."""
     business = ctx.input.inherited.get(StageId.BUSINESS.key) or {}
-    tickers = [str(p.get("ticker") or "").upper() for p in business.get("peers") or [] if p.get("ticker")]
+    from erw.domain.stages.stage2_business import has_financials
+
+    peers = [p for p in business.get("peers") or [] if isinstance(p, dict)]
+    tickers = [str(p.get("ticker") or "").upper() for p in peers if has_financials(p)]
+    unlisted = [str(p.get("name") or "") for p in peers if not has_financials(p) and p.get("name")]
+    if unlisted:
+        ctx.notes.append(
+            "Named competitors with no public financial data, left out of the comps: "
+            + ", ".join(unlisted)
+            + "."
+        )
+    reason = str(business.get("peer_set_reason") or "").strip()
+    if len(tickers) < 3:
+        ctx.notes.append(
+            f"{len(tickers)} public peer(s) from Stage 2: too few for a peer median, so multiples are "
+            "shown but not used automatically." + (f" Stage 2's reason: {reason}" if reason else "")
+        )
     if not tickers or fetch_peer is None:
         return []
     current = inputs.get("peer_set") or []
@@ -689,9 +695,9 @@ def peer_proposals(
             target_path="inputs.peer_set",
             proposed_value=rows,
             rationale=f"Latest annual results for the Stage 2 peers ({', '.join(r['ticker'] for r in rows)}) "
-            "from their own 10-K filings: revenue growth, EBITDA and net margins, ROE, net debt; trailing "
-            "multiples at the latest share price where one is available. Forward multiples come from the "
-            "terminal export on this page.",
+            "from their own annual reports on SEC EDGAR: revenue growth, margins, ROE, cash flow, net debt; "
+            "trailing multiples at the latest share price where one is available. Forward multiples come "
+            "from the terminal export on this page.",
             confidence=0.85,
             claim_type=ClaimType.REPORTED_FACT,
             evidence=[

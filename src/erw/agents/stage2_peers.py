@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from erw.agents.stage2_sources import clauses
-from erw.domain.stages.stage2_business import SourceRef
+from erw.domain.stages.stage2_business import SourceRef, has_financials
 from erw.ingest.sec import SecClient, SecError
 
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
@@ -839,7 +839,7 @@ def stored_tier(peer: dict[str, Any]) -> str:
 
 def usable_for_multiples(peer: dict[str, Any]) -> bool:
     """A peer can give a valuation multiple only if it is listed (has a ticker and SEC filings)."""
-    return bool(str(peer.get("ticker") or "").strip()) and peer.get("listed", True) is not False
+    return has_financials(peer)
 
 
 __all__ = [

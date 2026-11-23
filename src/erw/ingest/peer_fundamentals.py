@@ -1,13 +1,30 @@
-"""Peer fundamentals from SEC XBRL company facts (free): last two fiscal years' revenue, operating income,
-D&A, net income, equity, cash and debt, with growth, margins and ROE. Each peer keeps its filing
-reference. Forward estimates and prices come from the terminal export, not from here."""
+"""Peer fundamentals from SEC XBRL company facts (free): annual revenue, operating income, D&A, net income,
+EPS, cash flow, equity, cash, debt and share count, with growth, margins and ROE. Each peer keeps its
+filing reference. Forward estimates come from the terminal export or broker documents, not from here.
+
+Works for any SEC filer with XBRL annual reports:
+
+* US companies (10-K, US GAAP, USD);
+* foreign private issuers that file 20-F or 40-F, in US GAAP or IFRS (``ifrs-full``), in whatever
+  currency they report. Ratios (growth, margins, ROE) are currency-free; amounts are in the reporting
+  currency, which every row states.
+
+``fundamentals`` returns the latest fiscal year (the row Stage 5's comps table reads) plus ``history``,
+one row per fiscal year, and ``coverage``, a plain sentence on what was found.
+"""
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 
-ANNUAL = ("10-K", "10-K/A", "20-F", "40-F")
+ANNUAL = ("10-K", "10-K/A", "20-F", "20-F/A", "40-F", "40-F/A")
 M = 1e6
+MAX_YEARS = 6
+TAXONOMIES = ("us-gaap", "ifrs-full")
+TAXONOMY_LABEL = {"us-gaap": "US GAAP", "ifrs-full": "IFRS"}
+
+# key -> candidate concepts, in order of preference, US GAAP first then IFRS
 FLOWS: dict[str, tuple[str, ...]] = {
     "revenue": (
         "Revenues",
@@ -15,100 +32,197 @@ FLOWS: dict[str, tuple[str, ...]] = {
         "RevenueFromContractWithCustomerIncludingAssessedTax",
         "SalesRevenueNet",
         "RevenuesNetOfInterestExpense",
+        "Revenue",
+        "RevenueFromContractsWithCustomers",
     ),
-    "operating_income": ("OperatingIncomeLoss",),
-    "net_income": ("NetIncomeLoss", "ProfitLoss"),
+    "gross_profit": ("GrossProfit",),
+    "operating_income": ("OperatingIncomeLoss", "ProfitLossFromOperatingActivities"),
+    "net_income": ("NetIncomeLoss", "ProfitLoss", "ProfitLossAttributableToOwnersOfParent"),
     "da": (
         "DepreciationDepletionAndAmortization",
         "DepreciationAndAmortization",
         "DepreciationAmortizationAndAccretionNet",
+        "DepreciationAmortizationAndOther",
+        "DepreciationAndAmortisationExpense",
+        "DepreciationAmortisationAndImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss",
     ),
-    "eps": ("EarningsPerShareDiluted",),
+    "eps": ("EarningsPerShareDiluted", "DilutedEarningsLossPerShare"),
+    "cfo": ("NetCashProvidedByUsedInOperatingActivities", "CashFlowsFromUsedInOperatingActivities"),
+    "capex": (
+        "PaymentsToAcquirePropertyPlantAndEquipment",
+        "PaymentsToAcquireProductiveAssets",
+        "PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities",
+        "PurchaseOfPropertyPlantAndEquipmentIntangibleAssetsOtherThanGoodwillInvestmentPropertyAndOtherNoncurrentAssets",
+        "PurchaseOfIntangibleAssetsAndPropertyPlantAndEquipment",
+    ),
+    "diluted_shares": (
+        "WeightedAverageNumberOfDilutedSharesOutstanding",
+        "AdjustedWeightedAverageShares",
+    ),
 }
 STOCKS: dict[str, tuple[str, ...]] = {
     "equity": (
         "StockholdersEquity",
         "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+        "EquityAttributableToOwnersOfParent",
+        "Equity",
     ),
     "cash": (
         "CashAndCashEquivalentsAtCarryingValue",
         "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+        "CashAndCashEquivalents",
     ),
-    "debt": ("LongTermDebt", "LongTermDebtNoncurrent", "DebtInstrumentCarryingAmount"),
+    "debt": ("LongTermDebt", "LongTermDebtNoncurrent", "DebtInstrumentCarryingAmount", "Borrowings"),
+    "assets": ("Assets",),
 }
-
-
-def _annual(cf: dict[str, Any], tags: tuple[str, ...], flow: bool) -> dict[str, tuple[float, dict[str, Any]]]:
-    """fiscal year end -> (value, fact) for full-year flows (~1 year) or year-end stocks, first tag that has
-    the year wins."""
-    out: dict[str, tuple[float, dict[str, Any]]] = {}
-    gaap = (cf.get("facts") or {}).get("us-gaap") or {}
-    for tag in tags:
-        units = (gaap.get(tag) or {}).get("units") or {}
-        for unit, rows in units.items():
-            if unit not in ("USD", "USD/shares"):
-                continue
-            for r in rows:
-                if r.get("form") not in ANNUAL or r.get("fp") not in (None, "FY") or r.get("val") is None:
-                    continue
-                if flow:
-                    s, e = r.get("start"), r.get("end")
-                    if not s or not e or not (350 <= _days(s, e) <= 380):
-                        continue
-                elif "start" in r:
-                    continue
-                end = r["end"]
-                if end not in out:
-                    out[end] = (float(r["val"]), {**r, "_tag": tag})
-    return out
+PER_SHARE = {"eps"}
+COUNTS = {"diluted_shares"}
+# What the coverage sentence calls each group, and the keys that show the group is there
+GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("revenue", ("revenue",)),
+    ("margins", ("operating_income", "net_income")),
+    ("EPS", ("eps",)),
+    ("cash flow", ("cfo",)),
+    ("balance sheet", ("equity", "cash")),
+    ("share count", ("diluted_shares",)),
+)
 
 
 def _days(a: str, b: str) -> int:
-    from datetime import date
-
     return (date.fromisoformat(b[:10]) - date.fromisoformat(a[:10])).days
 
 
+def _unit_ok(key: str, unit: str) -> bool:
+    if key in COUNTS:
+        return unit == "shares"
+    if key in PER_SHARE:
+        return unit.endswith("/shares")
+    return unit.isalpha() and len(unit) == 3  # a currency: USD, EUR, JPY ...
+
+
+def _annual(
+    cf: dict[str, Any], key: str, tags: tuple[str, ...], flow: bool, currency: str = ""
+) -> dict[str, tuple[float, dict[str, Any]]]:
+    """fiscal year end -> (value, fact) for full-year flows (~1 year) or year-end stocks. The first tag
+    that has the year wins; when several filings report it, the latest filed (a restatement) wins.
+    ``currency``: keep only this currency (set once revenue has told which one the company reports in)."""
+    out: dict[str, tuple[float, dict[str, Any]]] = {}
+    facts = cf.get("facts") or {}
+    for taxonomy in TAXONOMIES:
+        concepts = facts.get(taxonomy) or {}
+        for tag in tags:
+            found: dict[str, tuple[float, dict[str, Any]]] = {}
+            for unit, rows in ((concepts.get(tag) or {}).get("units") or {}).items():
+                if not _unit_ok(key, unit):
+                    continue
+                if currency and key not in COUNTS and unit.split("/")[0] != currency:
+                    continue
+                for r in rows:
+                    if r.get("form") not in ANNUAL or r.get("fp") not in (None, "FY") or r.get("val") is None:
+                        continue
+                    if flow:
+                        s, e = r.get("start"), r.get("end")
+                        if not s or not e or not (350 <= _days(s, e) <= 380):
+                            continue
+                    elif "start" in r:
+                        continue
+                    end = str(r["end"])
+                    old = found.get(end)
+                    if old is None or str(r.get("filed") or "") > str(old[1].get("filed") or ""):
+                        found[end] = (float(r["val"]), {**r, "_tag": tag, "_unit": unit, "_tax": taxonomy})
+            for end, v in found.items():
+                out.setdefault(end, v)
+    return out
+
+
+def _fy(end: str) -> str:
+    """Fiscal-year label by the calendar year the year ends in (the convention filings use)."""
+    return f"FY{end[:4]}"
+
+
 def fundamentals(cf: dict[str, Any], ticker: str = "") -> dict[str, Any] | None:
-    flows = {k: _annual(cf, t, True) for k, t in FLOWS.items()}
-    rev = flows["revenue"]
+    """The latest fiscal year's figures and ratios, with ``history`` and ``coverage``. None when the
+    company facts hold no annual revenue (not a filer of annual financial statements)."""
+    rev = _annual(cf, "revenue", FLOWS["revenue"], True)
     if not rev:
         return None
     ends = sorted(rev)
     end = ends[-1]
-    prior = ends[-2] if len(ends) > 1 else None
-    stocks = {k: _annual(cf, t, False) for k, t in STOCKS.items()}
+    fact = rev[end][1]
+    currency = str(fact["_unit"]).split("/")[0]
+    rev = {e: v for e, v in rev.items() if str(v[1]["_unit"]) == currency}
+    ends = sorted(rev)[-MAX_YEARS:]
+    flows = {k: _annual(cf, k, t, True, currency) for k, t in FLOWS.items() if k != "revenue"}
+    flows["revenue"] = rev
+    stocks = {k: _annual(cf, k, t, False, currency) for k, t in STOCKS.items()}
 
-    def f(k: str, e: str | None = end, scale: float = M) -> float | None:
+    def f(k: str, e: str | None, scale: float = M) -> float | None:
         v = flows[k].get(e or "")
         return v[0] / scale if v else None
 
-    def s(k: str, e: str | None = end) -> float | None:
+    def s(k: str, e: str | None) -> float | None:
         v = stocks[k].get(e or "")
         return v[0] / M if v else None
 
-    r, oi, ni, da = f("revenue"), f("operating_income"), f("net_income"), f("da")
-    r0 = f("revenue", prior) if prior else None
-    eq, eq0 = s("equity"), s("equity", prior) if prior else None
-    fact = rev[end][1]
-    out = {
-        "ticker": ticker.upper(),
-        "name": str(cf.get("entityName") or ""),
-        "fy_end": end,
-        "revenue": r,
-        "revenue_growth": (r / r0 - 1) if r and r0 else None,
-        "operating_margin": oi / r if oi is not None and r else None,
-        "ebitda_margin": (oi + (da or 0.0)) / r if oi is not None and r else None,
-        "net_margin": ni / r if ni is not None and r else None,
-        "roe": ni / ((eq + eq0) / 2 if eq0 else eq) if ni is not None and eq else None,
-        "eps": f("eps", end, 1.0),
-        "ebitda": oi + (da or 0.0) if oi is not None else None,
-        "shares": _shares(cf),
-        "equity": eq,
-        "net_debt": (s("debt") or 0.0) - (s("cash") or 0.0) if s("cash") is not None else None,
-        "source": f"SEC XBRL {fact.get('form')} filed {fact.get('filed')} (FY ending {end})",
-        "accn": fact.get("accn", ""),
-    }
+    def year(e: str, prior: str | None) -> dict[str, Any]:
+        r, oi, ni, da = f("revenue", e), f("operating_income", e), f("net_income", e), f("da", e)
+        gp, cfo, capex = f("gross_profit", e), f("cfo", e), f("capex", e)
+        r0 = f("revenue", prior) if prior else None
+        eq, eq0 = s("equity", e), s("equity", prior) if prior else None
+        fcf = cfo - capex if cfo is not None and capex is not None else None
+        ebitda = oi + da if oi is not None and da is not None else None  # no D&A tag: not guessed
+        cash, debt = s("cash", e), s("debt", e)
+        return {
+            "fy": _fy(e),
+            "fy_end": e,
+            "revenue": r,
+            "revenue_growth": (r / r0 - 1) if r and r0 else None,
+            "gross_margin": gp / r if gp is not None and r else None,
+            "operating_income": oi,
+            "operating_margin": oi / r if oi is not None and r else None,
+            "ebitda": ebitda,
+            "ebitda_margin": ebitda / r if ebitda is not None and r else None,
+            "net_income": ni,
+            "net_margin": ni / r if ni is not None and r else None,
+            "roe": ni / ((eq + eq0) / 2 if eq0 else eq) if ni is not None and eq else None,
+            "eps": f("eps", e, 1.0),
+            "cfo": cfo,
+            "capex": capex,
+            "fcf": fcf,
+            "fcf_margin": fcf / r if fcf is not None and r else None,
+            "equity": eq,
+            "cash": cash,
+            "debt": debt,
+            "net_debt": (debt or 0.0) - cash if cash is not None else None,
+            "assets": s("assets", e),
+            "diluted_shares": f("diluted_shares", e),
+        }
+
+    history = [year(e, ends[i - 1] if i else None) for i, e in enumerate(ends)]
+    last = history[-1]
+    form, taxonomy = str(fact.get("form") or ""), str(fact.get("_tax") or "us-gaap")
+    have = [name for name, keys in GROUPS if any(last.get(k) is not None for k in keys)]
+    missing = [name for name, keys in GROUPS if not any(last.get(k) is not None for k in keys)]
+    span = history[0]["fy"] if len(history) == 1 else f"{history[0]['fy']}–{history[-1]['fy']}"
+    basis = f"{form}, {TAXONOMY_LABEL.get(taxonomy, taxonomy)}, {currency}"
+    coverage = f"{span} ({basis}): {', '.join(have)}" + (
+        f". Not reported: {', '.join(missing)}" if missing else ""
+    )
+    out = {k: v for k, v in last.items() if k != "fy"}
+    out.update(
+        ticker=ticker.upper(),
+        name=str(cf.get("entityName") or ""),
+        currency=currency,
+        taxonomy=taxonomy,
+        form=form,
+        years=[h["fy"] for h in history],
+        span=span,
+        coverage=coverage,
+        history=history,
+        source=f"SEC XBRL {form} filed {fact.get('filed')} (FY ending {end})",
+        accn=fact.get("accn", ""),
+        shares=_shares(cf),  # cover-page shares outstanding (millions); None with several share classes
+    )
     return out
 
 

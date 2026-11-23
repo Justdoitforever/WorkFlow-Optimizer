@@ -44,6 +44,12 @@ class Peer(BaseModel):
     named_by: list[str] = Field(default_factory=list)  # "10-K Item 1 Competition", "UBS (2026-09-10)"
     relation: str = ""  # competitor | valuation_comp | both
     listed: bool = True  # False: private or not SEC-listed, so no valuation multiple (ticker is empty)
+    # How the company was recognised when the analyst added it (erw.services.peer_data.lookup):
+    # data (SEC filer with annual reports) | no_data (known, but no financial statements with the SEC) |
+    # unrecognized (nothing matched; kept as typed). "" on peers saved before this existed.
+    cik: str = ""
+    recognition: str = ""
+    recognition_note: str = ""
     priority: int = 0  # the agent's rank within the run that suggested it (1 = first)
 
 
@@ -92,7 +98,7 @@ class BusinessView(BaseModel):
     business_map: dict[str, Any] = Field(default_factory=dict)
     segments: list[dict[str, Any]] = Field(default_factory=list)
     peers: list[Peer] = Field(default_factory=list)
-    peer_set_reason: str = ""  # required if fewer than 3 peers
+    peer_set_reason: str = ""  # optional: why there are few public peers (carried into the report)
     driver_tree: list[Driver] = Field(default_factory=list)
     kpis: list[Kpi] = Field(default_factory=list)
     external_factors: list[ExternalFactor] = Field(default_factory=list)
@@ -118,17 +124,55 @@ def _walk(drivers: list[Driver]) -> list[Driver]:
     return out
 
 
+MIN_PEERS_FOR_COMPS = 3  # fewer public peers than this: Stage 5 shows them but takes no median
+
+
+def has_financials(peer: dict[str, Any]) -> bool:
+    """A peer can give a valuation multiple only if it is public with SEC filings: it has a ticker and
+    is not marked unlisted. (Same test as ``erw.agents.stage2_peers.usable_for_multiples``.)"""
+    return bool(str(peer.get("ticker") or "").strip()) and peer.get("listed", True) is not False
+
+
+def peer_note(payload: dict[str, Any]) -> str | None:
+    """One information line for the approval checklist when the peer set is thin. Never blocks approval:
+    a company's real competitors may be private, with no public data. None with 3 or more public peers."""
+    peers = [p for p in payload.get("peers") or [] if isinstance(p, dict)]
+    public = sum(1 for p in peers if has_financials(p))
+    if public >= MIN_PEERS_FOR_COMPS:
+        return None
+    named = len(peers) - public
+    extra = (
+        f" ({named} more named competitor{'s' if named != 1 else ''} with no public financial data)"
+        if named
+        else ""
+    )
+    if public == 0:
+        text = (
+            f"No public peers{extra}: Stage 5 will have no peer comps, so the valuation rests on the "
+            "DCF and the stock's own history."
+        )
+    else:
+        text = (
+            f"{public} public peer{'s' if public != 1 else ''}{extra}: comps in Stage 5 will be limited "
+            f"(no peer median with fewer than {MIN_PEERS_FOR_COMPS})."
+        )
+    reason = str(payload.get("peer_set_reason") or "").strip()
+    return text + (f" Your reason: {reason.rstrip('.')}." if reason else "")
+
+
 class BusinessStage(StageSpec):
     id = StageId.BUSINESS
     title = "2. Business & industry"
     summary = "Business map, peers, driver tree, KPIs, external factors and the industry pack."
     fields_in = "Brief, uploaded docs, URLs"
-    approval_rule = "Every driver and KPI has a definition and a data source; 3+ peers or a stated reason."
+    approval_rule = (
+        "Every driver and KPI has a definition and a data source. Any number of peers, including none: "
+        "competitors may be private."
+    )
     payload_model = BusinessView
     checks = (
         RuleCheck("Every driver has a definition and a data source", ("driver '",)),
         RuleCheck("Every KPI has a definition and a data source", ("kpi '",)),
-        RuleCheck("3 or more peers, or a stated reason for fewer", ("peer set",)),
     )
 
     def rule_issues(self, model: BusinessView) -> list[str]:
@@ -139,6 +183,4 @@ class BusinessStage(StageSpec):
         for k in model.kpis:
             if not k.definition or not k.source:
                 issues.append(f"KPI '{k.name}' needs a definition and a source")
-        if len(model.peers) < 3 and not model.peer_set_reason:
-            issues.append("peer set needs 3 or more names or a stated reason")
         return issues

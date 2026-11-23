@@ -779,11 +779,15 @@ def stage5(c: Ctx, p: dict[str, Any]) -> Outcome:
         )
         if len(peers) >= need or bands:
             return Outcome(PASS, ev)
+        reason = str(c.business.get("peer_set_reason") or "").strip()
         return Outcome(
             PARTIAL if peers else FAIL,
-            ev,
-            f"Support the target multiple in Stage 5: a peer set of at least {need} companies, or the "
-            "stock's own multiple range.",
+            ev + (f" Stage 2 says why public peers are few: {reason[:120]}" if reason else ""),
+            f"Not enough public peers for a peer set of {need}: support the target multiple with the "
+            "stock's own multiple range in Stage 5 (import its multiple history)."
+            if reason
+            else f"Support the target multiple in Stage 5: a peer set of at least {need} companies, or "
+            "the stock's own multiple range.",
             stage=stage,
         )
     if what == "reverse_dcf":
@@ -826,11 +830,16 @@ def forecast(c: Ctx, p: dict[str, Any]) -> Outcome:
 
 
 def peers(c: Ctx, p: dict[str, Any]) -> Outcome:
-    """Stage 2 names at least ``min`` peers, and the report's text or a peer exhibit uses them."""
+    """Stage 2 names at least ``min`` peers, and the report's text or a peer exhibit uses them. A named
+    competitor with no public data (a private company) counts: the report can still compare the company
+    with it in words. With fewer than ``min`` and a stated reason, the criterion does not apply."""
     need = int(p.get("min", 3))
     ps = [
-        x for x in c.business.get("peers") or [] if isinstance(x, dict) and str(x.get("ticker", "")).strip()
+        x
+        for x in c.business.get("peers") or []
+        if isinstance(x, dict) and (str(x.get("ticker") or "").strip() or str(x.get("name") or "").strip())
     ]
+    public = sum(1 for x in ps if str(x.get("ticker") or "").strip() and x.get("listed", True) is not False)
     stage = StageId.BUSINESS.key
     if len(ps) < need:
         reason = str(c.business.get("peer_set_reason") or "").strip()
@@ -838,8 +847,10 @@ def peers(c: Ctx, p: dict[str, Any]) -> Outcome:
             return Outcome(NA, reason=f"Stage 2 states why the peer set is small: {reason[:120]}")
         return Outcome(
             PARTIAL if ps else FAIL,
-            f"{_plural(len(ps), 'peer')} in the approved Stage 2; this rubric expects at least {need}.",
-            f"Name at least {need} peers in Stage 2 (or state why there are fewer).",
+            f"{_plural(len(ps), 'peer')} in the approved Stage 2 ({public} public); this rubric expects "
+            f"at least {need}.",
+            f"Name at least {need} competitors in Stage 2 (private ones count), or state there why there "
+            "are fewer.",
             stage=stage,
         )
     text = c.text()
