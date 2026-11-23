@@ -238,6 +238,21 @@ def test_from_valuation_fills_target_and_range():
     assert s6.from_valuation({}, {})[1].startswith("No approved")
 
 
+def test_from_valuation_takes_the_approved_price_target_over_the_dcf_value():
+    """Stage 5 approves a price target on its primary method (a multiple); the DCF is a cross-check. The
+    report's 12-month price target must be that target, not the probability-weighted DCF value."""
+    inh = inherited()
+    inh[StageId.VALUATION.key] = {**inh[StageId.VALUATION.key], "price_target": {"target": 47.5, "method": "pe"}}
+    v, note = s6.from_valuation({}, inh)
+    assert v["price_target"] == 47.5
+    assert v["fair_value_range"] == [30.0, 80.0]  # the range still spans the cases
+    assert "price target 47.50" in note and "-5%" in note
+    # a target that is missing or not a positive number falls back to the weighted value
+    for bad in ({}, {"target": None}, {"target": 0}, {"target": "n/a"}):
+        inh[StageId.VALUATION.key]["price_target"] = bad
+        assert s6.from_valuation({}, inh)[0]["price_target"] == 55.0
+
+
 # ------------------------------------------------------------------ PDF
 def test_pdf_export_handles_tables_claims_and_unicode():
     view = rd.ensure_sections({"report_doc": NVDA_STYLE + "\n\n**Notes.** Margin ≥ 70% → fine — “quoted”."})

@@ -218,10 +218,18 @@ def apply_edits(
 
 
 def from_valuation(view: dict[str, Any], inherited: dict[str, Any]) -> tuple[dict[str, Any], str]:
-    """Price target and fair value range from the approved Stage 5 valuation."""
+    """Price target and fair value range from the approved Stage 5 valuation.
+
+    The target is the price target Stage 5 approved (its primary method: a multiple on a forward metric)
+    when there is one; valuations without it (DCF only) give the probability-weighted value."""
     val = inherited.get(StageId.VALUATION.key) or {}
     fc = inherited.get(StageId.FORECAST.key) or {}
-    weighted = sc.weighted_value(val, fc)
+    approved = val.get("price_target")
+    target = approved.get("target") if isinstance(approved, dict) else None
+    what = "price target"
+    if not isinstance(target, (int, float)) or isinstance(target, bool) or target <= 0:
+        target, what = sc.weighted_value(val, fc), "value"
+    weighted = target
     cases = [v for v in (sc.case_value(val, c) for c in ("downside", "base", "upside")) if v is not None]
     if weighted is None and not cases:
         return view, "No approved Stage 5 valuation to take values from."
@@ -231,7 +239,7 @@ def from_valuation(view: dict[str, Any], inherited: dict[str, Any]) -> tuple[dic
     if cases:
         out["fair_value_range"] = [round(min(cases), 2), round(max(cases), 2)]
     price = sc.share_price(val)
-    note = f"From Stage 5: value {weighted:,.2f}" if weighted is not None else "From Stage 5"
+    note = f"From Stage 5: {what} {weighted:,.2f}" if weighted is not None else "From Stage 5"
     if price and weighted is not None:
         note += f" vs price {price:,.2f} ({weighted / price - 1:+.0%})"
     return out, note + "."
