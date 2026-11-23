@@ -328,7 +328,9 @@ class StageWorkflow:
                     )
                 )
             if decision != Decision.REJECTED and proposal_ids:
-                row.payload_json = payload
+                # the same normalisation as a save, so an accepted value is stored in its final form
+                # (Stage 4: statements recomputed from the accepted base year and drivers)
+                row.payload_json = STAGES[stage].prepare(payload)
                 row.evidence_ids = sorted(evidence_ids)
             s.flush()
             out = repo.to_output(row)

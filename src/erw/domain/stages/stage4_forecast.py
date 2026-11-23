@@ -70,6 +70,17 @@ class ForecastStage(StageSpec):
         "case weights sum to 100%."
     )
     payload_model = ForecastView
+
+    def prepare(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Store an engine-built forecast with its statements recomputed, so a draft can never be saved
+        stale: accepting the agent's base year or drivers, or saving a page that never recalculated,
+        would otherwise leave the "out of date" approval check unfixable from the page."""
+        if not payload.get("assumptions") or not (payload.get("schedules") or {}).get("base"):
+            return payload
+        from erw.engine.forecast import recalc  # late import: domain -> engine, as in rule_issues
+
+        return recalc(payload)
+
     checks = (
         RuleCheck("The model has a base year and is recalculated", ("no base year", "out of date")),
         RuleCheck("Model checks pass in every year", ("check failed",)),
