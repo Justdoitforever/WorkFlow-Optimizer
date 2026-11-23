@@ -1,39 +1,97 @@
 name: CI
 
+# What runs when (docs/perf/tests.md has the reasons and the minutes):
+#
+#   push to main, pull request   test: Linux, lint + types + the WHOLE suite, slow tests included
+#   Monday 06:00 UTC, or by hand  the same on Windows and macOS, and the setup scripts on all three
+#   (gh workflow run CI -f matrix=true)
+#
+# The Windows and macOS jobs do not run on every push because this is a private repository: a Windows
+# minute counts as 2 and a macOS minute as 10 against the included 2,000 a month, and the six-job matrix
+# on every push used the whole month in two days (2026-11-19/20). After that GitHub started no job at
+# all and every push showed as failed for three days. To put the matrix back on every push, set the
+# repository variable CI_FULL_MATRIX_ON_PUSH to "true" (Settings > Secrets and variables > Actions).
+
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      matrix:
+        description: "Also run Windows, macOS and the setup scripts"
+        type: boolean
+        default: true
+
+# Several pushes in a few minutes: only the newest is tested (it contains the others).
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
 
 jobs:
   test:
-    name: test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    env:
-      PYTHONUTF8: "1"
+    name: test (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
+          enable-cache: true
       - run: uv sync --locked --no-group sentiment  # skip torch/transformers in CI
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy
-      - run: uv run pytest -q
+      # --slow: everything. -ra: every skipped test is listed with its reason, so a test that silently
+      # stopped running shows in the log.
+      - run: uv run pytest -q --slow -ra
+
+  test-other-os:
+    name: test (${{ matrix.os }})
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.matrix) ||
+      (github.event_name == 'push' && vars.CI_FULL_MATRIX_ON_PUSH == 'true')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --locked --no-group sentiment
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+      - run: uv run pytest -q --slow -ra
 
   setup-scripts:
     # A fresh clone must set up non-interactively on every OS (no personal data needed).
     name: setup script (${{ matrix.os }})
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.matrix) ||
+      (github.event_name == 'push' && vars.CI_FULL_MATRIX_ON_PUSH == 'true')
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -61,3 +119,43 @@ jobs:
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8099/ > /dev/null && ok=0 && break; sleep 2; done
           kill "$PID" 2>/dev/null || true
           if [ "$ok" = 0 ]; then echo "server ok"; else cat server.log; exit 1; fi
+
+  # A red main must be seen. A failed run on main opens (or adds to) one issue titled
+  # "CI is red on main"; the next green run closes it. When GitHub starts no job at all (billing) this
+  # job cannot run either: scripts/ci_status.py catches that case from a checkout.
+  red-main:
+    name: report a red main
+    needs: [test, test-other-os, setup-scripts]
+    if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TITLE: "CI is red on main"
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      FAILED: ${{ contains(needs.*.result, 'failure') }}
+      CANCELLED: ${{ contains(needs.*.result, 'cancelled') }}
+      SHA: ${{ github.sha }}
+    steps:
+      - name: open, update or close the issue
+        shell: bash
+        run: |
+          open=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')
+          if [ "$FAILED" = "true" ]; then
+            body="CI failed on main at ${SHA:0:7}: $RUN_URL
+
+          See what failed: \`gh run view ${{ github.run_id }} --log-failed\` (or \`uv run python scripts/ci_status.py\`).
+          The session or person whose push turned it red fixes it before anything else lands on top."
+            if [ -n "$open" ]; then
+              gh issue comment "$open" --body "$body"
+            else
+              gh issue create --title "$TITLE" --body "$body"
+            fi
+            echo "::error title=CI is red on main::$RUN_URL"
+          elif [ "$CANCELLED" != "true" ] && [ -n "$open" ]; then
+            gh issue close "$open" --comment "Green again at ${SHA:0:7}: $RUN_URL"
+          fi

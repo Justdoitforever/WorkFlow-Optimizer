@@ -51,8 +51,11 @@ packages = ["src/erw", "app"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src", "."]
+# The default run is the fast tier: tests marked slow are skipped unless --slow is given or the test is
+# named on the command line (tests/conftest.py). CI runs `pytest --slow` on every push to main.
+addopts = ["--strict-markers"]
 markers = [
-    "slow: takes seconds, not milliseconds (image and PDF export, OCR, timing and memory checks)",
+    "slow: takes seconds, or measures time or memory (PDF export, subprocesses, timing and memory checks)",
 ]
 
 [tool.ruff]

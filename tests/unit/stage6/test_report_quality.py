@@ -538,6 +538,7 @@ def test_missing_sections_of_a_rubric_are_found_by_topic():
     assert ui.missing_sections(rd.ensure_sections({}, "Acme", list(rq.rubrics()[CFA]["outline"])), CFA) == []
 
 
+@pytest.mark.slow
 def test_scoring_is_fast_enough_to_run_on_every_edit_with_the_tab_open():
     import time
 

@@ -99,6 +99,7 @@ def test_empty_text_raises():
         finbert.analyze("Operator\nThank you.", KeywordBackend())
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(
     os.environ.get("ERW_FINBERT_TEST") != "1", reason="set ERW_FINBERT_TEST=1 to run the model"
 )

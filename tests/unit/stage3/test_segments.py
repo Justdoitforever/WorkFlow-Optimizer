@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from erw.engine import statements as S
 from erw.ingest.filing import InstanceFact
 from erw.ingest.segments import Report, clean_label, nesting, segment_dim, segments
@@ -184,6 +186,7 @@ def test_equal_members_keep_the_filing_s_order():
     assert [ln.member for ln in seg.lines if ln.member] == ["x:MikeMember", "x:ZuluMember", "x:AlphaMember"]
 
 
+@pytest.mark.slow
 def test_segment_lines_are_the_same_under_any_hash_seed():
     """The order used to depend on Python's per-process string hashing (a set of concept names)."""
     import os

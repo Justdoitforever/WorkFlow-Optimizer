@@ -203,6 +203,7 @@ def test_stage4_values_the_browser_already_shows_are_not_resent():
     assert not fc._same_value(5.0, 5)  # the browser may hold what was typed: send the model's value
 
 
+@pytest.mark.slow
 def test_model_and_stage4_page_stay_fast(forecast):
     """A slider step recalculates the three statements and redraws the Stage 4 tables: tens of
     milliseconds on the development laptop. The limit only catches a many-fold slowdown."""

@@ -42,12 +42,12 @@ your research between computers.
 Manual alternative (any OS): `uv sync`, copy `.env.example` to `.env` and fill it in, then
 `uv run python -m app`.
 
-Tests and checks (also run by CI on Windows, macOS and Linux):
+Tests and checks (see [CONTRIBUTING.md](CONTRIBUTING.md)):
 
 ```bash
-uv run pytest
-uv run ruff check .
-uv run mypy
+uv run python scripts/test_changed.py   # while working: the tests for what you changed
+uv run python scripts/prepush.py        # before a push: lint, types, the fast test tier
+uv run pytest -q --slow                 # everything; CI runs this on every push to main
 ```
 
 ## Using it today

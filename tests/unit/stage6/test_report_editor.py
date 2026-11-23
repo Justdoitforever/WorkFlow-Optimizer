@@ -5,6 +5,8 @@ from __future__ import annotations
 import copy
 import json
 
+import pytest
+
 from app.components import report_editor as ed
 from app.pages import stage6_view as s6
 from erw.domain.models import StageId
@@ -255,6 +257,7 @@ def test_from_valuation_takes_the_approved_price_target_over_the_dcf_value():
 
 
 # ------------------------------------------------------------------ PDF
+@pytest.mark.slow
 def test_pdf_export_handles_tables_claims_and_unicode():
     view = rd.ensure_sections({"report_doc": NVDA_STYLE + "\n\n**Notes.** Margin ≥ 70% → fine — “quoted”."})
     view, _ = rd.tag_claim(view, "s2", "Neutral.", "analyst_judgment", [])

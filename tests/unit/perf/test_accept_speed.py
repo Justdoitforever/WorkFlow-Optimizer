@@ -228,12 +228,14 @@ def test_reading_a_stage_does_not_load_its_older_versions(wf, session_factory, r
     assert count_queries(session_factory, lambda: wf.current(run_id, StageId.BUSINESS)) == before
 
 
+@pytest.mark.slow
 def test_one_decision_is_fast(wf, run_id, heavy):
     started = time.perf_counter()
     wf.decide_proposal(run_id, StageId.BUSINESS, heavy[0], Decision.ACCEPTED)
     assert time.perf_counter() - started < ONE_DECISION_S
 
 
+@pytest.mark.slow
 def test_accept_all_is_one_save_not_sixty(wf, session_factory, run_id, heavy):
     queries = count_queries(
         session_factory, lambda: wf.decide_proposals(run_id, StageId.BUSINESS, heavy[:1], Decision.ACCEPTED)
@@ -273,6 +275,7 @@ def test_a_decision_resends_a_fraction_of_the_list(wf, run_id, heavy):
     assert delta.apply(before, patch) == after  # and the browser ends up with exactly the new list
 
 
+@pytest.mark.slow
 def test_any_change_patches_to_exactly_the_new_list(wf, run_id, heavy):
     delta.forget()
     shown = cards(wf, run_id)

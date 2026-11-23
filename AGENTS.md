@@ -41,14 +41,50 @@ excluded."*
   ```bash
   git fetch origin
   git rebase origin/main
-  uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest -q
+  uv run python scripts/prepush.py
   git push origin HEAD:main
   ```
 
   If the push is rejected because `main` moved, repeat the three steps. If the rebase conflicts, resolve
   it keeping both sides' intent, rerun the checks, and say in your report which files conflicted and how.
+  What `prepush.py` runs, and why not the whole suite every time, is in "Tests" below.
 - Stage only your own paths (`git add <paths>`, never `git add -A`), and look at
   `git diff --cached --stat` before committing.
+
+## Tests: what to run, and when
+
+One test process at a time on this laptop: it has 7.7 GB of RAM, and several sessions running the whole
+suite at once is what made each run take ten minutes (alone it takes about one). Never add
+`pytest-xdist` workers to the default run; they multiply memory.
+
+| When | Command | What it runs | Time here |
+|---|---|---|---|
+| While working | `uv run python scripts/test_changed.py` | The tests for the files you changed (by area and by name), their slow tests included, plus a small smoke set. `--list` shows the selection. | 10 to 30 s |
+| Before every push | `uv run python scripts/prepush.py` | `ruff check`, `ruff format --check`, `mypy`, then the **fast tier** (`uv run pytest -q`: every test not marked `slow`), then the slow tests of the areas you changed. Stops at the first failure. | about 1.5 min |
+| On every push to `main` | GitHub Actions (`.github/workflows/ci.yml`) | Lint, types and the **whole suite, slow tests included** (`pytest --slow`), on Linux. Windows, macOS and the setup scripts run weekly and on request. | none of yours |
+| After pushing, and before starting on top of `main` | `uv run python scripts/ci_status.py` | Says whether CI on `main` is green, red (with the failing step) or **not running at all**. | 5 s |
+
+Rules:
+
+- **Push only if `prepush.py` passes.** Do not run the whole suite as well: CI does.
+- **`uv run pytest -q` is the fast tier**, not everything: tests marked `@pytest.mark.slow` show as
+  skipped. `--slow` runs them too; a slow test named on the command line (`pytest path::test`) runs.
+- **If `ci_status.py` says CI is red**, the push that turned it red is fixed before anything else lands;
+  tell the user. **If it says CI is not running** (exit code 2: billing, minutes used up), nothing is
+  checking the slow tests or the other platforms: tell the user, and for a change to shared code (the
+  database, the domain models, `tests/conftest.py`, dependencies) run `uv run python scripts/prepush.py
+  --full` instead.
+- **Mark a test `slow`** when it takes more than about a second on its own, measures time or memory, or
+  starts a process (PDF export, image export, OCR, subprocesses). Do not mark a test slow to hide a
+  failure, and never delete or loosen a test to make the run shorter.
+- **No test reaches the network.** `tests/conftest.py` refuses any connection that is not to this
+  computer and fails the test that tried, even when the code caught the error. Pass a stub client or use
+  the files in `tests/fixtures/`. No test loads a model: FinBERT tests use a keyword stand-in.
+- **Use the `db_url` / `session_factory` / `wf` fixtures** for a database: each test gets its own copy of
+  one database migrated once per run. Do not call `init_db` on a fresh file in a test.
+- No real `time.sleep` in a test: pass a clock, or wait on the thing itself (a process, an event).
+
+How this was measured, and what is marked slow: `docs/perf/tests.md`.
 
 ## Nobody starts a server on 8050
 

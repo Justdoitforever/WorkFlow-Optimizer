@@ -358,6 +358,7 @@ def test_agent_skips_exhibits_already_in_the_report_and_does_not_fit_bank():
 
 
 # ------------------------------------------------------------------ PDF, prices, report view
+@pytest.mark.slow
 def test_pdf_embeds_exhibits_with_table_fallback(monkeypatch):
     from erw.export.report_pdf import narrow, report_pdf
 
