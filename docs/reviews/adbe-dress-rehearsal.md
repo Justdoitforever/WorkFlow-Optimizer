@@ -1,7 +1,6 @@
 # Dress rehearsal: one full Adobe (ADBE) run, 2026-11-22
 
-Status: **interim**. Stages 1 to 5 were run through the browser on commit `bfa6952` against a copy of the
-database; Stage 6, the exports, Coverage and the grading against the broker reports are still to come.
+Status: **complete**. Stages 1 to 5 were run through the browser on commit `bfa6952`, Stage 6, the exports and Coverage on `d5a0670`, all against a copy of the database. Scores and ranked gaps are at the end.
 Findings are listed per stage as they were found. Broker reports are the user's own uploads; only ratings,
 targets and a few words are quoted here.
 
@@ -117,7 +116,7 @@ Stage 2 peer resolution (see below).
 - My base case after edits: FY2026E revenue 26,598, operating margin 36.0%, GAAP EPS 18.95; FY2027E
   revenue 29,124, EPS 23.14; diluted shares 408 / 372 (brokers 400 / 373-381).
 
-## Stage 5 (approved as v1, then made STALE by the Stage 1 edit below)
+## Stage 5
 - Agent 24 s, 16 proposals, good quality: method P/E on forward EPS with EV/FCF and DCF cross-checks;
   risk-free 4.92% (Treasury), ERP 4.41% and bottom-up beta 1.31 (Damodaran), share price $217.71 (Yahoo),
   bridge and diluted shares 389.6m from SEC XBRL, peer fundamentals from 10-Ks, four broker views with
@@ -132,16 +131,92 @@ Stage 2 peer resolution (see below).
 - Equity bridge uses the FY2025 year-end balance sheet (Nov 2025), not the latest 10-Q (Aug 2026).
 - The check-override table was empty until "Calculate valuation" was pressed again.
 
-## Stage 6 (NOT DONE) and the blocker
-- Stage 6 opened with the Buy-side memo template (brief framing defaults to buy-side; the choice is inside
-  the collapsed "Give the research more direction"). 9 blocking issues, all empty buy-side fields.
-- I changed framing to sell-side in Stage 1 with "Save as edit of approved" (worked; stages 2-5 went STALE)
-  and re-approved Stage 2 unchanged (worked).
-- BLOCKER: opening Stage 3 now freezes the browser tab every time (3 of 3 tries after reload): renderer at
-  100% CPU, server idle, last request a /_dash-component-suite GET. Stage 3 opened fine earlier in the run
-  (before the test server restart and before it was STALE). Not diagnosed. Stages 3, 4, 5 are still STALE in
-  run_e6b20f1f6b9642c4, so Stage 6, the PDF/Excel exports, Coverage and the grading are not done.
-- Also seen: the test server's memory grows to 700+ MB within ~15 minutes of use after a restart; the run
-  box label lags the real stage ("Stage 4 Forecast - Draft" when Stage 5 was approved).
-- Next step for whoever resumes: reproduce `_statements` / `_chart` in app/pages/stage3_history.py for this
-  run's Stage 3 payload outside the browser and look for a figure or table that hangs the client.
+## Changing an approved stage, and the Stage 3 freeze
+- Stage 6 opened with the Buy-side memo template: the brief's framing defaults to buy-side and the choice is
+  inside the collapsed "Give the research more direction". Changing it to sell-side with "Save as edit of
+  approved" worked, but made Stages 2 to 5 STALE; each then needed a note and "Re-approve unchanged".
+- **Stage 3 froze the browser tab every time it was opened after that** (7 of 7 tries, on `bfa6952` and
+  `d5a0670`): renderer at 100% CPU, server idle. Stages 2, 4 and 5 opened normally. Narrowed in the browser:
+  the freeze needs the stage's data field (`stage-payload`, 156 KB, 410 facts) to arrive; it still happens
+  with every callback that reads the field answered "no update", and it stops when the field is left out of
+  the main panel update. Offline, the tables, charts and panel for the same data build in about a second and
+  look normal. Not diagnosed further. I re-approved Stage 3 with the field withheld from the page.
+- The run box label lags the real state throughout ("Stage 3 Historical results - Stale" after the whole run
+  was approved).
+
+## Stage 6
+- Agent: 47 proposals. Useful: the four broker views as cited claims, the market view, 11 exhibits.
+  Weak: the "catalysts" are Stage 2 risk factors renamed (Macroeconomic conditions, Foreign exchange,
+  Geopolitics...); risks are generic factor names plus verbatim broker sentences (survey boilerplate again);
+  key-question answers are data dumps ending "TODO: your conclusion"; the report skeleton has five thin
+  sections named for the buy-side memo (Summary & view, Earnings quality, Pre-mortem) although the template
+  is sell-side, and accepting it makes the template's "section is empty" checks disappear.
+- Carry-over bug, fixed (`46a8727`): "Use approved Stage 5 values" filled the 12-month price target with the
+  probability-weighted DCF value (353.16) instead of the approved price target (306.73).
+- The same confusion remains elsewhere: the skeleton title ("value ~$353.16"), the valuation-summary exhibit
+  (DCF methods only, headline "Probability-weighted value $353.16, +62%"), the football-field and scenario
+  exhibit titles, and the Coverage scorecard ("expected return +62.2%" beside "+41% vs $217.71").
+- Fields only save on real keystrokes followed by leaving the field; there is no save indicator per field.
+- The exhibit section picker kept the old section names after sections were renamed.
+- Report checks (new): 0 errors, 4 fair warnings, 43 passed, 69 unverified. Two false errors blocked
+  approval until I reworded: a broker's "12% WACC" read as ours ("the approved value is 10%"), and a case
+  weight ("upside 25%") read as upside to the target. The checks did not notice exhibit titles showing
+  $353.16 against a $306.73 target.
+- Quality rubric (new): 81% of what can be checked (55.2 of 68), 8 specific gaps, each with a fix. Sensible.
+- FinBERT (new): read the Q3 call automatically (net tone +0.24, 246 sentences). Its "most negative passage"
+  is an analyst's question. Every page then shows "No earnings release found on SEC EDGAR: the company has
+  furnished no 8-K Item 2.02..." which is wrong for Adobe; the request probably failed for lack of the SEC
+  user agent, and the message should say it could not reach SEC.
+- Exhibits: 22 offered, 19 placed, 18 drawn (the risk matrix needs ratings typed into its settings). None
+  for segments, ARR or KPIs, peers' multiples, or estimate changes. Wrong labels in the discount-rate table:
+  "Diluted shares m 38960.0%", "Net cash musd -77900.0%", "Equity investments musd 116400.0%". Broker-history
+  chart repeats its month labels. Narrow sidebar tables wrap mid-word ("Weigh t", "$227.0 0").
+- Exports: PDF (7 pages, 863 KB, about 15 s), Markdown (12 KB), Excel master model (66 KB, 12 sheets, 406
+  formulas across IS, BS, CF, Schedules and Valuation). Coverage lists ADBE: Overweight, $306.73, model v1,
+  one report, with the rubric line. Industry label reads "Software Saas".
+
+## Uploaded documents: what was used
+All eight were cited somewhere. The four broker notes fed Stages 1, 2, 4, 5 and 6; the Q3 call fed Stages
+1 to 4 and FinBERT; the Q2 call Stage 3 and guidance; the conference transcript and the Deutsche Bank
+sector note only Stage 2 (and the sector note mostly as noise). No document's charts or tables of segment
+history were used.
+
+## Scores against the four broker notes (1 = far below, 5 = on par)
+| Area | Score | Evidence |
+|---|---|---|
+| Thesis and variant view | 2 | The app supplies fields, checks and a rubric, but drafts nothing usable: the thesis, debates and variant view were typed by hand. Brokers lead with what changed and why. |
+| Business and segment description | 1 | No business or industry section, no segment revenue, no customer-group description. Brokers describe both customer groups and the AI products. |
+| KPIs covered | 2 | Total ending ARR, customer-group subscription revenue and RPO for two quarters only, with no history, forecast or exhibit. Brokers tabulate ARR, net new ARR, cRPO and segment revenue by quarter. |
+| Forecast detail and closeness | 3 | Linked three statements that tie; after manual edits FY2026 revenue is within 0.1% of the brokers' and GAAP EPS near UBS's. Defaults were 2.6% below guidance; one revenue line; GAAP only; annual only. |
+| Valuation method and price target | 4 | Method choice matches broker practice, sourced WACC, two cross-checks, three sensitivities, broker comparison, reverse DCF. Weak: default multiple, peers without multiples, bull below base. |
+| Risks and catalysts | 2 | Risks are factor names and quotes; catalysts had to be written by hand; no probability or impact unless typed into an exhibit setting. |
+| Exhibits | 3.5 | 18 drawn, with takeaway titles and sources, comparable in count to a 12-page broker note. Missing the KPI, segment, comps and estimate-change exhibits; a few wrong labels. |
+| Layout and polish | 4 | Page one reads like a broker note (banner, key data, sidebar exhibits). Field lists repeat the body text at the end; some table wrapping. |
+
+## Top 10 gaps against the broker notes, ranked
+1. No segment or ARR build: revenue is one growth line, and KPIs approved in Stage 3 do not reach Stage 4
+   (driver-trees, neutral-extractor).
+2. No non-GAAP earnings: the model cannot be compared with brokers' headline EPS, and Street chips mix
+   bases without saying so (stage45-consensus, linked-3stmt-model).
+3. No quarterly forecast or "our estimate vs guidance vs consensus" for the next quarter, and no table of
+   estimate changes.
+4. Statements too thin: one opex line, no revenue split, no deferred revenue; no segment history from the
+   10-K (stage3-full-statements).
+5. Report drafting: skeleton with TODOs in the wrong template; no business description, industry or
+   competitive section; no thesis bullets (stage6-editor).
+6. One price target everywhere: exhibits, skeleton and scorecard still show the DCF value (report-charts,
+   broker-valuation, stage6-editor).
+7. Peer comps without multiples: needs a data source (user decision).
+8. Catalysts and risks: dated events and structured probability / impact instead of renamed risk factors.
+9. Document hygiene: other companies' sentences, boilerplate and price-target tables read as Adobe facts.
+10. Scenario coherence: edits apply to one case, so bull can end below base with no warning.
+
+## Fixed in this session
+- `46a8727` Stage 6: "Use approved Stage 5 values" takes the approved price target, not the DCF value (test
+  added).
+- Reported to the owner and already fixed on main by them: growth rates read as levels (`9a24fd8`).
+
+## Not app bugs, but they shaped the run
+- 7.7 GB machine with 0.4 to 0.7 GB free: uploads leave the server at ~500 MB and it reaches 700+ MB within
+  15 minutes; decisions then take 20 s to 2 min until the server is restarted.
+- No `.env` in a worktree, so no SEC user agent: `www.sec.gov` returned 403 (ticker list, 8-K search).
