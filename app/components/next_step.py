@@ -155,8 +155,10 @@ def _item(item: rd.Item) -> html.Li:
     return html.Li(children, className="erw-apv " + ("erw-apv-done" if item.done else "erw-apv-todo"))
 
 
-def checklist_view(r: Readiness) -> html.Details:
-    """The approval rule as a checklist: every requirement of this stage, done or not for this draft."""
+def checklist_view(r: Readiness, advisory: str | None = None) -> html.Details:
+    """The approval rule as a checklist: every requirement of this stage, done or not for this draft.
+    ``advisory``: one information line shown under the rule (Stage 6: the report quality score). It is
+    not a checklist item: it never counts toward "N of M done" or "ready to approve"."""
     spec = STAGES[r.stage]
     if r.items:
         head = f"Approval checklist: {r.done} of {r.total} done"
@@ -178,12 +180,22 @@ def checklist_view(r: Readiness) -> html.Details:
             html.Summary([html.I(className="bi bi-list-check"), head]),
             *body,
             html.Div(["The rule: ", spec.approval_rule], className="erw-apv-rule"),
+            html.Div(
+                [
+                    html.I(className="bi bi-info-circle me-1"),
+                    advisory,
+                    " Advisory: it does not affect approval.",
+                ],
+                className="erw-apv-rule erw-apv-advisory",
+            )
+            if advisory
+            else None,
         ],
         className="erw-apv-box",
     )
 
 
-def view(r: Readiness, solo: bool = True, reviewer: str = "") -> list[Any]:
+def view(r: Readiness, solo: bool = True, reviewer: str = "", advisory: str | None = None) -> list[Any]:
     """Children of ``pid("gate", stage)``: the state, the next step, and the checklist."""
     headline, hint, links = step(r, solo, reviewer)
     state = html.Div(
@@ -208,7 +220,7 @@ def view(r: Readiness, solo: bool = True, reviewer: str = "") -> list[Any]:
             "data-up-ready": "1" if r.blocked_by_ready and solo else "0",
         },
     )
-    return [state, checklist_view(r)]
+    return [state, checklist_view(r, advisory)]
 
 
 def blocked_alert(r: Readiness, solo: bool = True) -> html.Div | None:

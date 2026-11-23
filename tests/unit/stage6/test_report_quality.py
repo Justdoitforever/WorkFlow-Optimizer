@@ -518,3 +518,17 @@ def test_scoring_is_fast_enough_to_run_on_every_edit_with_the_tab_open():
     for _ in range(5):
         rq.evaluate(view, inh, rubric=CFA)
     assert (time.perf_counter() - t0) / 5 < 0.5
+
+
+def test_approval_checklist_shows_the_score_as_information_only():
+    from app.components import next_step
+    from erw.services import readiness as rdn
+
+    items = [rdn.Item("suggestions", "Every suggestion decided", True)]
+    r = rdn.Readiness(StageId.VIEW, rdn.DRAFT, items)
+    plain = str(next_step.checklist_view(r))
+    with_line = str(next_step.checklist_view(r, "Quality score 69% of what can be checked automatically"))
+    assert "Quality score" not in plain and "Quality score 69%" in with_line
+    assert "does not affect approval" in with_line
+    # not a checklist item: the count and the summary are unchanged
+    assert "1 of 1 done" in plain and "1 of 1 done" in with_line and r.total == 1

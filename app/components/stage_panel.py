@@ -375,7 +375,27 @@ def gate_view(
     if not run_id:
         return []
     state = readiness(wf, run_id, stage, current, payload if current is not None else None, look_up=False)
-    return next_step.view(state, _solo(), settings().reviewer)
+    advisory = _quality_line(current, payload) if stage == StageId.VIEW and current is not None else None
+    return next_step.view(state, _solo(), settings().reviewer, advisory)
+
+
+def _quality_line(current: StageOutput, payload: dict[str, Any]) -> str | None:
+    """Stage 6 only: the report quality score as one information line for the approval checklist
+    (erw.services.report_quality). Advisory; never an approval issue. None when there is no report."""
+    try:
+        from app.components.exhibit_view import report_data
+        from erw.services import report_doc as rd
+        from erw.services import report_quality as rq
+
+        inherited = current.input.inherited or {}
+        if not payload or not (payload.get("sections") or payload.get("report_doc")):
+            return None
+        # the same data the Quality tab scores with (Street, prices), memoised per run
+        data = report_data(inherited, rd.ensure_sections(payload), current.run_id) if inherited else None
+        line = rq.summary_line(payload, inherited, current.run_id, data=data)
+        return f"{line}. See the Quality tab." if line else None
+    except Exception:  # noqa: BLE001 - an information line must never break the gate
+        return None
 
 
 def _evidence_cell(evidence: list[Any]) -> Any:
