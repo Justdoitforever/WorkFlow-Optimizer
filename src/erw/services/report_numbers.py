@@ -394,6 +394,8 @@ def references(inherited: dict[str, Any], view: dict[str, Any] | None = None) ->
     for row in [*(valuation.get("football_field") or []), *(valuation.get("football_extra") or [])]:
         if isinstance(row, dict):
             case = str(row.get("case", "")).lower()
+            if case == "current price":  # the share price row is not a valuation
+                continue
             case = case if case in CASES else "weighted" if case in sc.WEIGHTED else ""
             for k in ("low", "high", "blended", "mid"):
                 refs.add("value_per_share", row.get(k), f"{s5} (valuation range)", case)

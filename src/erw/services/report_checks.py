@@ -602,9 +602,12 @@ def _other_headline(title: str, view: dict[str, Any], refs: rn.Refs | None) -> s
     target = _num(view.get("price_target")) if not isinstance(view.get("price_target"), dict) else None
     if refs is None or target is None or not title:
         return ""
+    prices = [r.value for r in refs.flat.get("share_price", [])]
     for f in rn.scan(title, refs):
         if f.status != rn.MATCH or f.expected_value is None:
             continue
+        if any(_close(f.expected_value, p, 0.001, 0.01) for p in prices):
+            continue  # the share price itself, quoted beside a value
         if f.metric == "value_per_share" and not _close(f.expected_value, target):
             if re.search(r"\b(?:bull|bear|base|upside|downside|case|range|low|high)\b", title, re.I):
                 continue  # a scenario or a range is meant to differ from the target

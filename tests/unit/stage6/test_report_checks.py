@@ -379,6 +379,13 @@ def test_exhibit_title_with_another_headline_value_is_flagged() -> None:
     assert rc._other_headline("Probability-weighted value $63.53", {"price_target": 63.5}, refs) == ""  # noqa: SLF001
 
 
+def test_share_price_in_an_exhibit_title_is_not_another_headline() -> None:
+    refs = rn.references(inherited(), {"price_target": 65.0})
+    title = "$64.99 vs a $40.00 share price (+62%)"
+    assert rc._other_headline(title, {"price_target": 65.0}, refs) == ""  # noqa: SLF001
+    assert all(r.value != 40.0 for r in refs.flat["value_per_share"])  # the price row is not a valuation
+
+
 def test_number_tokens_and_periods() -> None:
     toks = {
         t.text: t
