@@ -247,18 +247,39 @@ def narrow(rows: list[list[str]], keep: int = 4) -> list[list[str]]:
     return [[r[i] for i in cols if i < len(r)] for r in rows]
 
 
-def _widths(rows: list[list[str]], width: float) -> list[float] | None:
-    """Label column ~30% (at least 0.9 in), the rest shared."""
+def _widths(rows: list[list[str]], width: float, style: ParagraphStyle | None = None) -> list[float] | None:
+    """Column widths for an exhibit table. With a cell ``style``, each value column is as wide as its
+    longest word in that style (bold, the widest case), so numbers and headers never break mid-word; the
+    label column takes the rest. A table wider than ``width`` is then shrunk as a whole by ``_fit``.
+    Without a style: label column ~30% (at least 0.9 in), the rest shared."""
     n = max((len(r) for r in rows), default=0)
     if n < 2:
         return None
-    first = max(0.9 * inch, 0.3 * width) if n > 2 else 0.42 * width
-    first = min(first, width * 0.5)
-    return [first] + [(width - first) / (n - 1)] * (n - 1)
+    if style is None:
+        first = max(0.9 * inch, 0.3 * width) if n > 2 else 0.42 * width
+        first = min(first, width * 0.5)
+        return [first] + [(width - first) / (n - 1)] * (n - 1)
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    bold = fonts()["b"]
+    pad = 6.5  # left + right cell padding and a little air
+
+    def word(c: int) -> float:
+        words = [w for r in rows if c < len(r) for w in re.sub(r"[*_`]", "", str(r[c])).split()]
+        return max((stringWidth(w, bold, style.fontSize) for w in words), default=0.0) + pad
+
+    need = [word(c) for c in range(n)]
+    # value columns at least their longest word, sharing any room left over the label column's minimum
+    spare = width - sum(need)
+    if spare <= 0:
+        return need
+    label = need[0] + spare * 0.6
+    rest = spare * 0.4 / (n - 1)
+    return [label] + [w + rest for w in need[1:]]
 
 
 def _fit(flow: Any, width: float, height: float = 9 * inch) -> KeepInFrame:
-    return KeepInFrame(width, height, [flow], mode="shrink")
+    return KeepInFrame(width, height, [flow], mode="shrink", fakeWidth=False)  # shrink to the width too
 
 
 def _blocks(md: str, st: dict[str, ParagraphStyle], marks: list[tuple[str, str]], width: float) -> list[Any]:
@@ -325,8 +346,9 @@ def _exhibit_flow(
     elif b.table:
         tight = width < 3 * inch
         rows = narrow(b.table) if tight else b.table
+        small = "cell_s" if tight and len(rows[0]) > 3 else "cell"
         parts.append(
-            _fit(_table(rows, st, _widths(rows, width), small=tight and len(rows[0]) > 3), width, 5 * inch)
+            _fit(_table(rows, st, _widths(rows, width, st[small]), small=small == "cell_s"), width, 5 * inch)
         )
     elif png:
         img = ImageReader(io.BytesIO(png))

@@ -630,4 +630,65 @@ def test_stage5_broker_valuation_payload_target_rows_extra_rows_bands_grid_and_c
     val["price_target"] = {"method": "pe"}  # Stage 5's computed target names the method first
     assert catalog.primary_method(gather(inh)) == "pe"
     grid = catalog.build("sens_target_multiple_x_metric", d)
-    assert grid.fig is not None and "target multiple" in grid.takeaway
+    assert grid.fig is not None and grid.takeaway.startswith("At 6.0x our estimates give $48.00")
+
+
+def test_date_axis_labels_each_month_once_for_short_spans():
+    import plotly.graph_objects as go
+
+    from erw.exhibits import style
+
+    fig = go.Figure()
+    style.date_axis(fig, ["2026-09-10", "2026-11-20"])
+    assert fig.layout.xaxis.dtick == "M1" and fig.layout.xaxis.tick0 == "2026-09-01"
+    style.date_axis(fig, ["2020-01-03", "2026-11-20"])
+    assert fig.layout.xaxis.dtick == "M12"
+
+
+def test_discount_rate_table_signs_and_names():
+    inh = industrial()
+    inh[StageId.VALUATION.key]["wacc_build"] = {
+        "cost_of_debt_pre_tax": {"value": 0.049},
+        "net_cash_musd": {"value": -779.0},
+        "diluted_shares_m": {"value": 389.6},
+    }
+    rows = {r[0]: r[1] for r in catalog.build("wacc", gather(inh)).table[1:]}
+    assert rows == {"Pre-tax cost of debt": "4.9%", "Net cash": "-$779M", "Diluted shares": "389.6M"}
+
+
+def test_target_multiple_grid_title_reads_the_target_and_the_estimate_range():
+    inh = industrial()
+    inh[StageId.VALUATION.key]["sensitivities"] = {
+        "target_multiple_x_metric": {
+            "grid": {
+                f"{x:.1f}x": {f"EPS {c:+.0%}": 10.0 * x * (1 + c) for c in (-0.1, -0.05, 0.0, 0.05, 0.1)}
+                for x in (10.0, 11.0, 12.0)
+            }
+        }
+    }
+    b = catalog.build("sens_target_multiple_x_metric", gather(inh))
+    assert b.takeaway == "At 11.0x our estimates give $110.00; EPS -10% to +10% moves it to $99.00-$121.00"
+
+
+def test_pdf_table_columns_fit_their_longest_word():
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    from erw.export import report_pdf as rp
+
+    st = rp._styles()
+    rows = [["Method", "Weight", "Downside (25%)"], ["DCF perpetuity", "60%", "$227.00"]]
+    w = rp._widths(rows, 180.0, st["cell_s"])
+    assert w is not None
+    bold = rp.fonts()["b"]
+    for c, word in ((1, "Weight"), (2, "Downside"), (2, "$227.00")):
+        assert w[c] >= stringWidth(word, bold, st["cell_s"].fontSize)
+
+
+def test_exhibit_section_picker_options_follow_section_titles():
+    from app.components import report_editor as ed
+
+    view = {"sections": [{"id": "s1", "title": "Valuation and price target"}, {"id": "s2", "title": ""}]}
+    assert ed.section_options(view) == [
+        {"label": "Valuation and price target", "value": "s1"},
+        {"label": "Untitled", "value": "s2"},
+    ]

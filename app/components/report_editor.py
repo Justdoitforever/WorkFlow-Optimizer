@@ -793,6 +793,15 @@ def _ex_button(icon: str, kind: str, eid: str, title: str) -> html.Button:
     )
 
 
+def section_options(view: dict[str, Any]) -> list[dict[str, Any]]:
+    """Options for an exhibit's section picker: the report's sections in order, by their current title."""
+    return [
+        {"label": s.get("title") or "Untitled", "value": s.get("id")}
+        for s in view.get("sections") or []
+        if isinstance(s, dict)
+    ]
+
+
 def exhibit_editors(
     view: dict[str, Any],
     placed: list[dict[str, Any]],
@@ -801,9 +810,7 @@ def exhibit_editors(
     """The Exhibits tab body. ``placed``: per exhibit in reading order {n, e, name, takeaway, units, source,
     missing, preview (component or None), settings_help}; ``suggestions``: {key, name, reason, section_id,
     section_title, placed, kind}."""
-    sec_opts = [
-        {"label": s.get("title") or "Untitled", "value": s.get("id")} for s in view.get("sections") or []
-    ]
+    sec_opts = section_options(view)
     sec_ids = {o["value"] for o in sec_opts}
     cards: list[Any] = []
     for p in placed:

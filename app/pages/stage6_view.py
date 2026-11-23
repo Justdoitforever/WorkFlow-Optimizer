@@ -351,6 +351,18 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             *field_values(view),
         )
 
+    @app.callback(
+        Output({"type": "rep-ex-sec", "eid": ALL}, "options"),
+        Input(payload, "value"),
+        State({"type": "rep-ex-sec", "eid": ALL}, "id"),
+        prevent_initial_call=True,
+    )
+    def _exhibit_section_names(payload_text, ids):  # type: ignore[no-untyped-def]
+        """Section pickers follow renamed, added and removed sections. The Exhibits tab is not rebuilt
+        after the editor's own edits (that would interrupt typing), so only the options are refreshed."""
+        opts = ed.section_options(load_json(payload_text))
+        return [opts for _ in ids]
+
     # -------------------------------------------------- edits: editor -> payload
     @app.callback(
         Output(payload, "value", allow_duplicate=True),

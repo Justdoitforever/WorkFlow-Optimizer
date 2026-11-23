@@ -868,6 +868,15 @@ def _sens_def(key: str, name: str, order: int, default: bool) -> ChartDef:
         text = f"Value ranges {ps(lo)}-{ps(hi)} per share across {axis_r} and {axis_c}"
         if above is not None:
             text += f"; {above} of {len(flat)} cells sit above the {ps(price)} price"
+        ri, ci = len(rows) // 2, len(cols) // 2
+        mid_row = z[ri] if key == "target_multiple_x_metric" and len(rows) % 2 and len(cols) % 2 else []
+        if mid_row and None not in (mid_row[ci], mid_row[0], mid_row[-1]):
+            metric = str(cols[ci]).split()[0] if str(cols[ci]).split() else "the metric"
+            text = (
+                f"At {rows[ri]} our estimates give {ps(mid_row[ci])}; {metric} "
+                f"{str(cols[0]).split()[-1]} to {str(cols[-1]).split()[-1]} moves it to "
+                f"{ps(mid_row[0])}-{ps(mid_row[-1])}"
+            )
         return Built(
             fig=fig,
             takeaway=text,
@@ -1050,6 +1059,7 @@ def _wacc_build(d: ReportData, o: dict[str, Any]) -> Built:
         "beta": "Beta",
         "terminal_beta": "Terminal beta",
         "cost_of_debt": "Pre-tax cost of debt",
+        "cost_of_debt_pre_tax": "Pre-tax cost of debt",
         "tax_rate": "Tax rate",
         "target_debt_weight": "Debt weight",
         "size_premium": "Size premium",
@@ -1066,7 +1076,7 @@ def _wacc_build(d: ReportData, o: dict[str, Any]) -> Built:
         unit = v.get("unit") or ("usd_m" if k.endswith("_musd") else "m" if k.endswith("_m") else "")
         label = names.get(k) or re.sub(r"_(musd|m)$", "", k).replace("_", " ").capitalize()
         if unit == "usd_m":
-            shown = f"${val:,.0f}M"
+            shown = f"{'-' if val < 0 else ''}${abs(val):,.0f}M"
         elif unit == "m":
             shown = f"{val:,.1f}M"
         else:
@@ -1195,7 +1205,7 @@ def _price_build(d: ReportData, o: dict[str, Any]) -> Built:
     elif d.weighted:
         S.ref_line(fig, d.weighted, f"Value {ps(d.weighted)}", color=S.ORANGE, dash="dash")
     S.apply(fig, legend=False, y_title="$ per share")
-    fig.update_xaxes(tickformat="%b %y")
+    S.date_axis(fig, [t for t, _ in pts])
     yr = [p for t, p in d.prices if t >= _date_back(d, 365)]
     chg = pts[-1][1] / yr[0] - 1 if yr else None
     move = "up" if (chg or 0) >= 0 else "down"
@@ -1331,7 +1341,7 @@ def _band_def(item: str) -> ChartDef:
                 annotation_position="right",
             )
         S.apply(fig, legend=False, y_title=f"{label}, x")
-        fig.update_xaxes(tickformat="%b %y")
+        S.date_axis(fig, dates)
         fig.update_layout(margin={"r": 70})
         now = mult[-1]
         z = (now - mean) / sd if sd else 0.0
@@ -1726,7 +1736,8 @@ def _cat_build(d: ReportData, o: dict[str, Any]) -> Built:
         )
     S.apply(fig, legend=False, height=230)
     fig.update_yaxes(visible=False, range=[-1, 1])
-    fig.update_xaxes(tickformat="%b %y", showgrid=True, gridcolor=S.GRID)
+    S.date_axis(fig, [t for t, _ in pts])
+    fig.update_xaxes(showgrid=True, gridcolor=S.GRID)
     return Built(
         fig=fig,
         takeaway=f"{len(pts)} dated catalysts between {pts[0][0][:7]} and {pts[-1][0][:7]}",
@@ -1918,9 +1929,9 @@ def _bhist_build(d: ReportData, o: dict[str, Any]) -> Built:
             hoverinfo="text",
         )
     if d.target:
-        S.ref_line(fig, d.target, f"Our target {ps(d.target)}", dash="dash")
+        S.ref_line(fig, d.target, f"Our target {ps(d.target)}", dash="dash", where="bottom right")
     S.apply(fig, y_title="$ per share")
-    fig.update_xaxes(tickformat="%b %y")
+    S.date_axis(fig, [first, end])
     # what changed over the last 12 months
     cut = date.fromordinal(date.fromisoformat(end[:10]).toordinal() - 365).isoformat()
     recent = [e for v in h.values() for e in v if str(e["report_date"]) >= cut]

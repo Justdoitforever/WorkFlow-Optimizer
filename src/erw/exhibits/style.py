@@ -115,14 +115,28 @@ def money_axis(values: list[float]) -> tuple[float, str]:
     return (1000.0, "$bn") if biggest >= 10_000 else (1.0, "$m")
 
 
-def ref_line(fig: go.Figure, y: float, label: str, *, dash: str = "dot", color: str = INK) -> None:
-    """Horizontal reference (share price, target) labelled at the right edge."""
+def ref_line(
+    fig: go.Figure, y: float, label: str, *, dash: str = "dot", color: str = INK, where: str = "top left"
+) -> None:
+    """Horizontal reference (share price, target), labelled at ``where`` (a Plotly annotation position)."""
     fig.add_hline(
         y=y,
         line={"color": color, "width": 1.2, "dash": dash},
         annotation={"text": label, "font": {"size": 11, "color": color}, "bgcolor": "rgba(255,255,255,0.8)"},
-        annotation_position="top left",
+        annotation_position=where,
     )
+
+
+def date_axis(fig: go.Figure, dates: list[str]) -> None:
+    """Month ticks spaced for the span shown (at most ~7 labels, each month once), as "Sep 26"."""
+    ds = sorted(str(t)[:10] for t in dates if t)
+    if len(ds) < 2:
+        fig.update_xaxes(tickformat="%b %y")
+        return
+    y0, m0 = int(ds[0][:4]), int(ds[0][5:7])
+    months = (int(ds[-1][:4]) - y0) * 12 + int(ds[-1][5:7]) - m0 + 1
+    step = next((k for k in (1, 2, 3, 6, 12, 24) if months / k <= 7), 36)
+    fig.update_xaxes(tickformat="%b %y", dtick=f"M{step}", tick0=f"{y0}-{m0:02d}-01")
 
 
 GRAPH_CONFIG: Any = {"displayModeBar": False, "responsive": True}
