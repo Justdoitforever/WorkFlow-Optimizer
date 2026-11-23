@@ -504,6 +504,7 @@ class Series:
     values: dict[str, float] = field(default_factory=dict)
     source: str = ""
     street_metric: str = ""
+    quarters: dict[str, float] = field(default_factory=dict)  # "Q3 FY2026" -> value, as reported
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -512,6 +513,7 @@ class Series:
             "values": dict(self.values),
             "source": self.source,
             "street_metric": self.street_metric,
+            "quarters": dict(self.quarters),
         }
 
 
@@ -731,7 +733,13 @@ def build(
         ser = (t.get("series") or {}).get(ser_name) or {}
         if ser:
             node["source"] = ser.get("source") or ""
-            node["street_metric"] = ser.get("street_metric") or ""
+            # a node drawn from the revenue series (its growth rate) is not revenue itself: brokers' revenue
+            # in $M must not show as its Street value; total revenue growth has its own broker line
+            node["street_metric"] = (
+                ser.get("street_metric") or ""
+                if ser_name != "revenue"
+                else ("revenue_growth" if t.get("target") == TOTAL_TARGET and s.unit == "pct" else "")
+            )
         if s.key in MARGIN_NODES:
             node["source"] = ((t.get("series") or {}).get(s.key) or {}).get("source") or ""
         old = old_nodes.get(s.key)

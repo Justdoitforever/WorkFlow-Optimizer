@@ -598,3 +598,77 @@ def test_every_pack_driver_maps_to_a_known_pattern_or_none():
     for pack in PACKS:
         for item in pack.revenue_drivers:
             assert dt.classify_text(f"{item.name} {item.definition}") in {"", *dt.PATTERNS}
+
+
+# ------------------------------------------------------------------ quarterly KPIs and Street rows
+def quarterly(item: str, label: str, values: dict[str, float]) -> list[dict[str, Any]]:
+    return [
+        {
+            "line_item": item,
+            "line_label": label,
+            "period": q,
+            "value": v,
+            "unit": "USD",
+            "scale": 1_000_000,
+            "statement": "segments",
+            "status": "approved",
+            "source": "Q3 earnings deck",
+        }
+        for q, v in values.items()
+    ]
+
+
+def test_quarterly_kpi_after_the_base_year_is_reported_honestly_and_shown_for_reference():
+    facts = company(REV) + quarterly(
+        "doc.segments.total_ending_arr", "Total ending ARR", {"Q2 FY2026": 270.0, "Q3 FY2026": 275.0}
+    )
+    _, trees = propose(facts)
+    t = trees[0].proposed_value
+    assert t["pattern"] == "growth"
+    assert "Total ending ARR is reported for Q2 FY2026 to Q3 FY2026 only" in t["reason"]
+    assert "no FY2025 figure" in t["reason"] and "No operating driver is reported" not in t["reason"]
+    assert t["series"]["arr"]["quarters"] == {"Q2 FY2026": 270.0, "Q3 FY2026": 275.0}
+    rows, _ = panel.grid(t, "base", ["FY2026E", "FY2027E"])
+    ref = next(r for r in rows if r["key"] == "ref:arr")
+    assert ref["label"] == "Reported: Total ending ARR" and "Q2 FY2026 270" in ref["method"]
+    assert ref["FY2026E"] is None
+
+
+def test_quarterly_kpi_with_a_base_year_q4_anchors_the_build():
+    q = {f"Q{i} FY{y}": 50.0 * (y - 2020) + i for y in (2024, 2025) for i in range(1, 5)}
+    facts = company(REV) + quarterly("doc.segments.total_ending_arr", "Total ending ARR", q)
+    _, trees = propose(facts)
+    t = trees[0].proposed_value
+    assert t["pattern"] == "arr"
+    assert t["series"]["arr"]["values"] == {"FY2024": 204.0, "FY2025": 254.0}
+
+
+def test_quarters_to_fiscal_years():
+    from erw.agents.stage4_drivers import _fy_from_quarters
+
+    q = {"Q1 FY2025": 1.0, "Q2 FY2025": 2.0, "Q3 FY2025": 3.0, "Q4 FY2025": 4.0, "Q1 FY2026": 5.0}
+    assert _fy_from_quarters("arr", q) == {"FY2025": 4.0}  # year-end level: its Q4
+    assert _fy_from_quarters("units", q) == {"FY2025": 10.0}  # flow: four quarters summed
+    assert _fy_from_quarters("units", {"Q1 FY2026": 5.0}) == {}
+
+
+def test_growth_row_never_shows_brokers_revenue_in_dollars():
+    _, trees = propose(company(REV))
+    t = trees[0].proposed_value
+    assert next(n for n in t["nodes"] if n["key"] == "growth")["street_metric"] == "revenue_growth"
+    street = {"revenue": {"FY2026": {"median": 1250.0, "n": 3, "brokers": ["A", "B", "C"]}}}
+    old = copy.deepcopy(t)  # a tree proposed before the fix: growth node carries the revenue key
+    next(n for n in old["nodes"] if n["key"] == "growth")["street_metric"] = "revenue"
+    for tree in (t, old):
+        rows, _ = panel.grid(tree, "base", ["FY2026E"], street)
+        keys = [r["key"] for r in rows]
+        assert keys.index("street:revenue") == keys.index("revenue") + 1
+        assert keys.count("street:revenue") == 1
+
+
+def test_the_broader_kpi_of_a_kind_is_preferred():
+    facts = company(REV)
+    facts += quarterly("doc.segments.ai_first_arr", "AI-first ending ARR", {"Q3 FY2026": 65.0})
+    facts += quarterly("doc.segments.arr", "Total ending ARR", {"Q2 FY2026": 270.0, "Q3 FY2026": 275.0})
+    _, trees = propose(facts)
+    assert trees[0].proposed_value["series"]["arr"]["label"] == "Total ending ARR"

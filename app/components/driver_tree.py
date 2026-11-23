@@ -154,17 +154,18 @@ def grid(
             v = (result.nodes.get(p) or {}).get(n["key"])
             row[p] = _shown(v, unit)
         rows.append(row)
-        if n.get("street_metric"):
+        metric = str(n.get("street_metric") or "")
+        rev_metric = str(((tree.get("series") or {}).get("revenue") or {}).get("street_metric") or "")
+        if metric and metric == rev_metric:
+            # trees proposed before the fix gave a growth node the revenue line's key ($M, not %)
+            metric = "revenue_growth" if tree.get("target") == dt.TOTAL_TARGET and unit == "pct" else ""
+        if metric:
             src = next(
-                (
-                    x
-                    for x in (tree.get("series") or {}).values()
-                    if x.get("street_metric") == n["street_metric"]
-                ),
+                (x for x in (tree.get("series") or {}).values() if x.get("street_metric") == metric),
                 {},
             )
             add_street(
-                street_keys(n["street_metric"], str(src.get("label") or n.get("label") or "")),
+                street_keys(metric, str(src.get("label") or n.get("label") or "")),
                 unit,
                 n.get("label") or n["key"],
             )
@@ -204,6 +205,36 @@ def grid(
     for p in periods:
         g_row[p] = _shown((growth or {}).get(p), "pct")
     rows.append(g_row)
+    # reported KPIs the chosen pattern does not use (e.g. quarters only, after the base year): for reference
+    pat = dt.PATTERNS.get(str(tree.get("pattern") or ""), dt.PATTERNS["growth"])
+    used = {s.series or s.key for s in pat.nodes}
+    for name, s in (tree.get("series") or {}).items():
+        if name not in dt.PATTERN_FOR_KIND or name in used:
+            continue
+        unit = str(s.get("unit") or "count")
+        quarters = s.get("quarters") or {}
+        shown_q = {q: _shown(v, unit) for q, v in quarters.items()}
+        q_txt = "; ".join(
+            f"{q} {x:,}"
+            for q, x in sorted(shown_q.items(), key=lambda kv: (kv[0].split(" ")[-1], kv[0]))
+            if x is not None
+        )
+        ref: dict[str, Any] = {
+            "key": f"ref:{name}",
+            "kind": "reference",
+            "label": f"Reported: {s.get('label') or name}",
+            "unit": UNIT_SHOWN.get(unit, unit),
+            "method": "Not used by this build" + (f" (by quarter: {q_txt})" if q_txt else ""),
+        }
+        for y in hist_years:
+            ref[y] = _shown((s.get("values") or {}).get(y), unit)
+        for p in periods:
+            ref[p] = None
+        rows.append(ref)
+        if s.get("street_metric"):
+            add_street(
+                street_keys(str(s["street_metric"]), str(s.get("label") or "")), unit, str(s.get("label"))
+            )
     cols = [
         {"name": ["", "Driver"], "id": "label", "editable": True},
         {"name": ["", "Unit"], "id": "unit", "editable": False},
@@ -379,6 +410,7 @@ def card(
                     ],
                     {"if": {"filter_query": '{kind} = "output"'}, "fontWeight": "600"},
                     {"if": {"filter_query": '{kind} = "street"'}, "fontStyle": "italic", "color": "#5d6874"},
+                    {"if": {"filter_query": '{kind} = "reference"'}, "color": "#5d6874"},
                 ],
                 style_header={"fontWeight": "600"},
             ),

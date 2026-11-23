@@ -28,6 +28,7 @@ from erw.engine import driver_tree as dt
 from erw.engine.history import (
     SEGMENT_PREFIX,
     HistoryTable,
+    _millions,
     base_year,
     fy_label,
     history_table,
@@ -164,29 +165,83 @@ def _canonical(label: str, fallback: str) -> str:
         return fallback
 
 
-def _kpis(t: HistoryTable, run_id: str | None, industry: str = "") -> list[dict[str, Any]]:
+QUARTER_RE = re.compile(r"^Q([1-4])\s*FY\s?(\d{4}|\d{2})$", re.I)
+# year-end levels take the fiscal Q4 figure as the year's value; flows take the sum of the four quarters
+LEVEL_KINDS = {"arr", "subscribers", "stores", "balance", "market"}
+FLOW_KINDS = {"net_new_arr", "units", "gmv"}
+
+
+def _quarterly(facts: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Quarterly values of approved Stage 3 lines that are not the filing's segment lines (KPIs from
+    calls and decks often come by quarter only): line key -> {label, quarters {"Q3 FY2026": v}, source}."""
+    from erw.engine.statements import item_key
+
+    out: dict[str, dict[str, Any]] = {}
+    for f in facts:
+        raw = str(f.get("line_item") or "")
+        m = QUARTER_RE.match(str(f.get("period") or "").strip())
+        v = _millions(f)
+        if not m or v is None or raw.startswith(SEGMENT_PREFIX) or f.get("status", "approved") != "approved":
+            continue
+        year = int(m.group(2)) + (2000 if len(m.group(2)) == 2 else 0)
+        row = out.setdefault(
+            item_key(raw), {"label": f.get("line_label") or raw, "quarters": {}, "source": f.get("source")}
+        )
+        row["quarters"][f"Q{m.group(1)} FY{year}"] = round(v, 6)
+    return out
+
+
+def _fy_from_quarters(kind: str, quarters: dict[str, float]) -> dict[str, float]:
+    """Fiscal-year values the quarters give: Q4 for a year-end level, the four quarters summed for a flow."""
+    out: dict[str, float] = {}
+    for y in sorted({q.split(" ")[1] for q in quarters}):
+        if kind in LEVEL_KINDS and f"Q4 {y}" in quarters:
+            out[y] = quarters[f"Q4 {y}"]
+        elif kind in FLOW_KINDS and all(f"Q{i} {y}" in quarters for i in range(1, 5)):
+            out[y] = round(sum(quarters[f"Q{i} {y}"] for i in range(1, 5)), 6)
+    return out
+
+
+def quarter_span(quarters: dict[str, float]) -> str:
+    """'Q2 FY2026 to Q3 FY2026' (or the one quarter)."""
+    keys = sorted(quarters, key=lambda q: (q.split(" ")[1], q.split(" ")[0]))
+    return keys[0] if len(keys) == 1 else f"{keys[0]} to {keys[-1]}"
+
+
+def _kpis(
+    t: HistoryTable, run_id: str | None, industry: str = "", facts: list[dict[str, Any]] | None = None
+) -> list[dict[str, Any]]:
     """KPI series: Stage 3 lines that are not the filing's own segment lines (Segments & KPIs tab,
-    spreadsheet import, uploaded-document KPIs), then KPIs in uploads not yet accepted into Stage 3."""
+    spreadsheet import, uploaded-document KPIs), by year or by quarter, then KPIs in uploads not yet
+    accepted into Stage 3."""
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for k, ln in t.lines.items():
+    quarterly = _quarterly(facts or [])
+    for k in dict.fromkeys([*t.lines, *quarterly]):
         if k.startswith(SEGMENT_PREFIX):
             continue
-        label = str(ln.get("label") or k)
+        ln, q = t.lines.get(k) or {}, quarterly.get(k) or {}
+        label = str(ln.get("label") or q.get("label") or k)
         kind = dt.classify_kpi(label)
-        vals = t.flows.get(k) or t.stocks.get(k) or {}
-        if not kind or not vals:
+        annual = t.flows.get(k) or t.stocks.get(k) or {}
+        quarters = dict(q.get("quarters") or {})
+        if not kind or not (annual or quarters):
             continue
         slug = k.split(".")[-1]
         out.append(
             {
                 "label": label,
                 "kind": kind,
-                "values": _by_fy(vals),
+                "values": {**_fy_from_quarters(kind, quarters), **_by_fy(annual)},
+                "quarters": quarters,
                 "source": f"Stage 3 line {label}",
                 "street_metric": _canonical(label, f"kpi.{slug}"),
                 "evidence": Evidence(
-                    source_type="stage3", ref=k, locator=t.sources.get(f"{k}@{max(vals)}", "")
+                    source_type="stage3",
+                    ref=k,
+                    locator=(
+                        t.sources.get(f"{k}@{max(annual)}", "") if annual else str(q.get("source") or "")
+                    )[:200],
                 ),
             }
         )
@@ -233,6 +288,26 @@ def _kpis(t: HistoryTable, run_id: str | None, industry: str = "") -> list[dict[
                 item["values"][str(r["period"])] = v
         out += [v for v in by_metric.values() if v["values"]]
     return out
+
+
+def _kpi_order(k: dict[str, Any]) -> tuple[int, int, int, float]:
+    """Preferred kind first; within a kind, a base-year value, then the longest record, then the largest
+    figure (a company's total ARR before the part of it from one product line)."""
+    vals = [abs(v) for v in [*k["values"].values(), *(k.get("quarters") or {}).values()]]
+    return (
+        dt.KIND_RANK.index(k["kind"]) if k["kind"] in dt.KIND_RANK else 99,
+        0 if k["values"] else 1,
+        -len(vals),
+        -max(vals, default=0.0),
+    )
+
+
+def _unanchored_text(s: dt.Series) -> str:
+    """'Total ending ARR is reported for Q2 FY2026 to Q3 FY2026 only'."""
+    when = sorted(s.values) or []
+    if s.quarters and not when:
+        return f"{s.label} is reported for {quarter_span(s.quarters)} only"
+    return f"{s.label} is reported for {', '.join(when)} only"
 
 
 def _assign(kpi: dict[str, Any], segs: list[dict[str, Any]]) -> str | None:
@@ -373,7 +448,7 @@ class DriverTreeAgent:
             industry = industry_of(effective.get("business") or {})
         except Exception:  # noqa: BLE001
             industry = ""
-        kpis = _kpis(t, ctx.run_id, industry)
+        kpis = _kpis(t, ctx.run_id, industry, facts)
         hints = _hints(effective)
         street = _street_lines(ctx.run_id, industry)
         gross = base.get("gross_profit") is not None
@@ -431,9 +506,7 @@ class DriverTreeAgent:
                     facts_used.append(f"its {m.label.split(': ', 1)[-1]}")
                 series |= _components(t, seg, base_end)
             mine = [k for k in kpis if (_assign(k, segs) == (seg or {}).get("line_id"))] if segs else kpis
-            for k in sorted(
-                mine, key=lambda k: dt.KIND_RANK.index(k["kind"]) if k["kind"] in dt.KIND_RANK else 99
-            ):
+            for k in sorted(mine, key=_kpi_order):
                 name = k["kind"]
                 if name in series:
                     continue
@@ -444,6 +517,7 @@ class DriverTreeAgent:
                     k["values"],
                     source=k["source"],
                     street_metric=k["street_metric"],
+                    quarters=k.get("quarters") or {},
                 )
                 evidence.append(k["evidence"])
             tree = dt.new_tree(key, target, label, base_fy, value, series, order)
@@ -484,13 +558,27 @@ class DriverTreeAgent:
                 )
             tree = dt.build(tree, chosen, periods)
             g = dt.last_growth(rev, base_fy)
-            if chosen == "growth":
+            # operating KPIs the company reports but with no base-year value (e.g. only quarters after it)
+            unanchored = [
+                s
+                for n, s in series.items()
+                if n in dt.PATTERN_FOR_KIND and dt._f(s.values.get(base_fy)) is None
+            ]
+            growth_txt = f": last year {g:.1%}, fading to {dt.TERMINAL_GROWTH:.0%}." if g is not None else "."
+            if chosen == "growth" and unanchored:
+                why = (
+                    "; ".join(_unanchored_text(s) for s in unanchored)
+                    + f", with no {base_fy} figure, so it cannot anchor a build from the {base_fy} base "
+                    f"year yet (add its {base_fy} value on the Segments & KPIs tab, or rebuild once a full "
+                    "year is reported); it is shown below for reference. Until then revenue grows at a rate"
+                    + growth_txt
+                )
+            elif chosen == "growth":
                 why = (
                     "No operating driver is reported for this "
                     + ("segment" if seg else "company")
                     + " (no units, subscribers, ARR, stores, balances, volumes or market data in Stage 3 or "
-                    "the uploads), so revenue grows at a rate"
-                    + (f": last year {g:.1%}, fading to {dt.TERMINAL_GROWTH:.0%}." if g is not None else ".")
+                    "the uploads), so revenue grows at a rate" + growth_txt
                 )
             if any(n["key"] in dt.MARGIN_NODES for n in tree["nodes"]):
                 mnode = next(n for n in tree["nodes"] if n["key"] in dt.MARGIN_NODES)
@@ -519,7 +607,14 @@ class DriverTreeAgent:
                         + (
                             "; the data is there: switch to it."
                             if ok
-                            else f"; add {NEED_TEXT.get(h['pattern'], 'its history')} to build it."
+                            else next(
+                                (
+                                    f"; {_unanchored_text(s)}, with no {base_fy} figure yet."
+                                    for s in unanchored
+                                    if dt.PATTERN_FOR_KIND.get(s.name) == h["pattern"]
+                                ),
+                                f"; add {NEED_TEXT.get(h['pattern'], 'its history')} to build it.",
+                            )
                         ),
                     }
                 )
