@@ -355,3 +355,19 @@ def test_tab_shows_state_and_a_tick_only_means_approved(wf, run_id, monkeypatch)
     assert states == {k: k for k in states}
     assert agent_dropdown.step_class("approved") == "erw-step erw-step-is-approved"
     assert agent_dropdown.step_class("ready", selected=True) == "erw-step--selected erw-step-is-ready"
+
+
+def test_report_check_errors_get_their_own_checklist_line():
+    """Stage 6: what erw.services.report_checks blocks on is listed under one requirement, even when
+    the section title in the issue mentions a claim or a key question."""
+    spec = STAGES[StageId.VIEW]
+    issues = [
+        "Key question claim review: revenue of $9.1bn, the approved value is $9.4bn",
+        "Price target field: $120 matches no approved Stage 5 value",
+        "claim 2 has no evidence: 'Renewal is 90%'",
+    ]
+    by_label = {i.label: i.issues for i in spec.checklist(issues)}
+    assert (
+        by_label["Numbers, price target and exhibit references agree with the approved model"] == issues[:2]
+    )
+    assert by_label["Every claim has a claim type and evidence"] == issues[2:]

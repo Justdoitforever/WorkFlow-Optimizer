@@ -105,6 +105,18 @@ class ViewStage(StageSpec):
     )
     payload_model = ViewOutput
     checks = (
+        # erw.services.report_checks.blocking(): first, so a section title in the issue text that
+        # happens to say "claim" or "key question" cannot file it under another line
+        RuleCheck(
+            "Numbers, price target and exhibit references agree with the approved model",
+            (
+                "the approved value is",
+                "matches no approved stage 5 value",
+                "does not exist",
+                "refers to an exhibit that is not in the report",
+                "scenario probabilities sum",
+            ),
+        ),
         RuleCheck("Every key question is answered with evidence", ("key question",)),
         RuleCheck("Every claim has a claim type and evidence", ("claim ",)),
         RuleCheck("The disclaimer is present", ("disclaimer",)),
