@@ -26,6 +26,7 @@ import plotly.graph_objects as go
 
 from erw.exhibits import style as S
 from erw.exhibits.data import Axis, ReportData, short_year
+from erw.services import scorecard as sc
 
 OURS = "our estimates"
 
@@ -782,6 +783,12 @@ def _ff_build(d: ReportData, o: dict[str, Any]) -> Built:
         if w and price
         else "Value per share by method and case"
     )
+    if d.target and price:
+        text = (
+            f"Price target {ps(d.target)} vs a {ps(price)} share price "
+            f"({pct(d.target / price - 1, 0, sign=True)})"
+            + (f"; probability-weighted DCF value {ps(w)}" if w else "")
+        )
     src = [_est(d) and f"{OURS} (Stage 5 valuation)"]
     if any(r["kind"] == "market" for r in rows):
         src += [d.price_source] if d.prices else []
@@ -1015,6 +1022,16 @@ def _vsum_build(d: ReportData, o: dict[str, Any]) -> Built:
         text = f"Probability-weighted value {ps(w)}" + (
             f", {pct(w / price - 1, 0, sign=True)} vs the {ps(price)} price" if price else ""
         )
+    if d.target:
+        label = sc.price_target_label(d.valuation)
+        table.append(
+            [f"Price target{f' ({label})' if label else ''}", "", ps(d.target), *[""] * (len(cases) - 1)]
+        )
+        text = (
+            f"Price target {ps(d.target)}"
+            + (f", {pct(d.target / price - 1, 0, sign=True)} vs the {ps(price)} price" if price else "")
+            + (f"; probability-weighted DCF value {ps(w)}" if w is not None else "")
+        )
     return Built(
         table=table, takeaway=text, units="$ per share", source=_src(d, f"{OURS} (Stage 5 valuation)")
     )
@@ -1046,11 +1063,18 @@ def _wacc_build(d: ReportData, o: dict[str, Any]) -> Built:
         if not (isinstance(v, dict) and isinstance(v.get("value"), (int, float))) or k == "share_price":
             continue
         val = float(v["value"])
-        shown = f"{val:.2f}" if "beta" in k else f"{val:.1f}x" if "multiple" in k else pct(val, 1)
+        unit = v.get("unit") or ("usd_m" if k.endswith("_musd") else "m" if k.endswith("_m") else "")
+        label = names.get(k) or re.sub(r"_(musd|m)$", "", k).replace("_", " ").capitalize()
+        if unit == "usd_m":
+            shown = f"${val:,.0f}M"
+        elif unit == "m":
+            shown = f"{val:,.1f}M"
+        else:
+            shown = f"{val:.2f}" if "beta" in k else f"{val:.1f}x" if "multiple" in k else pct(val, 1)
         basis = re.sub(r"https?://\S+", "", str(v.get("source") or "")).strip(" :;,")
         table.append(
             [
-                names.get(k, k.replace("_", " ").capitalize()),
+                label,
                 shown,
                 basis[:90] + ("…" if len(basis) > 90 else ""),
             ]

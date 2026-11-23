@@ -121,14 +121,30 @@ def weighted_value(valuation: dict[str, Any], forecast: dict[str, Any]) -> float
     return sum(values[c] * w[c] for c in values) / total
 
 
+def price_target(valuation: dict[str, Any]) -> float | None:
+    """Stage 5's price target (primary method: target multiple x forward metric), when one is set."""
+    v = _num((valuation.get("price_target") or {}).get("target"))
+    return v if v is not None else _num((valuation.get("results") or {}).get("price_target"))
+
+
+def price_target_label(valuation: dict[str, Any]) -> str:
+    """ "20.0x P/E" for the target's method, or "" without a multiple-based target."""
+    pt = valuation.get("price_target") or {}
+    x, label = _num(pt.get("multiple")), str(pt.get("label") or "")
+    return f"{x:.1f}x {label}" if x is not None and label else label
+
+
 def _return(value: float | None, price: float | None) -> float | None:
     return value / price - 1 if value is not None and price else None
 
 
 def reverse_dcf_first_year_growth(valuation: dict[str, Any]) -> float | None:
-    path = (valuation.get("reverse_dcf") or {}).get("implied_growth_path")
+    rd = valuation.get("reverse_dcf") or {}
+    path = rd.get("implied_growth_path")
     if isinstance(path, dict) and path:
-        return _num(next(iter(path.values())))
+        # a first year that is almost over is held at its base growth: read the first year that moves
+        held = set(rd.get("held_periods") or [])
+        return _num(next((v for k, v in path.items() if k not in held), next(iter(path.values()))))
     if isinstance(path, list) and path:
         return _num(path[0])
     return None
@@ -154,6 +170,12 @@ METRICS: dict[str, Metric] = {
             "Expected return",
             "Probability-weighted value per share / share price - 1",
             lambda v, f: _return(weighted_value(v, f), share_price(v)),
+        ),
+        Metric(
+            "target_return",
+            "Return to price target",
+            "Stage 5 price target (target multiple x forward metric, plus dividends) / share price - 1",
+            lambda v, f: _return(price_target(v), share_price(v)),
         ),
         Metric(
             "base_return",

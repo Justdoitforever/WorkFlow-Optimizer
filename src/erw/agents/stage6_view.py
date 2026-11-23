@@ -56,10 +56,14 @@ def valuation_facts(inh: dict[str, Any]) -> dict[str, Any]:
     fc = inh.get(StageId.FORECAST.key) or {}
     price = sc.share_price(val)
     weighted = sc.weighted_value(val, fc)
+    target = sc.price_target(val)
     return {
         "price": price,
         "weighted": weighted,
         "upside": (weighted / price - 1) if price and weighted else None,
+        "target": target,
+        "target_label": sc.price_target_label(val),
+        "target_upside": (target / price - 1) if price and target else None,
         "cases": {c: sc.case_value(val, c) for c in ("base", "upside", "downside")},
         "rdcf_growth": sc.reverse_dcf_first_year_growth(val),
         "tv_share": sc.terminal_value_share(val),
@@ -76,6 +80,12 @@ def stage_summary(stage: int, inh: dict[str, Any]) -> tuple[str, ClaimType]:
             f"Probability-weighted value {_money(v['weighted'])} per share vs a {_money(v['price'])} price "
             f"({_pct(v['upside'])}); cases: {cases or 'n/a'}."
         )
+        if v["target"] is not None:
+            text = (
+                f"Price target {_money(v['target'])} ({v['target_label'] or 'primary method'}) vs a "
+                f"{_money(v['price'])} price ({_pct(v['target_upside'])}). DCF cross-check: "
+                + text[0].lower()
+            ) + text[1:]
         if v["rdcf_growth"] is not None:
             text += f" The reverse DCF implies first-year growth of {v['rdcf_growth']:.1%}."
         return text, ClaimType.ANALYST_ASSUMPTION
@@ -127,12 +137,20 @@ def report_skeleton(inh: dict[str, Any], company: str) -> str:
     growth = v["rdcf_growth"]
     market = f"Reverse DCF first-year growth {growth:.1%}." if growth is not None else "TODO"
     lines = [
-        f"# {company}: TODO view at {_money(v['price'])}; value ~{_money(v['weighted'])}",
+        f"# {company}: TODO view at {_money(v['price'])}; "
+        + (f"target {_money(v['target'])}" if v["target"] is not None else f"value ~{_money(v['weighted'])}"),
         "",
         "## Summary & view",
         "",
-        f"TODO: your rating or conviction and why. Probability-weighted value {_money(v['weighted'])} is "
-        f"{_pct(v['upside'])} from {_money(v['price'])}.",
+        "TODO: your rating or conviction and why. "
+        + (
+            f"Price target {_money(v['target'])} ({v['target_label'] or 'primary method'}) is "
+            f"{_pct(v['target_upside'])} from {_money(v['price'])}; the probability-weighted DCF value is "
+            f"{_money(v['weighted'])}."
+            if v["target"] is not None
+            else f"Probability-weighted value {_money(v['weighted'])} is {_pct(v['upside'])} from "
+            f"{_money(v['price'])}."
+        ),
         "",
         "## Valuation",
         "",

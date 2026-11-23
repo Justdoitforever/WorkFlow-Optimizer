@@ -47,6 +47,8 @@ class ValuationView(BaseModel):
     football_extra: list[dict[str, Any]] = Field(default_factory=list)
     # dated broker price targets from the uploaded notes: {notes, prices, price_source}
     broker_targets: dict[str, Any] = Field(default_factory=dict)
+    # target multiples the brokers state, by method: {method: {median, n, brokers}}
+    broker_multiples: dict[str, Any] = Field(default_factory=dict)
 
 
 class ValuationStage(StageSpec):

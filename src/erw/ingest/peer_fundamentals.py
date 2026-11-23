@@ -102,9 +102,52 @@ def fundamentals(cf: dict[str, Any], ticker: str = "") -> dict[str, Any] | None:
         "net_margin": ni / r if ni is not None and r else None,
         "roe": ni / ((eq + eq0) / 2 if eq0 else eq) if ni is not None and eq else None,
         "eps": f("eps", end, 1.0),
+        "ebitda": oi + (da or 0.0) if oi is not None else None,
+        "shares": _shares(cf),
         "equity": eq,
         "net_debt": (s("debt") or 0.0) - (s("cash") or 0.0) if s("cash") is not None else None,
         "source": f"SEC XBRL {fact.get('form')} filed {fact.get('filed')} (FY ending {end})",
         "accn": fact.get("accn", ""),
     }
+    return out
+
+
+def _shares(cf: dict[str, Any]) -> float | None:
+    """Latest shares outstanding (millions) from the filing cover page."""
+    facts = (cf.get("facts") or {}).get("dei") or {}
+    rows = ((facts.get("EntityCommonStockSharesOutstanding") or {}).get("units") or {}).get("shares") or []
+    rows = [r for r in rows if r.get("val") and r.get("end")]
+    if not rows:
+        return None
+    r = max(rows, key=lambda x: (x.get("end", ""), x.get("filed", "")))
+    return float(r["val"]) / M
+
+
+def with_trailing_multiples(
+    row: dict[str, Any], price: float | None, price_date: str = "", price_source: str = ""
+) -> dict[str, Any]:
+    """The peer row with trailing multiples at ``price``: P/E on last fiscal year's diluted EPS, EV/EBITDA
+    and EV/Sales on market cap + net debt, P/B on year-end equity. ``priced`` records that a price was
+    looked for, so the row is not fetched again when none is available."""
+    out = {**row, "priced": bool(price)}
+    sh, nd = row.get("shares"), row.get("net_debt")
+    if not price:
+        return out
+    out.update(price=price, price_date=price_date, price_source=price_source)
+    eps = row.get("eps")
+    if eps and eps > 0:
+        out["pe_ttm"] = price / eps
+    if not sh:
+        return out
+    cap = price * sh
+    out["market_cap"] = cap
+    if row.get("equity") and row["equity"] > 0:
+        out["p_b_ttm"] = cap / row["equity"]
+    if nd is not None:
+        ev = cap + nd
+        out["ev"] = ev
+        if row.get("ebitda") and row["ebitda"] > 0:
+            out["ev_ebitda_ttm"] = ev / row["ebitda"]
+        if row.get("revenue"):
+            out["ev_sales_ttm"] = ev / row["revenue"]
     return out

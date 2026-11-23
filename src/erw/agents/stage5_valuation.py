@@ -556,9 +556,15 @@ def bridge_proposals(
     current = dict(inputs.get("bridge") or {})
     old = {(i.get("key"), i.get("period"), i.get("value")) for i in current.get("items") or []}
     new = {(i.get("key"), i.get("period"), i.get("value")) for i in items}
-    if new == old and not dil.get("diluted"):
-        return []
     forecast = ctx.input.inherited.get(StageId.FORECAST.key) or {}
+    base_end = str(((forecast.get("schedules") or {}).get("base") or {}).get("fy_end") or "")
+    # a balance sheet filed since the Stage 4 base year (a 10-Q): cash and debt as of that date
+    bal = sb.latest_balances(cf, cik, base_end) if base_end else {}
+    bal_new = any(abs((val._num(current.get(k)) or 0.0) - v["value"]) > 0.5 for k, v in bal.items()) or (
+        bool(bal) and current.get("balance_date") != next(iter(bal.values()))["period"]
+    )
+    if new == old and not dil.get("diluted") and not bal_new:
+        return []
     sbc = val._num(((forecast.get("schedules") or {}).get("base") or {}).get("sbc"))
     if dil.get("diluted"):
         dil["sbc_dilution"] = sb.sbc_dilution(sbc, price, dil["diluted"])
@@ -587,6 +593,23 @@ def bridge_proposals(
         + "; cash and debt from the Stage 4 base year"
     )
     lines = [f"{i['label']} {i['value']:,.0f}M ({i['period']}, {i['form']})" for i in items]
+    if bal:
+        when = next(iter(bal.values()))
+        for k, v in bal.items():
+            proposed[k] = round(v["value"], 3)
+        if "securities" in bal:
+            proposed["investments"] = round(bal["securities"]["value"], 3)
+        proposed["balance_date"] = when["period"]
+        proposed["balances"] = bal
+        proposed["source"] = (
+            f"SEC XBRL company facts, {when.get('form', '10-Q')} balance sheet at {when['period']} "
+            f"(newer than the Stage 4 base year {base_end})"
+        )
+        lines.insert(
+            0,
+            ", ".join(f"{k} {v['value']:,.0f}M" for k, v in bal.items())
+            + f" at {when['period']} ({when.get('form', '')}), replacing the {base_end} year-end balances",
+        )
     if dil.get("diluted"):
         lines.append(f"diluted shares {dil['diluted']:,.1f}M by the treasury-stock method")
     return [
@@ -619,9 +642,20 @@ def sec_peer(ticker: str) -> dict[str, Any] | None:
     try:
         client = default_client()
         m = client.resolve(ticker)
-        return fundamentals(client.companyfacts(m.cik), ticker) if m else None
+        row = fundamentals(client.companyfacts(m.cik), ticker) if m else None
     except Exception:  # offline or not an SEC filer
         return None
+    if row is None:
+        return None
+    from erw.ingest import market_data as md
+    from erw.ingest.peer_fundamentals import with_trailing_multiples
+
+    try:
+        h = md.price_history(ticker, "1y", "1d")
+    except Exception:  # offline: the row keeps its fundamentals, without multiples
+        h = None
+    h = h or {}
+    return with_trailing_multiples(row, h.get("last"), h.get("last_date", ""), h.get("source", ""))
 
 
 def peer_proposals(
@@ -633,8 +667,10 @@ def peer_proposals(
     tickers = [str(p.get("ticker") or "").upper() for p in business.get("peers") or [] if p.get("ticker")]
     if not tickers or fetch_peer is None:
         return []
-    have = {str(p.get("ticker")).upper(): p.get("fy_end") for p in inputs.get("peer_set") or []}
-    if set(have) == set(tickers) and all(have.values()):
+    current = inputs.get("peer_set") or []
+    have = {str(p.get("ticker")).upper(): p.get("fy_end") for p in current}
+    # rows saved before trailing multiples existed have no "priced" mark: fetch them once more
+    if set(have) == set(tickers) and all(have.values()) and all("priced" in p for p in current):
         return []
     rows, missing = [], []
     for t in tickers:
@@ -653,8 +689,9 @@ def peer_proposals(
             target_path="inputs.peer_set",
             proposed_value=rows,
             rationale=f"Latest annual results for the Stage 2 peers ({', '.join(r['ticker'] for r in rows)}) "
-            "from their own 10-K filings: revenue growth, EBITDA and net margins, ROE, net debt. Forward "
-            "multiples come from the terminal export on this page.",
+            "from their own 10-K filings: revenue growth, EBITDA and net margins, ROE, net debt; trailing "
+            "multiples at the latest share price where one is available. Forward multiples come from the "
+            "terminal export on this page.",
             confidence=0.85,
             claim_type=ClaimType.REPORTED_FACT,
             evidence=[

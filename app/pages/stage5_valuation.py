@@ -1129,7 +1129,13 @@ def comps_view(payload: dict[str, Any]) -> Any:
         html.Tr(
             [
                 html.Td(_peer_label(r), title=r.get("excluded_reason", "")),
-                *[html.Td(_x(r.get(k), u), className="erw-num") for k, _, u in cols],
+                *[
+                    html.Td(
+                        _x(r.get(k), u) + (" (trailing)" if k in (r.get("trailing_cols") or []) else ""),
+                        className="erw-num",
+                    )
+                    for k, _, u in cols
+                ],
                 html.Td("; ".join(x for x in r.get("sources") or [] if x), className="erw-muted"),
             ]
         )
@@ -1206,6 +1212,9 @@ def comps_view(payload: dict[str, Any]) -> Any:
     return html.Div(
         [
             html.Small(f"Forward data: {c.get('source', '')}", className="erw-hint d-block mb-1"),
+            html.Small(c["trailing_note"], className="erw-hint d-block mb-1")
+            if c.get("trailing_note")
+            else None,
             html.Div(
                 dbc.Table([head, html.Tbody(body)], size="sm", className="erw-fin"),
                 className="table-responsive",
@@ -1888,7 +1897,11 @@ def target_evidence(payload: dict[str, Any]) -> Any:
     comps = payload.get("comps") or {}
     stat = (comps.get("stats") or {}).get(pt["method"]) or {}
     if stat.get("median") is not None:
-        rows.append((f"Peer median ({stat.get('n', 0)} peers)", stat["median"]))
+        basis = ", trailing" if stat.get("basis") == "trailing" else ""
+        rows.append((f"Peer median ({stat.get('n', 0)} peers{basis})", stat["median"]))
+    bm = (payload.get("broker_multiples") or {}).get(pt["method"]) or {}
+    for b in bm.get("brokers") or []:
+        rows.append((f"{b.get('broker')} target multiple ({b.get('report_date', '')})", b.get("multiple")))
     fit = (comps.get("fits") or {}).get(pt["method"]) or {}
     if fit.get("implied") is not None:
         rows.append((f"Peer regression on growth (R² {fit.get('r2') or 0:.2f})", fit["implied"]))
@@ -2265,6 +2278,9 @@ def market_blocks(
     bt = broker_targets(history, prices)
     if bt:
         out["broker_targets"] = bt
+    bm = cp.broker_multiples(views)
+    if bm:
+        out["broker_multiples"] = bm
     extra: list[dict[str, Any]] = []
     pts = [
         float(v["price_target"])
@@ -2348,17 +2364,27 @@ def load_market(inherited: dict[str, Any], run_id: str | None, peer_set: Any) ->
     )
 
 
-def with_peer_medians(inputs: dict[str, Any], comps: dict[str, Any] | None) -> dict[str, Any]:
+def with_peer_medians(
+    inputs: dict[str, Any], comps: dict[str, Any] | None, brokers: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """The inputs with the peer median of each multiple (``target.peer_medians``), so a cross-check with no
     typed multiple uses the peers' median and says so. Stored with the inputs: the saved payload then
     recomputes to the same values."""
     stats = (comps or {}).get("stats") or {}
     med = {
-        m: {"median": v.get("median"), "n": v.get("n"), "source": (comps or {}).get("source", "")}
+        m: {
+            "median": v.get("median"),
+            "n": v.get("n"),
+            "basis": v.get("basis", "forward"),
+            "source": (comps or {}).get("source", ""),
+        }
         for m, v in stats.items()
         if isinstance(v, dict) and isinstance(v.get("median"), int | float)
     }
-    return {**inputs, "target": {**(inputs.get("target") or {}), "peer_medians": med}}
+    target = {**(inputs.get("target") or {}), "peer_medians": med}
+    if brokers:
+        target["broker_multiples"] = brokers
+    return {**inputs, "target": target}
 
 
 def broker_targets(
@@ -2429,7 +2455,8 @@ def recompute(
     if not forecast:
         return None, "No approved forecast: approve Stage 4 first."
     comps = (market or {}).get("comps") or payload.get("comps")
-    out = val.compute(forecast, with_peer_medians(inputs_from_form(form, forecast), comps), prev)
+    brokers = (market or {}).get("broker_multiples") or payload.get("broker_multiples")
+    out = val.compute(forecast, with_peer_medians(inputs_from_form(form, forecast), comps, brokers), prev)
     merged = {**payload, **out, **(market or {})}
     fails = sum(c["status"] == "fail" for c in out["checks"])
     msg = (
@@ -2601,7 +2628,9 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         except Exception:  # bridge is optional; never block the calculation on it
             prev = None
         market = load_market(inherited, run_id, form.get("peer_set"))
-        inputs = with_peer_medians(inputs_from_form(form, forecast), market.get("comps"))
+        inputs = with_peer_medians(
+            inputs_from_form(form, forecast), market.get("comps"), market.get("broker_multiples")
+        )
         out = val.compute(forecast, inputs, prev)
         merged = {**payload, **out, **market}
         fails = sum(c["status"] == "fail" for c in out["checks"])
@@ -2616,6 +2645,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Output(payload_id, "value", allow_duplicate=True),
         Output(f"{P}-msg", "children", allow_duplicate=True),
         Output(f"{P}-results", "children", allow_duplicate=True),
+        Output(f"{P}-overrides", "data", allow_duplicate=True),
         *[Input(f"{P}-{i}", prop) for i, prop in FORM_IDS],
         State(payload_id, "value"),
         State(inherited_id, "children"),
@@ -2629,12 +2659,17 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         form = dict(zip(FORM_KEYS, args[: len(FORM_KEYS)], strict=True))
         payload_text, inherited_text, run_id = args[len(FORM_KEYS) :]
         if not run_id or payload_text is None:
-            return no_update, no_update, no_update
+            return no_update, no_update, no_update, no_update
         try:
             if workflow().status(run_id, STAGE) != "draft":
-                return no_update, "Not a draft: start a new draft to change the valuation.", no_update
+                return (
+                    no_update,
+                    "Not a draft: start a new draft to change the valuation.",
+                    no_update,
+                    no_update,
+                )
         except Exception:  # noqa: BLE001 - no run or stage yet: nothing to recompute
-            return no_update, no_update, no_update
+            return no_update, no_update, no_update, no_update
         inherited = load(inherited_text)
         forecast = inherited.get(StageId.FORECAST.key) or {}
         ticker = ((inherited.get(StageId.BRIEF.key) or {}).get("company") or {}).get("ticker", "")
@@ -2647,10 +2682,19 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             market = load_market(inherited, run_id, form.get("peer_set"))
             merged, msg = recompute(form, payload, forecast, prev, market)
         except Exception as exc:  # noqa: BLE001 - half-typed inputs: show, don't crash
-            return no_update, f"Not updated: {exc}", no_update
+            return no_update, f"Not updated: {exc}", no_update, no_update
         if merged is None:
-            return no_update, msg, results(payload) if payload.get("results") else no_update
-        return json.dumps(merged, indent=2, default=str), msg, results(merged)
+            return no_update, msg, results(payload) if payload.get("results") else no_update, no_update
+        # a check that starts or stops failing needs its row in the override table now, not after the
+        # next full render; rows are only replaced when the list of checks changes, so typing is safe
+        rows = override_rows(merged)
+        same = [r["check"] for r in rows] == [r.get("check") for r in form.get("overrides") or []]
+        return (
+            json.dumps(merged, indent=2, default=str),
+            msg,
+            results(merged),
+            no_update if same else rows,
+        )
 
     @app.callback(
         Output({"type": SL, "key": ALL}, "value"),

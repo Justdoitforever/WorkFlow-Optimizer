@@ -172,7 +172,9 @@ class ReportData:
     @property
     def target(self) -> float | None:
         t = self.view.get("price_target")
-        return float(t) if isinstance(t, (int, float)) else None
+        if isinstance(t, (int, float)):
+            return float(t)
+        return sc.price_target(self.valuation)  # the approved Stage 5 target until the report sets its own
 
     # ------------------------------------------------------------------ segments
     def axes(self) -> list[Axis]:

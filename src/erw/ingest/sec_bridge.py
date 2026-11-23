@@ -282,3 +282,28 @@ def sbc_dilution(sbc_musd: float | None, price: float | None, diluted_shares: fl
     if not sbc_musd or not price or not diluted_shares:
         return None
     return sbc_musd / (price * diluted_shares)
+
+
+# the Stage 3 balance-sheet lines the bridge starts from, with the same tags in the same order
+BALANCE_KEYS = ("cash", "securities", "debt")
+
+
+def latest_balances(cf: dict[str, Any], cik: str = "", after: str = "") -> dict[str, dict[str, Any]]:
+    """Cash, marketable securities and debt ($M) at the company's latest balance sheet (10-K or 10-Q),
+    each with its source, when that balance sheet is later than ``after`` (the Stage 4 base year end).
+    Empty when the base year is still the latest balance sheet. Only values dated at that balance sheet
+    are returned, so an old tag never stands in for a missing new one."""
+    from erw.ingest import xbrl
+
+    ref = balance_date(cf)
+    if not ref or (after and ref[:10] <= after[:10]):
+        return {}
+    cik = cik or str(cf.get("cik") or "")
+    tags = {c[0]: tuple(c[2]) for c in xbrl.LINE_ITEMS if c[0] in BALANCE_KEYS}
+    out: dict[str, dict[str, Any]] = {}
+    for key in BALANCE_KEYS:
+        r = latest(cf, tags.get(key, ()))
+        if r is None or str(r.get("end", ""))[:10] != ref[:10]:
+            continue
+        out[key] = {"value": float(r["val"]) / 1e6, **_source(r, cik)}
+    return out

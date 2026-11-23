@@ -345,21 +345,32 @@ def case_paths(forecast: dict[str, Any]) -> dict[str, CasePath]:
 
 
 def reproject(
-    forecast: dict[str, Any], case: str, growth_scale: float = 1.0, margin_shift: float = 0.0
+    forecast: dict[str, Any],
+    case: str,
+    growth_scale: float = 1.0,
+    margin_shift: float = 0.0,
+    hold_years: int = 0,
 ) -> CasePath | None:
-    """The case's path with revenue growth scaled and the operating margin shifted (decimal points)."""
+    """The case's path with revenue growth scaled and the operating margin shifted (decimal points).
+    The first ``hold_years`` years keep their own growth (a fiscal year that is almost over)."""
     base = (forecast.get("schedules") or {}).get("base")
     by_case = fc._drivers_by_case(forecast.get("assumptions") or []) if forecast.get("assumptions") else {}
     drivers = by_case.get(case)
     if base and drivers and fc.can_project(base, drivers):
-        d = fc.shift_margin(fc.scale_growth(drivers, growth_scale), margin_shift)
+        scaled = fc.scale_growth(drivers, growth_scale)
+        if hold_years:
+            for key, vals in drivers.items():
+                if key == "revenue_growth" or key.startswith("seg:"):
+                    for per in list(vals)[:hold_years]:
+                        scaled[key][per] = vals[per]
+        d = fc.shift_margin(scaled, margin_shift)
         return _engine_path(fc.project(base, d, fc.settings_of(forecast)), d)
     path = case_paths(forecast).get(case)
     if path is None or path.base_revenue is None:
         return None
     rev, prev = [], path.base_revenue
-    for g in path.growth:
-        prev = prev * (1 + g * growth_scale)
+    for i, g in enumerate(path.growth):
+        prev = prev * (1 + g * (1.0 if i < hold_years else growth_scale))
         rev.append(prev)
     ratio = [n / o if o else 1.0 for n, o in zip(rev, path.revenue, strict=True)]
     tax = path.tax or [0.0] * len(rev)
@@ -636,8 +647,16 @@ def reverse_dcf(forecast: dict[str, Any], inp: dict[str, Any]) -> dict[str, Any]
     if not price or base is None:
         return {"note": "Needs a share price and a base case."}
 
+    # a first forecast year that is mostly over cannot grow at a different rate any more: hold it
+    hold = 0
+    end0 = _date(((forecast.get("schedules") or {}).get("base") or {}).get("fy_end"))
+    vd = _date(inp.get("valuation_date")) or date.today()
+    if end0 is not None and len(base.periods) > 1:
+        elapsed = (vd - end0).days / 365.25
+        hold = 1 if ELAPSED_YEAR <= elapsed < 1.5 else 0
+
     def value_at(k: float) -> float | None:
-        p = reproject(forecast, "base", growth_scale=k)
+        p = reproject(forecast, "base", growth_scale=k, hold_years=hold)
         return base_value(_with_path(forecast, "base", p), inp) if p else None
 
     lo, hi = -3.0, 4.0
@@ -657,20 +676,27 @@ def reverse_dcf(forecast: dict[str, Any], inp: dict[str, Any]) -> dict[str, Any]
             break
         lo, hi = (mid, hi) if v < price else (lo, mid)
     k = (lo + hi) / 2
-    implied = reproject(forecast, "base", growth_scale=k)
+    implied = reproject(forecast, "base", growth_scale=k, hold_years=hold)
     assert implied is not None
     path = dict(zip(implied.periods, [round(g, 4) for g in implied.growth], strict=True))
-    first = next(iter(path.values()))
+    first = list(path.values())[hold]
+    held = (
+        f" {implied.periods[0]} is {min(elapsed, 1.0):.0%} over at the valuation date, so it keeps its "
+        "base-case growth."
+        if hold
+        else ""
+    )
     return {
         "price": price,
         "method": "dcf_perpetuity",
         "implied_growth_scale_vs_base": round(k, 3),
         "implied_growth_path": path,
+        "held_periods": list(implied.periods[:hold]),
         "base_growth_path": dict(zip(base.periods, [round(g, 4) for g in base.growth], strict=True)),
         "implied_final_year_revenue_musd": round(implied.revenue[-1]),
-        "reading": f"At {price:,.2f} the market implies {implied.periods[0]} revenue growth of {first:+.1%} "
-        f"(base case {base.growth[0]:+.1%}): the base-case growth path scaled by {k:.2f}x, holding "
-        "base-case margins and the discount rate.",
+        "reading": f"At {price:,.2f} the market implies {implied.periods[hold]} revenue growth of "
+        f"{first:+.1%} (base case {base.growth[hold]:+.1%}): the base-case growth path scaled by {k:.2f}x, "
+        f"holding base-case margins and the discount rate.{held}",
     }
 
 
@@ -808,6 +834,33 @@ def consistency_checks(
     return out
 
 
+def case_order(result: dict[str, Any], pt: dict[str, Any]) -> tuple[bool, str] | None:
+    """(upside >= base >= downside, what was compared) on each case's price target, else its blended value.
+    None with fewer than two of the three cases. A bull case below base usually means only the base case
+    was edited at Stage 4 and the other cases still hold their starting assumptions."""
+    pt_cases = pt.get("cases") or {}
+    vals: dict[str, float] = {}
+    for c in ("upside", "base", "downside"):
+        t = (pt_cases.get(c) or {}).get("target")
+        v = t if t is not None else (result["cases"].get(c) or {}).get("blended")
+        if isinstance(v, int | float):
+            vals[c] = float(v)
+    if "base" not in vals or len(vals) < 2:
+        return None
+    ok = vals.get("upside", vals["base"]) >= vals["base"] >= vals.get("downside", vals["base"])
+    shown = ", ".join(
+        f"{n} {vals[c]:,.2f}"
+        for c, n in (("upside", "bull"), ("base", "base"), ("downside", "bear"))
+        if c in vals
+    )
+    return ok, shown + (
+        "."
+        if ok
+        else ". The cases are out of order: check that the upside and downside assumptions at Stage 4 were "
+        "updated along with the base case."
+    )
+
+
 def checks(result: dict[str, Any], inp: dict[str, Any], forecast: dict[str, Any]) -> list[dict[str, Any]]:
     ov = {str(k): str(v) for k, v in (inp.get("check_overrides") or {}).items()}
     rates = result["rates"]
@@ -874,6 +927,9 @@ def checks(result: dict[str, Any], inp: dict[str, Any], forecast: dict[str, Any]
                 ov,
             )
         )
+    order = case_order(result, pt)
+    if order:
+        out.append(_check("Bull case above base, base above bear", order[0], order[1], ov))
     if pt.get("method") and pt.get("multiple") is not None:
         out.append(
             _check(
@@ -1013,6 +1069,7 @@ def bridge_steps(
 
 
 # ------------------------------------------------------------------ broker-style price target
+ELAPSED_YEAR = 0.75  # share of the first forecast year gone at which the reverse DCF stops flexing it
 MIN_PEERS_FOR_MEDIAN = 3  # fewer peers with a multiple: the median is shown, never used automatically
 
 
@@ -1124,8 +1181,25 @@ def price_target_block(
             x = _num((t.get("cross_multiples") or {}).get(m))
             pm = medians.get(m) or {}
             n_peers = int(_num(pm.get("n")) or 0)
+            bm = (t.get("broker_multiples") or {}).get(m) or {}
+            forward = pm.get("basis", "forward") != "trailing"
             if x is not None:
                 row["multiple_source"] = "entered"
+            elif _num(bm.get("median")) and not (
+                forward and _num(pm.get("median")) and n_peers >= MIN_PEERS_FOR_MEDIAN
+            ):
+                # no usable forward peer median: the multiple the brokers put on the same metric
+                x = _num(bm.get("median"))
+                row["multiple_source"] = "broker median"
+                names = ", ".join(
+                    f"{b.get('broker')} {b.get('multiple'):.1f}x" for b in (bm.get("brokers") or [])[:4]
+                )
+                row["note"] = (
+                    f"{x:.1f}x: median of the brokers' target multiples ({names}). Type one to replace it."
+                )
+            elif not forward and _num(pm.get("median")):
+                row["peer_median"] = _num(pm.get("median"))
+                row["peer_median_trailing"] = True
             elif _num(pm.get("median")) and n_peers >= MIN_PEERS_FOR_MEDIAN:
                 x = _num(pm.get("median"))
                 row["multiple_source"] = "peer median"
@@ -1142,7 +1216,10 @@ def price_target_block(
                 )
             else:
                 row["note"] = (
-                    f"Enter a multiple for this cross-check (only {n_peers} peers have one, median "
+                    f"Enter a multiple for this cross-check (the peer median {row['peer_median']:.1f}x is on "
+                    "trailing results: shown, not applied to a forward metric)."
+                    if row.get("peer_median_trailing")
+                    else f"Enter a multiple for this cross-check (only {n_peers} peers have one, median "
                     f"{row['peer_median']:.1f}x: too few to use automatically)."
                     if row.get("peer_median")
                     else "Enter a multiple for this cross-check (no peer multiples to take a median from)."
@@ -1258,6 +1335,7 @@ def compute(
         "diluted_shares_m": {
             "value": _num(inp["bridge"].get("diluted_shares")),
             "source": inp["bridge"].get("source", ""),
+            "unit": "m",
         },
         "cost_of_equity": round(rates["cost_of_equity"], 4),
         "after_tax_cost_of_debt": round(rates["after_tax_cost_of_debt"], 4),
@@ -1269,8 +1347,13 @@ def compute(
         "net_cash_musd": {
             "value": items["cash"] - items["debt"] - items["leases"],
             "source": inp["bridge"].get("source", ""),
+            "unit": "usd_m",
         },
-        "equity_investments_musd": {"value": items["investments"], "source": inp["bridge"].get("source", "")},
+        "equity_investments_musd": {
+            "value": items["investments"],
+            "source": inp["bridge"].get("source", ""),
+            "unit": "usd_m",
+        },
     }
     methods, ff = [], []
     for case, c in result["cases"].items():

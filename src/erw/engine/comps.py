@@ -14,6 +14,7 @@ export's forward estimates and prices (``erw.ingest.terminal_export``), and retu
 
 from __future__ import annotations
 
+import re
 from datetime import date
 from statistics import mean, median
 from typing import Any
@@ -32,6 +33,55 @@ MULTIPLE_COLS: dict[str, tuple[str, str, str]] = {
     "p_b": ("p_b", "roe", "Return on equity"),
     "p_ffo": ("p_ffo_ntm", "revenue_growth", "Revenue growth FY1 to FY2"),
 }
+
+
+# forward column -> the trailing one built from the share price and the last 10-K
+TRAILING = {
+    "pe_ntm": "pe_ttm",
+    "ev_ebitda_ntm": "ev_ebitda_ttm",
+    "ev_sales_ntm": "ev_sales_ttm",
+    "p_b": "p_b_ttm",
+}
+
+# how brokers write the method behind a price target, most specific first
+BROKER_METHOD_WORDS: list[tuple[str, tuple[str, ...]]] = [
+    ("ev_ebitda", ("ev/ebitda", "ebitda")),
+    ("ev_fcf", ("ev/fcf", "fcf", "free cash flow")),
+    ("ev_sales", ("ev/sales", "ev/revenue", "ev/s", "sales", "revenue")),
+    ("ev_ebit", ("ev/ebit", "ebit")),
+    ("p_ffo", ("p/affo", "p/ffo", "affo", "ffo")),
+    ("p_b", ("p/tbv", "p/b", "book")),
+    ("pe", ("p/e", "pe ", "eps", "earnings")),
+]
+_X = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d+)?)\s?x\b", re.I)
+
+
+def broker_multiples(views: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """Target multiples the brokers state for their price targets, by method: {method: {median, n,
+    brokers: [{broker, multiple, report_date, text}]}}. Read from each view's ``valuation_method`` text
+    ("7x CY27 EV/FCF"); a view without a multiple and a recognised method is left out."""
+    found: dict[str, list[dict[str, Any]]] = {}
+    for v in views or []:
+        text = str((v or {}).get("valuation_method") or "")
+        if not text or v.get("peer") or v.get("source_kind") == "aggregator":
+            continue
+        m = _X.search(text)
+        low = text.lower()
+        method = next((k for k, words in BROKER_METHOD_WORDS if any(w in low for w in words)), None)
+        if not m or not method:
+            continue
+        found.setdefault(method, []).append(
+            {
+                "broker": v.get("broker", ""),
+                "multiple": float(m.group(1)),
+                "report_date": v.get("report_date", ""),
+                "text": text[:160],
+            }
+        )
+    return {
+        k: {"median": median([b["multiple"] for b in rows]), "n": len(rows), "brokers": rows}
+        for k, rows in found.items()
+    }
 
 
 def _quart(v: list[float]) -> tuple[float, float]:
@@ -115,10 +165,20 @@ def build(
     cx = company_x(forecast)
     stats: dict[str, Any] = {}
     fits: dict[str, Any] = {}
+    trailing_used = False
     for m, (col, xk, xl) in MULTIPLE_COLS.items():
+        basis = "forward"
+        if not any(isinstance(r.get(col), int | float) for r in rows) and col in TRAILING:
+            # no forward multiple for anyone: fall back to trailing, never mix the two in one column
+            for r in rows:
+                if isinstance(r.get(TRAILING[col]), int | float):
+                    r[col] = r[TRAILING[col]]
+                    r.setdefault("trailing_cols", []).append(col)
+                    basis = "trailing"
         vals = [float(r[col]) for r in used if isinstance(r.get(col), int | float) and r[col] > 0]
         if not vals:
             continue
+        trailing_used = trailing_used or basis == "trailing"
         p25, p75 = _quart(vals)
         stats[m] = {
             "median": median(vals),
@@ -127,6 +187,7 @@ def build(
             "p75": p75,
             "n": len(vals),
             "column": col,
+            "basis": basis,
         }
         pts = [
             (float(r[xk]), float(r[col]))
@@ -150,6 +211,12 @@ def build(
         "fits": fits,
         "company": {"ticker": ticker.upper(), **cx},
         "source": label or "SEC filings (trailing; import a terminal export for forward multiples)",
+        "trailing_note": (
+            "Multiples marked trailing use the latest share price and the last fiscal year's results "
+            "(10-K), because no forward estimate is loaded for them."
+            if trailing_used
+            else ""
+        ),
         "as_of": term.get("as_of", ""),
     }
 

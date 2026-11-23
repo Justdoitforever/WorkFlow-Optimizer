@@ -34,8 +34,16 @@ LABELS = {
     "dpo": "Payable days",
     "debt_rate": "Interest rate on debt",
 }
-DAYS = {"dso", "dio", "dpo"}
 TOP = 5
+# Stage 4 driver kind (erw.engine.model3.DriverSpec.kind) -> how the value is written
+UNIT_OF_KIND = {"days": "days", "money": "usd_m", "price": "usd"}
+
+
+def _unit(driver: str, base: dict[str, Any]) -> str:
+    """pct for growth, margins, rates and payouts; days; usd_m for $M amounts; usd for a per-share price."""
+    from erw.engine import model3
+
+    return UNIT_OF_KIND.get(model3.spec(driver, base).kind, "pct")
 
 
 def _avg(values: dict[str, Any] | None) -> float | None:
@@ -65,7 +73,7 @@ def named_drivers(forecast: dict[str, Any], case: str) -> list[dict[str, Any]]:
         mine, theirs = _avg(vals), _avg(rows.get(("base", d)))
         if mine is None or theirs is None or abs(mine - theirs) < 1e-9:
             continue
-        unit = "days" if d in DAYS else "pct"
+        unit = _unit(d, base)
         diff = mine - theirs
         out.append(
             {
@@ -75,7 +83,8 @@ def named_drivers(forecast: dict[str, Any], case: str) -> list[dict[str, Any]]:
                 "base": theirs,
                 "diff": diff,
                 "unit": unit,
-                "weight": abs(diff) / (abs(theirs) if unit == "days" and theirs else 0.05),
+                # 1pp of a ratio weighs like a 1% change of a level (days, $M, $ per share)
+                "weight": abs(diff) / 0.05 if unit == "pct" else abs(diff) / (abs(theirs) or 1.0) / 0.05,
                 "source": "Stage 4 forecast",
             }
         )
@@ -118,7 +127,12 @@ def fmt_driver(d: dict[str, Any]) -> str:
     if u == "days":
         return f"{d['label']} {d['value']:.0f} ({d['diff']:+.0f} days vs base)"
     rel = d["diff"] / d["base"] if d.get("base") else None
-    return f"{d['label']} {d['value']:,.4g}" + (f" ({rel:+.0%} vs base)" if rel is not None else "")
+    tail = f" ({rel:+.0%} vs base)" if rel is not None else ""
+    if u == "usd":
+        return f"{d['label']} ${d['value']:,.2f}{tail}"
+    if u == "usd_m":
+        return f"{d['label']} ${d['value']:,.0f}M{tail}"
+    return f"{d['label']} {d['value']:,.4g}{tail}"
 
 
 def build(
