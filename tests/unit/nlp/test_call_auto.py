@@ -449,6 +449,30 @@ def test_edgar_refusing_the_filing_pages_is_reported_as_unreachable_not_as_no_fi
     assert "No earnings release found" not in st["msg"]
 
 
+def test_exhibits_refused_while_the_index_is_served_is_unreachable_too(run, session_factory, tmp_path):
+    """The filing index can come from the cache (or be served) while every exhibit is refused. That is
+    still "could not read": it must not turn into "the filing has no readable exhibit" and from there
+    into "the company furnishes no results 8-K"."""
+
+    def fetch(url: str, headers: dict[str, str]) -> bytes:
+        if "submissions" in url:
+            return json.dumps(SUBMISSIONS).encode()
+        if url.endswith("-index.htm"):
+            accession = next(a for a in RELEASES if a.replace("-", "") in url)
+            return index_html(accession).encode()
+        raise SecError(f"SEC returned HTTP 403 for {url} (SEC wants ERW_SEC_USER_AGENT with a contact email)")
+
+    client = SecClient("no contact", tmp_path / "cache", min_interval=0, fetch=fetch)
+    ref = er.result_filings(SUBMISSIONS, 1)[0]
+    with pytest.raises(SecError):
+        er.material(client, CIK, ref, "Northwind Foods")
+    with pytest.raises(SecError):
+        er.latest(client, CIK, SUBMISSIONS)
+    st = job(run, session_factory, tmp_path, client)
+    assert "could not be read" in st["msg"] and "403" in st["msg"]
+    assert "No earnings release found" not in st["msg"]
+
+
 def test_extreme_passages_are_the_companys_and_questions_are_listed_apart():
     mat = er.Material(
         er.TRANSCRIPT, "2026-09-25", "Northwind call", [er.Part("Call transcript", er.TRANSCRIPT, CALL)]

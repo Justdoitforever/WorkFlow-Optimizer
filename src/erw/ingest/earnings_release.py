@@ -333,15 +333,21 @@ def _get(client: SecClient, cik: str, accession: str, name: str) -> str:
 
 
 def material(client: SecClient, cik: str, ref: ReleaseRef, company: str = "") -> Material | None:
-    """The prose of one results 8-K, or None when it has no readable exhibit."""
+    """The prose of one results 8-K, or None when it has no readable exhibit.
+
+    Raises :class:`SecError` when nothing was read because EDGAR refused or could not serve an exhibit
+    (the index may come from the cache while the exhibits are refused): "could not read" must never be
+    reported as "the filing has no readable exhibit"."""
     index = _get(client, cik, ref.accession, f"{ref.accession}-index.htm")
     parts: list[Part] = []
+    refused: SecError | None = None
     for ex in exhibits(index):
         if ex.size > MAX_EXHIBIT_BYTES or len(parts) >= MAX_EXHIBITS:
             continue
         try:
             raw = _get(client, cik, ref.accession, ex.name)
-        except SecError:
+        except SecError as exc:
+            refused = exc
             continue
         text = prose(raw) if ex.name.lower().endswith((".htm", ".html")) else raw
         if len(text.split()) < 60:
@@ -349,6 +355,8 @@ def material(client: SecClient, cik: str, ref: ReleaseRef, company: str = "") ->
         kind, label = exhibit_kind(ex, text)
         parts.append(Part(label=label, kind=kind, text=text, url=filing_url(cik, ref.accession, ex.name)))
     if not parts:
+        if refused is not None:
+            raise refused
         return None
     rank = {TRANSCRIPT: 0, REMARKS: 1, RELEASE: 2}
     kind = min((p.kind for p in parts), key=lambda k: rank[k])

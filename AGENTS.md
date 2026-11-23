@@ -19,6 +19,13 @@ excluded."*
   proposed only when it fits the run's company and industry (no ARR for a bank, no loan book for a
   software company; a note about another company is context, not the company's own numbers). Anything
   left out is listed with the reason, and the analyst can override it.
+- **A source that cannot be read is reported, never guessed around.** The owner's rule: *"make sure that
+  such issues will never result in the usage of false or wrong data"* (in a test run without the SEC
+  contact, "ARR" in a broker note became the peer Armour Residential REIT). When SEC EDGAR, a price source
+  or a document cannot be read, the code proposes nothing for that item and says so, naming the source and
+  the error. It never falls back to a weaker match that can produce a wrong fact, and never turns "could
+  not check" into a statement about the company ("not listed", "files no 8-K", "does not report it").
+  Every fallback path needs a test that feeds it the failure and asserts no fact comes out.
 - **US equities for now.** Build for SEC filers (EDGAR, XBRL, US GAAP, USD). Non-US documents may be used
   to test general logic (duplicates, classification, company matching), but don't add non-US data sources.
 
@@ -60,6 +67,18 @@ $env:ERW_PORT = "8061"; $env:ERW_DEBUG = "0"; uv run python -m app
 ```
 
 Stop that server when you are done. The copy lives in your worktree's `data/` (ignored by git).
+
+A worktree has no `.env`, so a test server sends SEC no contact and `www.sec.gov` answers 403 (ticker
+list, filing pages, 8-K exhibits), which makes Stage 2 peers and the earnings-release reader behave
+unlike the live site. The owner allows test servers to use the SEC contact from the main checkout's
+`.env` (it goes to the SEC only, as on the live server). Load it into the environment before starting the
+server, without printing it:
+
+```powershell
+$env:ERW_SEC_USER_AGENT = ((Get-Content C:\Users\rz648\WorkFlow-Optimizer\.env | Where-Object { $_ -match '^ERW_SEC_USER_AGENT=' } | Select-Object -First 1) -replace '^ERW_SEC_USER_AGENT=', '').Trim('"').Trim("'")
+```
+
+Never print that value, write it to a file, or send it anywhere but SEC EDGAR.
 
 ## Live server
 

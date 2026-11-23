@@ -157,3 +157,20 @@ def test_history_agent_fills_missing_balance_sheet_years_only(client):
     assert "at 2026-01-25" not in ta_ends
     assert {"at 2022-01-30", "at 2023-01-29", "at 2024-01-28", "at 2025-01-26"} <= ta_ends
     assert not any(r["period"] == "FY 2025-01-27..2026-01-25" for r in rows["revenue"])
+
+
+def test_history_agent_says_when_sec_cannot_be_read(tmp_path):
+    """No proposals because EDGAR refused is not the same as "SEC holds nothing for this company": the
+    agent proposes nothing (it never fills in from elsewhere) and leaves a note that says why."""
+    from erw.domain.models import StageInput
+    from erw.ingest.sec import SecError
+
+    def fetch(url: str, headers: dict[str, str]) -> bytes:
+        raise SecError(f"SEC returned HTTP 403 for {url}")
+
+    client = SecClient(user_agent="t", cache_dir=tmp_path, min_interval=0, fetch=fetch)
+    inp = StageInput(inherited={"brief": {"company": {"ticker": "NVDA", "cik": "0001045810"}}})
+    ctx = AgentContext("r", StageId.HISTORY, inp, {})
+    assert HistoryAgent(client).propose(ctx) == []
+    assert len(ctx.notes) == 1
+    assert "could not be read" in ctx.notes[0] and "403" in ctx.notes[0]

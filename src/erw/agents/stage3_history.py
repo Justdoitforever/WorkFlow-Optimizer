@@ -71,7 +71,12 @@ class HistoryAgent:
             # 5 years and 8 quarters: enough for quarterly YoY and LTM in the statement tabs
             companyfacts = client.companyfacts(cik)
             facts = extract(companyfacts, years=5, quarters=8)
-        except SecError:
+        except SecError as exc:
+            # no proposals because SEC could not be read is not "SEC holds nothing": say which it is
+            ctx.notes.append(
+                f"SEC EDGAR could not be read ({exc}), so no reported figures were proposed. Nothing was "
+                "filled in from another source; run the agent again when EDGAR answers."
+            )
             return []
         current = list((ctx.current_payload or {}).get("facts", []))
         already = {(r.get("line_item"), r.get("period")) for r in current}
