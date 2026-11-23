@@ -509,7 +509,7 @@ def claim_items(view: dict[str, Any], inherited: dict[str, Any], ctx: Context | 
 _LITERAL = re.compile(r"\b(?:Exhibits?|Figures?|Charts?)\s+(\d{1,2})\b")
 
 
-def exhibit_items(view: dict[str, Any], ctx: Context | None) -> list[Item]:
+def exhibit_items(view: dict[str, Any], ctx: Context | None, refs: rn.Refs | None = None) -> list[Item]:
     from erw.exhibits import catalog as excat
     from erw.exhibits import report as exr
 
@@ -571,6 +571,9 @@ def exhibit_items(view: dict[str, Any], ctx: Context | None) -> list[Item]:
             else:
                 if not exr.title(e, b).strip():
                     add("no_title", "Has no title")
+                other = _other_headline(exr.title(e, b), view, refs)
+                if other:
+                    add("headline", other)
                 if not (b.source or "").strip():
                     add("no_source", "Has no source line")
                 if ctx.current_data is not None:
@@ -591,6 +594,25 @@ def exhibit_items(view: dict[str, Any], ctx: Context | None) -> list[Item]:
         if len(out) == n0:
             out.append(Item("exhibits.ok", "exhibits", PASS, exr.chart_name(e), where, "exhibits"))
     return out
+
+
+def _other_headline(title: str, view: dict[str, Any], refs: rn.Refs | None) -> str:
+    """Warning text when an exhibit's title leads with a value per share (or its upside) that is an
+    approved figure but not the report's price target: the reader sees two different targets."""
+    target = _num(view.get("price_target")) if not isinstance(view.get("price_target"), dict) else None
+    if refs is None or target is None or not title:
+        return ""
+    for f in rn.scan(title, refs):
+        if f.status != rn.MATCH or f.expected_value is None:
+            continue
+        if f.metric == "value_per_share" and not _close(f.expected_value, target):
+            if re.search(r"\b(?:bull|bear|base|upside|downside|case|range|low|high)\b", title, re.I):
+                continue  # a scenario or a range is meant to differ from the target
+            return (
+                f"Its title leads with {f.text} ({f.source.replace('Stage 5 valuation ', '').strip('()')}), "
+                f"but the report's price target is {_money(target)}: retitle it or say which is the target"
+            )
+    return ""
 
 
 # ------------------------------------------------------------------------------------ 5. freshness
@@ -723,7 +745,7 @@ def run(view: dict[str, Any], inherited: dict[str, Any], ctx: Context | None = N
     rep.items += numbers
     rep.items += consistency_items(view, inherited, refs)
     rep.items += claim_items(view, inherited, ctx)
-    rep.items += exhibit_items(view, ctx)
+    rep.items += exhibit_items(view, ctx, refs)
     if ctx is not None:
         rep.items += freshness_items(view, inherited, ctx, numbers)
     else:

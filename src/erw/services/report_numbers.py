@@ -659,8 +659,15 @@ def cases_in(text: str) -> list[tuple[int, int, str]]:
     return sorted((m.start(), m.end(), case) for case, rx in _CASE for m in rx.finditer(text))
 
 
+# a sentence that carries on about the subject of the one before ("Two value the shares on ...")
+_ANAPHOR = re.compile(
+    r"^\W*(?:one|two|three|four|five|six|both|another|others?|some|most|several|each|they|their|the "
+    r"(?:other|others|rest|first|second|third|latter|former|remaining|same))\b",
+    re.I,
+)
+_BARE_CASE = re.compile(r"\b(base|upside|downside|bull|bear)\b", re.I)
 _EXTERNAL = re.compile(
-    r"\b(?:consensus|street|sell-side|analysts?(?:'|’)? (?:expect|estimate|forecast)\w*|guidance|guided"
+    r"\b(?:consensus|street|sell-side|brokers?|analysts?|research notes?|guidance|guided"
     r"|guides?|outlook|management(?:'s|’s)? (?:target|goal|expect\w*)|peers?|competitors?|comps|industry"
     r"|sector"
     r"|market size|TAM|addressable|adjusted|non-GAAP|pro forma|organic|constant[- ]currency|S&P|index"
@@ -975,10 +982,15 @@ def scan_prose(text: str, refs: Refs, offset: int = 0) -> list[Finding]:
         pieces.append((pos, m.start()))
         pos = m.end()
     pieces.append((pos, len(text)))
+    prev_external: re.Match[str] | None = None
     for a, b in pieces:
         sent = text[a:b]
         toks = tokens(sent)
         if not toks:
+            if sent.strip():
+                prev_external = _EXTERNAL.search(sent) or (
+                    refs.external.search(sent) if refs.external else None
+                )
             continue
         mentions = _mentions(sent, refs)
         ps = periods(sent)
@@ -986,6 +998,24 @@ def scan_prose(text: str, refs: Refs, offset: int = 0) -> list[Finding]:
         breaks = [m.start() for m in _SPLIT.finditer(sent)]
         bounds = [0, *breaks, len(sent)]
         external = _EXTERNAL.search(sent) or (refs.external.search(sent) if refs.external else None)
+        # "Brokers disagree. Two value the shares on a DCF with a 12% WACC": still about the brokers
+        if external is None and prev_external is not None and _ANAPHOR.match(sent):
+            external = prev_external
+        prev_external = external
+        weights_list = any("probability" in keys for _, _, keys in mentions)
+        if weights_list:
+            # "case weights base 50%, upside 25%, downside 25%": the cases, not the upside to a target
+            mentions = [m for m in mentions if m[2] != ["upside"]]
+            names = {"bull": "upside", "bear": "downside"}
+            cs = sorted(
+                {
+                    *cs,
+                    *(
+                        (m.start(), m.end(), names.get(m[1].lower(), m[1].lower()))
+                        for m in _BARE_CASE.finditer(sent)
+                    ),
+                }
+            )
         soft = _HYPOTHETICAL.search(sent) or _NOT_ANNUAL.search(sent) or _QUARTER.search(sent)
         for tok in toks:
             f = Finding(UNVERIFIED, tok.start, tok.end, tok.text, sent.strip())
@@ -996,7 +1026,8 @@ def scan_prose(text: str, refs: Refs, offset: int = 0) -> list[Finding]:
             ]
             if tok.kind == MONEY and tok.scale is None and _PER_SHARE.match(sent[tok.end :]):
                 compat = [c for c in compat if refs.metrics[c[2][0]].kind == PER_SHARE] or compat
-            others = [t.start for t in toks if t is not tok]
+            # (a list of case weights is the exception: every number in it is a weight)
+            others = [] if weights_list and tok.kind == PCT else [t.start for t in toks if t is not tok]
             keys, cost = _nearest(compat, tok.start, tok.end, breaks, others)
             case_hit, case_cost = _nearest(cs, tok.start, tok.end, breaks)
             if (keys is None or cost > 110) and tok.kind == MONEY and tok.scale is None and case_cost < 40:

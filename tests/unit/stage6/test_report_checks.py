@@ -351,6 +351,34 @@ def test_false_positive_rate_on_realistic_text() -> None:
     assert flagged == [], flagged  # 0 false errors on this corpus
 
 
+def test_broker_assumptions_and_case_weights_are_not_errors() -> None:
+    """Two false errors found on the full ADBE report (adbe-dress-rehearsal)."""
+    body = (
+        "Five brokers cover the stock. Two value the shares on free cash flow multiples, one on a DCF "
+        "with a 12% WACC and 2% terminal growth, one on about 8x earnings.\n\n"
+        "Approved forecast: 60 assumption sets; case weights base 50%, upside 25%, downside 25%."
+    )
+    rep = rc.run(
+        {"price_target": 65.0, "sections": [{"id": "s1", "title": "Valuation", "body": body}]}, inherited()
+    )
+    assert rep.errors == [], [i.text for i in rep.errors]
+    passed = [i.found for i in rep.of(rc.PASS) if i.metric == "probability"]
+    assert passed == ["50%", "25%", "25%"]  # read as the case weights, and they match Stage 4
+    # our own WACC in the next paragraph is still checked
+    body += "\n\nWe use a WACC of 12% ourselves."
+    rep = rc.run({"sections": [{"id": "s1", "title": "Valuation", "body": body}]}, inherited())
+    assert [i.found for i in rep.errors] == ["12%"]
+
+
+def test_exhibit_title_with_another_headline_value_is_flagged() -> None:
+    refs = rn.references(inherited(), {"price_target": 50.0})
+    view = {"price_target": 50.0}
+    text = rc._other_headline("Probability-weighted value $63.53, +59%", view, refs)  # noqa: SLF001
+    assert "$63.53" in text and "$50.00" in text
+    assert rc._other_headline("Bull case $77.42, bear case $46.62", view, refs) == ""  # noqa: SLF001
+    assert rc._other_headline("Probability-weighted value $63.53", {"price_target": 63.5}, refs) == ""  # noqa: SLF001
+
+
 def test_number_tokens_and_periods() -> None:
     toks = {
         t.text: t
