@@ -67,7 +67,9 @@ def test_full_autofill_flow_keeps_review_gates(wf, runs, client):
     props = agent.propose(AgentContext(run.run_id, StageId.HISTORY, cur.input, cur.payload))
     facts = [p for p in props if p.target_path == "facts[]"]
     assert len(facts) >= 10
-    assert all(p.evidence and p.claim_type == ClaimType.REPORTED_FACT for p in props)
+    # every figure is a reported fact; every proposal (the gap audit's checks too) cites its source
+    assert all(p.claim_type == ClaimType.REPORTED_FACT for p in facts)
+    assert all(p.evidence for p in props)
     rev = next(p for p in facts if p.proposed_value[0]["line_item"] == "revenue")
     assert any(e.ref == "0001045810-26-000021" for e in rev.evidence)
     assert any(p.target_path == "flags[]" for p in props)  # EPS restated by the stock split

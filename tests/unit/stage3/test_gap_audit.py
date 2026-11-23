@@ -169,7 +169,7 @@ def test_agent_flags_unreadable_filings_and_proposes_what_it_found(tmp_path):
     props = HistoryAgent(_client(tmp_path, cf)).propose(AgentContext("r", StageId.HISTORY, inp, {}))
     audit = [p for p in props if p.rationale.startswith("Gap audit")]
     flags = [p.proposed_value for p in audit if p.target_path == "flags[]"]
-    assert any(f["severity"] == "high" and "could not be read" in f["title"] for f in flags)
+    assert any(f["severity"] == "medium" and "could not be read" in f["title"] for f in flags)
     rpo = next(p for p in audit if p.target_path == "facts[]")
     assert rpo.proposed_value[0]["line_item"] == "co.segments.filed.RevenueRemainingPerformanceObligation"
     assert rpo.proposed_value[0]["statement"] == "segments" and rpo.evidence

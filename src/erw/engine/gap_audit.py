@@ -129,6 +129,14 @@ def filed_measures(
 
 
 # ------------------------------------------------------------------ footing
+# the lines each check adds up
+CHECK_ITEMS = {
+    "gross_profit": ("revenue", "cogs", "gross_profit"),
+    "pretax": ("operating_income", "other_income", "interest_expense", "pretax_income"),
+    "net_income": ("pretax_income", "income_tax", "net_income"),
+}
+
+
 @dataclass
 class FootingGap:
     check: str  # gross_profit | pretax | net_income

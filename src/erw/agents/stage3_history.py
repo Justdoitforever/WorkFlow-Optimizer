@@ -242,7 +242,7 @@ class HistoryAgent:
         flags = {str(f.get("title")) for f in payload.get("flags", []) if isinstance(f, dict)}
         out: list[Proposal] = []
 
-        def flag(title: str, severity: str, why: str) -> None:
+        def flag(title: str, severity: str, why: str, evidence: list[Evidence]) -> None:
             if title in flags:
                 return
             out.append(
@@ -256,6 +256,7 @@ class HistoryAgent:
                         "source": "gap audit",
                     },
                     rationale=why,
+                    evidence=evidence,
                     claim_type=ClaimType.AI_GENERATED,
                     confidence=0.8,
                 )
@@ -266,10 +267,14 @@ class HistoryAgent:
                 "The company's own statements could not be read from its filings, so only the standard lines "
                 "are shown: no company lines (such as deferred revenue), no revenue or cost split by product "
                 "or service, no segment figures from the 10-K",
-                "high",
+                "medium",  # visible, but the figures shown are right: approving is not blocked
                 "Gap audit: reading the 10-K's statements failed ("
                 + "; ".join(layout_skipped)[:300]
                 + "). Run the agent again once SEC filings can be read; the figures shown are still right.",
+                [
+                    Evidence(source_type="sec", ref="filing request", locator=why[:300])
+                    for why in layout_skipped
+                ],
             )
         fy_ends, quarter_ends = calendar(companyfacts, years=5, quarters=8)
         for m in gaps.filed_measures(companyfacts, rows, _industry(ctx), fy_ends, quarter_ends):
@@ -285,12 +290,20 @@ class HistoryAgent:
                 }
                 for spec in g.fix
             ]
+            evidence = _row_evidence(
+                [
+                    r
+                    for r in rows
+                    if r.get("line_item") in gaps.CHECK_ITEMS[g.check] and r.get("period", "")[:3] == "FY "
+                ]
+            )
             if not fix:
                 years = ", ".join(g.years)
                 flag(
                     f"The income statement does not add up ({g.check.replace('_', ' ')}): {years}",
                     "medium",
                     "Gap audit: " + g.text,
+                    evidence,
                 )
             elif not _applied(fix, lines):
                 out.append(
@@ -299,6 +312,7 @@ class HistoryAgent:
                         target_path="lines[]",
                         proposed_value=fix,
                         rationale="Gap audit: " + g.text,
+                        evidence=evidence,
                         claim_type=ClaimType.AI_GENERATED,
                         confidence=0.75,
                     )
@@ -306,13 +320,36 @@ class HistoryAgent:
         partial = gaps.quarter_only(rows)
         if partial:
             names = "; ".join(f"{label} ({', '.join(ps)})" for label, ps in partial[:8])
+            labels = {label for label, _ in partial}
             flag(
                 f"{len(partial)} line(s) have quarter figures but no full year",
                 "low",
                 f"Gap audit: {names}. Full-year figures come from the 10-K or a broker model; import one so "
                 "these lines can be compared and forecast by year.",
+                _row_evidence([r for r in rows if str(r.get("line_label") or r.get("line_item")) in labels]),
             )
         return out
+
+
+def _row_evidence(rows: list[dict[str, Any]], limit: int = 12) -> list[Evidence]:
+    """Where the figures a finding rests on came from: the filing (form, accession, concept) or the
+    document a figure was imported from."""
+    out: list[Evidence] = []
+    for r in rows[-limit:]:
+        source = str(r.get("source") or "")
+        parts = [p.strip() for p in source.split(";")]
+        head = parts[0].split()
+        filed = len(parts) >= 3 and len(head) >= 2
+        out.append(
+            Evidence(
+                source_type=head[0] if filed else "document",
+                ref=head[1] if filed else source[:200],
+                page=parts[2] if filed else None,
+                locator=f"{parts[1] if filed else r.get('line_item')} {r.get('period')}",
+                quote=f"{r.get('line_label') or r.get('line_item')} {r.get('period')}: {r.get('value')}",
+            )
+        )
+    return out
 
 
 def _industry(ctx: AgentContext) -> str:
