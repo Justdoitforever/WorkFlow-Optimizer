@@ -744,7 +744,7 @@ def export_banner(errors: list[Any]) -> Any:
     return dbc.Alert(
         [
             html.B(f"Exported with {len(errors)} check error{'s' if len(errors) != 1 else ''}. "),
-            f"{first}{more}. Open the Checks tab to fix them.",
+            f"{first}{more}. Open the Checks tab in Stage 6 to fix them.",
         ],
         color="warning",
         className="small py-2 mb-0",

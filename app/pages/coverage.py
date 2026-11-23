@@ -30,6 +30,7 @@ def layout() -> html.Div:
         [
             dcc.Store(id=f"{P}-selected", data=None),
             dcc.Download(id=f"{P}-download"),
+            html.Div(id=f"{P}-dl-msg", className="mb-2"),  # report-check errors in the file just exported
             html.Div(id=f"{P}-body", children=_list_view()),
         ]
     )
@@ -385,6 +386,19 @@ def _quality_line(run: cov.CompletedRun) -> str:
     return rq.summary_line(run.view, inherited, run.run.run_id, data=data) or ""
 
 
+def _check_banner(run: cov.CompletedRun) -> Any:
+    """Warning for an export whose report still has consistency errors (erw.services.report_checks):
+    a completed report can fall out of step when an upstream stage is edited afterwards."""
+    from app.components.report_editor import export_banner
+    from erw.services import report_checks as rc
+
+    inherited = {StageId(s).key: p for s, p in run.payloads.items() if p and StageId(s) != StageId.VIEW}
+    try:
+        return export_banner(rc.run(run.view, inherited).errors)
+    except Exception:  # noqa: BLE001 - a checker fault must never stop a download
+        return ""
+
+
 def _report_data(run: cov.CompletedRun) -> Any:
     """Exhibit data for a completed run (None when the report has no exhibits)."""
     if not (run.view.get("exhibits") or []):
@@ -433,6 +447,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
 
     @app.callback(
         Output(f"{P}-download", "data"),
+        Output(f"{P}-dl-msg", "children"),
         Input({"type": f"{P}-dl", "kind": ALL, "run": ALL, "at": ALL}, "n_clicks"),
         State(f"{P}-selected", "data"),
         prevent_initial_call=True,
@@ -440,13 +455,14 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     def _download(_clicks, ticker):  # type: ignore[no-untyped-def]
         trig = ctx.triggered_id
         if not isinstance(trig, dict) or not ctx.triggered[0].get("value"):
-            return no_update
+            return no_update, no_update
         found = _find(ticker, trig["run"])
         if found is None:
-            return no_update
+            return no_update, no_update
         co, run = found
+        banner = _check_banner(run)  # the same checks as Stage 6: the file downloads, with a warning
         if trig["kind"] == "model":
-            return dcc.send_bytes(master_model_xlsx(co, run), model_filename(co, run))
+            return dcc.send_bytes(master_model_xlsx(co, run), model_filename(co, run)), banner
         if trig["kind"] == "report_pdf":
             meta = (
                 f"{co.name} ({co.ticker}) · completed {run.approved_at:%d %b %Y} · "
@@ -457,8 +473,9 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             return dcc.send_bytes(
                 report_pdf(run.view, co.name, co.ticker, meta, data=_report_data(run)),
                 report_filename(co, run).removesuffix(".md") + ".pdf",
-            )
-        return dict(content=report_markdown(co, run), filename=report_filename(co, run), type="text/markdown")
+            ), banner
+        md = dict(content=report_markdown(co, run), filename=report_filename(co, run), type="text/markdown")
+        return md, banner
 
     @app.callback(
         Output(f"{P}-report-card", "children"),

@@ -262,6 +262,26 @@ def test_errors_block_approval_and_warnings_do_not() -> None:
     assert spec.approval_issues(bad) != issues  # without the approved inputs only the payload rule runs
 
 
+def test_every_blocking_message_lands_on_the_checklist_line() -> None:
+    """The approval checklist files issues by text fragment (ViewStage.checks, first entry): every
+    message blocking() can emit must match one, or it would show under the template line instead."""
+    from erw.domain.stages.base import rule_checklist
+
+    spec, inh = STAGES[StageId.VIEW], inherited()
+    view = report(
+        s1=CLEAN["s1"][1].replace("target of $65", "target of $72").replace("62% upside", "45% upside"),
+        s2=CLEAN["s2"][1]
+        .replace("$1.09bn", "$1.25bn")
+        .replace("See Exhibit 1.", "See Exhibit 4, [[ex_gone]]."),
+    )
+    view["price_target"] = 90.0
+    inh[StageId.VALUATION.key]["scenarios"]["cases"]["base"]["probability"] = 0.6
+    issues = rc.blocking(view, inh)
+    assert len(issues) >= 6
+    first = rule_checklist(spec.checks, issues)[0]
+    assert sorted(first.issues) == sorted(issues), set(issues) - set(first.issues)
+
+
 def test_company_lines_are_matched_under_their_own_labels() -> None:
     inh = inherited(segments=True)
     good = "Cloud Platform revenue was $700m in FY2025 and Devices revenue $300m."
