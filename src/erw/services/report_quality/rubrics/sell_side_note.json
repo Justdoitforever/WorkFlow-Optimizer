@@ -2,7 +2,9 @@
   "id": "sell_side_note",
   "name": "Sell-side note",
   "order": 2,
-  "default_for": ["sell_side"],
+  "default_for": [
+    "sell_side"
+  ],
   "reader": "Clients of a broker reading a company note",
   "source": "Criteria follow the conventions common to the broker notes used as references (front-page call, thesis in bullets, estimates against consensus, price-target method, dated catalysts, risks to the target, sourced exhibits, disclosures). There is no official weighting for a broker note: the points are this workbench's defaults. Edit them here.",
   "categories": [
@@ -12,21 +14,43 @@
       "criteria": [
         {
           "id": "front.call",
-          "points": 5,
+          "points": 4,
           "text": "Rating, price target, current price and upside are on the front page",
-          "checks": [{"check": "front_page", "items": ["rating", "target", "price", "upside"]}]
+          "checks": [
+            {
+              "check": "front_page",
+              "items": [
+                "rating",
+                "target",
+                "price",
+                "upside"
+              ]
+            }
+          ]
         },
         {
           "id": "front.summary",
           "points": 2,
           "text": "The first section gives the call and the reasons in a few lines",
-          "checks": [{"check": "section", "topic": "summary", "min_words": 60}]
+          "checks": [
+            {
+              "check": "section",
+              "topic": "summary",
+              "min_words": 60
+            }
+          ]
         },
         {
           "id": "front.bullets",
           "points": 2,
           "text": "The thesis is set out as bullet points",
-          "checks": [{"check": "bullets", "topic": "summary|thesis", "min": 3}]
+          "checks": [
+            {
+              "check": "bullets",
+              "topic": "summary|thesis",
+              "min": 3
+            }
+          ]
         },
         {
           "id": "front.judgment",
@@ -45,14 +69,24 @@
           "id": "thesis.section",
           "points": 3,
           "text": "A thesis or key-debates section argues the case",
-          "checks": [{"check": "section", "topic": "thesis", "min_words": 150}]
+          "checks": [
+            {
+              "check": "section",
+              "topic": "thesis",
+              "min_words": 150
+            }
+          ]
         },
         {
           "id": "thesis.questions",
           "points": 3,
           "text": "The key questions set in the brief are answered",
           "applies_if": "has_key_questions",
-          "checks": [{"check": "key_questions"}]
+          "checks": [
+            {
+              "check": "key_questions"
+            }
+          ]
         },
         {
           "id": "thesis.variant",
@@ -61,7 +95,10 @@
           "checks": [
             {
               "check": "fields",
-              "keys": {"market_view": "market expectations / consensus", "variant_view": "where we differ"}
+              "keys": {
+                "market_view": "market expectations / consensus",
+                "variant_view": "where we differ"
+              }
             }
           ]
         },
@@ -82,13 +119,24 @@
           "id": "estimates.section",
           "points": 2,
           "text": "An estimates section explains the forecast",
-          "checks": [{"check": "section", "topic": "estimates", "min_words": 80}]
+          "checks": [
+            {
+              "check": "section",
+              "topic": "estimates",
+              "min_words": 80
+            }
+          ]
         },
         {
           "id": "estimates.years",
           "points": 2,
           "text": "Estimates cover at least the next two fiscal years",
-          "checks": [{"check": "forecast", "min_years": 2}]
+          "checks": [
+            {
+              "check": "forecast",
+              "min_years": 2
+            }
+          ]
         },
         {
           "id": "estimates.table",
@@ -97,7 +145,9 @@
           "checks": [
             {
               "check": "exhibit",
-              "charts": ["key_financials"],
+              "charts": [
+                "key_financials"
+              ],
               "label": "financial summary table",
               "unavailable": "fail",
               "unavailable_stage": "history",
@@ -106,15 +156,32 @@
           ]
         },
         {
+          "id": "estimates.kpis",
+          "points": 2,
+          "text": "The KPIs the company is judged on are reported (the ones chosen in Stage 2)",
+          "checks": [
+            {
+              "check": "kpis",
+              "min_share": 0.5
+            }
+          ]
+        },
+        {
           "id": "estimates.consensus",
-          "points": 4,
+          "points": 3,
           "text": "Our estimates are compared with consensus",
           "checks": [
             {
               "check": "exhibit",
-              "charts": ["consensus"],
+              "charts": [
+                "consensus"
+              ],
               "label": "our estimates versus consensus exhibit",
-              "text_any": ["consensus", "street", "sell-side estimates"],
+              "text_any": [
+                "consensus",
+                "street",
+                "sell-side estimates"
+              ],
               "text_topic": "",
               "unavailable": "fail",
               "unavailable_stage": "brief",
@@ -127,13 +194,21 @@
           "points": 2,
           "text": "Changes to estimates since the last report are shown with the reason",
           "applies_if": "has_prior_report",
-          "checks": [{"check": "estimate_changes"}]
+          "checks": [
+            {
+              "check": "estimate_changes"
+            }
+          ]
         },
         {
           "id": "estimates.consistency",
           "points": 3,
           "text": "The numbers in the note agree with the approved model",
-          "checks": [{"check": "consistency"}]
+          "checks": [
+            {
+              "check": "consistency"
+            }
+          ]
         },
         {
           "id": "estimates.judgment",
@@ -152,27 +227,51 @@
           "id": "valuation.methods",
           "points": 4,
           "text": "The price target has a stated method and a cross-check",
-          "checks": [{"check": "stage5", "what": "methods", "min": 2}]
+          "checks": [
+            {
+              "check": "stage5",
+              "what": "methods",
+              "min": 2
+            }
+          ]
         },
         {
           "id": "valuation.multiple",
           "points": 2,
           "text": "The target multiple is justified against peers or the stock's own history",
           "applies_if": "has_multiple",
-          "checks": [{"check": "stage5", "what": "multiple_support", "min": 3}]
+          "checks": [
+            {
+              "check": "stage5",
+              "what": "multiple_support",
+              "min": 3
+            }
+          ]
         },
         {
           "id": "valuation.discount_rate",
           "points": 2,
           "text": "Every discount-rate input has a stated source",
           "applies_if": "has_dcf",
-          "checks": [{"check": "stage5", "what": "discount_rate", "min": 3}]
+          "checks": [
+            {
+              "check": "stage5",
+              "what": "discount_rate",
+              "min": 3
+            }
+          ]
         },
         {
           "id": "valuation.section",
           "points": 2,
           "text": "A valuation section gives the basis of the price target",
-          "checks": [{"check": "section", "topic": "valuation", "min_words": 100}]
+          "checks": [
+            {
+              "check": "section",
+              "topic": "valuation",
+              "min_words": 100
+            }
+          ]
         },
         {
           "id": "valuation.exhibit",
@@ -181,7 +280,11 @@
           "checks": [
             {
               "check": "exhibit",
-              "charts": ["football_field", "valuation_summary", "scenario_values"],
+              "charts": [
+                "football_field",
+                "valuation_summary",
+                "scenario_values"
+              ],
               "label": "valuation summary exhibit",
               "unavailable": "fail",
               "unavailable_stage": "valuation",
@@ -193,7 +296,13 @@
           "id": "valuation.range",
           "points": 2,
           "text": "Bull and bear values frame the target",
-          "checks": [{"check": "stage5", "what": "scenarios", "min": 3}]
+          "checks": [
+            {
+              "check": "stage5",
+              "what": "scenarios",
+              "min": 3
+            }
+          ]
         },
         {
           "id": "valuation.judgment",
@@ -212,13 +321,23 @@
           "id": "catalysts.count",
           "points": 3,
           "text": "At least two catalysts are named",
-          "checks": [{"check": "catalysts", "min": 2}]
+          "checks": [
+            {
+              "check": "catalysts",
+              "min": 2
+            }
+          ]
         },
         {
           "id": "catalysts.dated",
           "points": 3,
           "text": "Every catalyst has a date",
-          "checks": [{"check": "catalysts", "dated": true}]
+          "checks": [
+            {
+              "check": "catalysts",
+              "dated": true
+            }
+          ]
         },
         {
           "id": "catalysts.judgment",
@@ -237,13 +356,24 @@
           "id": "risks.count",
           "points": 3,
           "text": "At least three risks to the rating and target are named",
-          "checks": [{"check": "risks", "min": 3}]
+          "checks": [
+            {
+              "check": "risks",
+              "min": 3
+            }
+          ]
         },
         {
           "id": "risks.section",
           "points": 2,
           "text": "A risk section discusses them",
-          "checks": [{"check": "section", "topic": "risks", "min_words": 80}]
+          "checks": [
+            {
+              "check": "section",
+              "topic": "risks",
+              "min_words": 80
+            }
+          ]
         },
         {
           "id": "risks.judgment",
@@ -262,19 +392,37 @@
           "id": "exhibits.count",
           "points": 2,
           "text": "The note carries its argument in exhibits",
-          "checks": [{"check": "exhibits", "what": "count", "min": 6, "partial_min": 3}]
+          "checks": [
+            {
+              "check": "exhibits",
+              "what": "count",
+              "min": 6,
+              "partial_min": 3
+            }
+          ]
         },
         {
           "id": "exhibits.sourced",
           "points": 3,
           "text": "Every exhibit is numbered and has a source",
-          "checks": [{"check": "exhibits", "what": "sourced"}]
+          "checks": [
+            {
+              "check": "exhibits",
+              "what": "sourced"
+            }
+          ]
         },
         {
           "id": "exhibits.referenced",
           "points": 2,
           "text": "The text refers to its exhibits",
-          "checks": [{"check": "exhibits", "what": "referenced", "min_share": 0.5}]
+          "checks": [
+            {
+              "check": "exhibits",
+              "what": "referenced",
+              "min_share": 0.5
+            }
+          ]
         }
       ]
     },
@@ -286,19 +434,34 @@
           "id": "disclosures.disclaimer",
           "points": 2,
           "text": "A disclaimer is present",
-          "checks": [{"check": "disclaimer"}]
+          "checks": [
+            {
+              "check": "disclaimer"
+            }
+          ]
         },
         {
           "id": "disclosures.section",
           "points": 2,
           "text": "A disclosures and analyst certification section closes the note",
-          "checks": [{"check": "section", "topic": "disclosures", "min_words": 25}]
+          "checks": [
+            {
+              "check": "section",
+              "topic": "disclosures",
+              "min_words": 25
+            }
+          ]
         },
         {
           "id": "disclosures.evidence",
           "points": 1,
           "text": "Factual statements are tied to evidence",
-          "checks": [{"check": "claims", "what": "evidence"}]
+          "checks": [
+            {
+              "check": "claims",
+              "what": "evidence"
+            }
+          ]
         }
       ]
     }

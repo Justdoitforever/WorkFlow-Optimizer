@@ -446,11 +446,16 @@ def risks_rated(c: Ctx, p: dict[str, Any]) -> Outcome:
     ev = f"{n} of {len(listed)} risks rated for probability and impact."
     if n >= len(listed):
         return Outcome(PASS, ev)
+    has = any(isinstance(e, dict) and e.get("chart") == "risk_matrix" for e in c.view.get("exhibits") or [])
     return Outcome(
         PARTIAL if n else FAIL,
         ev,
-        "Add the “Risk matrix” exhibit and rate each risk in its settings: one line per risk as "
-        "“risk | probability 1-5 | impact 1-5”.",
+        (
+            "In the “Risk matrix” exhibit's settings, rate each risk"
+            if has
+            else "Add the “Risk matrix” exhibit and rate each risk in its settings"
+        )
+        + ": one line per risk as “risk | probability 1-5 | impact 1-5”.",
         target="exhibits",
     )
 
@@ -661,6 +666,14 @@ def exhibit(c: Ctx, p: dict[str, Any]) -> Outcome:
     good = [n for n, _e, b in placed if not b.missing]
     if good:
         return Outcome(PASS, f"Exhibit {', '.join(map(str, good))}: {label}.")
+    if placed:  # in the report, but it cannot be drawn as it stands
+        n, _e, b = placed[0]
+        return Outcome(
+            PARTIAL,
+            f"Exhibit {n} ({label}) is in the report but cannot be drawn.",
+            f"Exhibit {n}: {str(b.missing).rstrip('.')}.",
+            target="exhibits",
+        )
     offered = [ch for ch, _why in catalog.available(c.d) if hit(ch.key)]
     in_text = bool(p.get("text_any")) and mentions(
         c.text(str(p.get("text_topic") or "")), list(p["text_any"])
@@ -852,6 +865,52 @@ def _names(peer: dict[str, Any], text: str) -> bool:
     return bool(name) and name.split()[0].lower() in text.lower() and len(name.split()[0]) > 3
 
 
+def kpis(c: Ctx, p: dict[str, Any]) -> Outcome:
+    """The KPIs chosen for this company in Stage 2 are reported with their numbers: in a KPI or
+    revenue-build exhibit, or in a table in the text (``min_share`` of them). Naming them in prose
+    alone earns a partial. Not applicable when Stage 2 names none."""
+    names = [str(k.get("name") or "").strip() for k in c.business.get("kpis") or [] if isinstance(k, dict)]
+    names = [n for n in names if n]
+    if not names:
+        return Outcome(NA, reason="The approved Stage 2 names no KPIs for this company.")
+    shown = [
+        n
+        for n, e, b in c.exhibits()
+        if not b.missing and str(e.get("chart", "")).startswith(("kpi", "revenue_build"))
+    ]
+    text = c.text()
+    tables = "\n".join(ln for ln in text.splitlines() if ln.lstrip().startswith("|"))
+    tabled = [n for n in names if _kpi_named(n, tables)]
+    named = [n for n in names if _kpi_named(n, text)]
+    need = float(p.get("min_share", 0.5))
+    if shown:
+        return Outcome(PASS, f"Exhibit {', '.join(map(str, shown))} reports the company's KPIs.")
+    ev = (
+        f"Of the {len(names)} KPIs chosen in Stage 2, {len(tabled)} are in a table and {len(named)} are "
+        "named in the text; no KPI exhibit."
+    )
+    if len(tabled) / len(names) >= need:
+        return Outcome(PASS, ev)
+    missing = [n for n in names if n not in tabled][:4]
+    return Outcome(
+        PARTIAL if named else FAIL,
+        ev,
+        "Show the KPIs this company is judged on with their history and your estimates, in a KPI "
+        f"exhibit or a table: {', '.join(missing)}.",
+        target=_first(c, "estimates|financials"),
+    )
+
+
+def _kpi_named(name: str, text: str) -> bool:
+    """A KPI is named when its full name, or its abbreviation (an upper-case word of the name, or the
+    part in brackets), occurs in the text."""
+    plain = re.sub(r"\(.*?\)", " ", name).strip()
+    if plain and plain.lower() in text.lower():
+        return True
+    short = re.findall(r"\(([^)]{2,12})\)", name) + [w for w in plain.split() if w.isupper() and len(w) >= 2]
+    return any(re.search(r"(?<![A-Za-z])" + re.escape(s) + r"(?![A-Za-z])", text) for s in short)
+
+
 def stage2(c: Ctx, p: dict[str, Any]) -> Outcome:
     """Named parts of the approved Stage 2 are filled (``keys``: field -> label)."""
     keys: dict[str, str] = p["keys"]
@@ -954,6 +1013,7 @@ CHECKS: dict[str, Callable[[Ctx, dict[str, Any]], Any]] = {
         forecast,
         peers,
         stage2,
+        kpis,
         estimate_changes,
         consistency,
     )

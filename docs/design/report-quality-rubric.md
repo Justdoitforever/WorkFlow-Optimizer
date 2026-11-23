@@ -88,9 +88,9 @@ leaves out the discount-rate criterion when no DCF is used.
 
 | Category | Points | Rules | Judgment |
 |---|---:|---:|---:|
-| Front page and call | 15 | 9 | 6 |
+| Front page and call | 14 | 8 | 6 |
 | Thesis and key debates | 15 | 8 | 7 |
-| Estimates | 20 | 16 | 4 |
+| Estimates | 21 | 17 | 4 |
 | Valuation and price target | 20 | 14 | 6 |
 | Catalysts | 8 | 6 | 2 |
 | Risks to the price target | 10 | 5 | 5 |
@@ -144,6 +144,7 @@ Nothing in the rubric files or the checks names a company, a ticker or an indust
 | `stage5` | approved valuation | two methods; sensitivity; three valued cases; sourced discount-rate inputs; multiple supported by peers or history |
 | `history`, `forecast` | approved Stages 3 and 4 | enough fiscal years |
 | `peers`, `stage2` | approved Stage 2 | peers named and used; ESG and governance notes recorded |
+| `kpis` | Stage 2 KPIs, exhibits, tables in the text | the company's own KPIs are shown with numbers (naming them in prose earns a partial) |
 | `estimate_changes` | estimates section, earlier reports | changes described (only when an earlier report exists) |
 | `consistency` | report versus model | see below |
 | `length`, `disclaimer` | text, exhibits | estimated pages in range; disclaimer present |
@@ -219,6 +220,27 @@ reports. A complete but shallow report can reach a high automatic score. The tab
   quality settings never change the approval issues.
 - The NVDA demo run (approved Stage 6, buy-side): 69% on the buy-side memo rubric with 10 gaps, 33% on
   the CFA rubric with 18 gaps (it has no business, industry, financial analysis or ESG sections).
+
+## Compared with a hand-graded report
+
+A full ADBE report was written through all six stages and graded by hand against four broker notes
+(`docs/reviews/adbe-dress-rehearsal.md`). On the sell-side rubric it scores 78% of the rule-checked
+points; on the CFA rubric 58%, with nothing for business description, industry or ESG because the report
+has no such sections.
+
+| Hand grade (1 to 5) | What the rubric said |
+|---|---|
+| Thesis 2 | No thesis section, no bullet points: both listed as gaps. The rest is a judgment criterion |
+| Business and segments 1 | CFA rubric: 0 of 2.5 and 0 of 5. The sell-side rubric has no business criterion (a broker note assumes the reader knows the company) |
+| KPIs 2 | The first version of the rubric did not look at KPIs at all. Added: "the KPIs the company is judged on are reported" (partial here: named in the text, one in a table, no KPI exhibit) |
+| Forecast 3, valuation 4 | Estimates 11.8 of 15, valuation 14 of 14 |
+| Risks and catalysts 2 | One of four catalysts dated (partial). Risks pass on the sell-side rubric, which only counts them; on the CFA rubric they lose 5.5 of 9 for no probability, impact or mitigant |
+| Exhibits 3.5 | 3.5 of 7: three exhibits cannot be drawn, and the text refers to none by number |
+
+Two things this showed. A high automatic score went with low hand grades for thesis and KPIs, which is the
+point of the wording "of what can be checked automatically": the 30 judgment points are where that report
+is weak. And a risk matrix that was placed but never filled in was reported as "no risk matrix", which
+was wrong; the gap now says the exhibit is there and cannot be drawn, with the reason.
 
 ## Limits
 

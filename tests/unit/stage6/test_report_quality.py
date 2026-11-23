@@ -329,6 +329,36 @@ def test_esg_section_is_checked_for_presence_and_the_three_pillars():
     assert gap.target == "add-section:Environmental, social and governance"
 
 
+def test_company_kpis_must_be_shown_with_numbers_not_just_named():
+    inh = inherited()
+    view = strong(inh, list(rq.rubrics()[SELL]["outline"]))
+    assert crit(rq.evaluate(view, inh, rubric=SELL), "estimates.kpis").status == NA  # Stage 2 names none
+    inh["business"]["kpis"] = [{"name": "Installed base"}, {"name": "Net revenue retention (NRR)"}]
+    c = crit(rq.evaluate(view, inh, rubric=SELL), "estimates.kpis")
+    assert c.status == FAIL and "Installed base" in c.checks[0].fix
+    est = next(s for s in view["sections"] if s["title"].startswith("Estimates"))
+    est["body"] += " Installed base grew and NRR held above 110%."
+    assert crit(rq.evaluate(view, inh, rubric=SELL), "estimates.kpis").status == PARTIAL  # prose only
+    est["body"] += (
+        "\n\n| KPI | FY25 | FY26E |\n|---|---|---|\n| Installed base | 900 | 1,000 |\n| NRR | 111% | 112% |\n"
+    )
+    assert crit(rq.evaluate(view, inh, rubric=SELL), "estimates.kpis").status == PASS
+
+
+def test_an_exhibit_that_is_placed_but_cannot_be_drawn_is_named_as_such():
+    inh = inherited()
+    view = strong(inh)
+    for e in view["exhibits"]:
+        if e["chart"] == "risk_matrix":
+            e["settings"] = ""
+    q = rq.evaluate(view, inh, rubric=CFA)
+    c = crit(q, "risks.matrix")
+    assert c.status == PARTIAL and "is in the report but cannot be drawn" in c.checks[0].evidence
+    assert "Rate the risks first" in c.checks[0].fix
+    rated = crit(q, "risks.rated")
+    assert rated.status == FAIL and rated.checks[0].fix.startswith("In the “Risk matrix” exhibit's settings")
+
+
 # ------------------------------------------------------------------ what applies to this company
 def test_single_segment_company_is_not_scored_on_segment_analysis():
     multi, single = inherited(segments=True), inherited(segments=False)
