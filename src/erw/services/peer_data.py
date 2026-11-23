@@ -48,6 +48,7 @@ DATA, NO_DATA, UNRECOGNIZED, AMBIGUOUS = "data", "no_data", "unrecognized", "amb
 NOT_IN_COMPS = "Kept as a named competitor; not used in valuation comps."
 FRESH_SECONDS = 7 * 86400  # a company's file is reloaded in the background after a week
 RETRY_SECONDS = 120  # a failed load is tried again after this long
+RECORD_VERSION = 2  # raise when the figures kept in a company's file change: older files reload
 MAX_OPTIONS = 5
 TICKERISH = re.compile(r"[A-Za-z]{1,6}(?:[.\-][A-Za-z]{1,2})?")
 OTC = {"OTC", "OTCBB", "PINK", "NONE", ""}
@@ -469,7 +470,7 @@ def fetch(cik: str, ticker: str = "", client: SecClient | None = None) -> dict[s
     (nothing is stored then, so the next try starts clean)."""
     client = client or _client()
     cik = pad_cik(cik)
-    rec: dict[str, Any] = {"cik": cik, "ticker": ticker.upper(), "fetched": time.time()}
+    rec: dict[str, Any] = {"cik": cik, "ticker": ticker.upper(), "fetched": time.time(), "v": RECORD_VERSION}
     try:
         cf = client.companyfacts(cik)
     except SecError as exc:
@@ -493,6 +494,13 @@ def fetch(cik: str, ticker: str = "", client: SecClient | None = None) -> dict[s
     tmp.write_text(json.dumps(rec), encoding="utf-8")
     tmp.replace(path)
     return rec
+
+
+def _stale(rec: dict[str, Any] | None) -> bool:
+    """No file, a file older than ``FRESH_SECONDS``, or one written by an older version of this code."""
+    if rec is None or rec.get("v") != RECORD_VERSION:
+        return True
+    return time.time() - float(rec.get("fetched") or 0) > FRESH_SECONDS
 
 
 def comps_row(rec: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -542,7 +550,7 @@ def comps_row_for(ticker: str, client: SecClient | None = None) -> dict[str, Any
     if not cik:
         return None
     rec = cached(cik, client.cache_dir)
-    if rec is None or time.time() - float(rec.get("fetched") or 0) > FRESH_SECONDS:
+    if _stale(rec):
         rec = fetch(cik, ticker, client)
     row = comps_row(rec)
     if row:
@@ -564,7 +572,7 @@ def _load(ticker: str, cik: str, client: SecClient | None) -> None:
             raise SecError(f"{ticker} is not on SEC's list of listed companies")
         _cik_of[_ticker_key(ticker)] = pad_cik(cik)
         rec = cached(cik, (client or _client()).cache_dir)
-        if rec is None or time.time() - float(rec.get("fetched") or 0) > FRESH_SECONDS:
+        if _stale(rec):
             fetch(cik, ticker, client)
         with _jobs_lock:
             _failed.pop(ticker, None)
@@ -578,8 +586,7 @@ def _load(ticker: str, cik: str, client: SecClient | None) -> None:
 
 def _needs_load(ticker: str, cik: str, cache_dir: Path) -> bool:
     cik = cik or _cik_of.get(ticker, "")
-    rec = cached(cik, cache_dir) if cik else None
-    return rec is None or time.time() - float(rec.get("fetched") or 0) > FRESH_SECONDS
+    return _stale(cached(cik, cache_dir) if cik else None)
 
 
 def ensure(peers: list[dict[str, Any]], client: SecClient | None = None) -> int:

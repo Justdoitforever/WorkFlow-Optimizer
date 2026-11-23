@@ -913,6 +913,8 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Output(sid("sent"), "data", allow_duplicate=True),
         Output(sid("sections-peers"), "children", allow_duplicate=True),
         Output(sid("sections"), "children", allow_duplicate=True),
+        Output(sid("peer-ticker"), "value"),
+        Output(sid("peer-reason"), "value"),
         Input(sid("suggest"), "n_clicks"),
         Input({"type": sid("decide"), "proposal": ALL, "d": ALL}, "n_clicks"),
         Input({"type": sid("remove"), "item": ALL}, "n_clicks"),
@@ -938,13 +940,14 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         *flt, panel_open, rows_sent = more
         trig = ctx.triggered_id
         keep = no_update
+        added = False
         if not ctx.triggered or not ctx.triggered[0].get("value"):
-            return (keep,) * 9  # new buttons rendering, not a click
+            return (keep,) * 11  # new buttons rendering, not a click
 
         def failed(text: str, color: str) -> tuple[Any, ...]:
             # Nothing was saved: only the message changes (the browser's "saving" mark on the clicked row
             # clears itself when the page is idle again, app/assets/decide.js).
-            return keep, _alert(text, color), keep, keep, keep, keep, keep, keep, keep
+            return keep, _alert(text, color), *(keep,) * 9
 
         if not run_id:
             return failed("Start or select a run first.", "warning")
@@ -1019,8 +1022,9 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
                 if found.recognition == peer_data.AMBIGUOUS or (
                     found.recognition == peer_data.UNRECOGNIZED and trig == sid("peer-add")
                 ):
-                    return keep, options_alert(found), keep, keep, keep, keep, keep, keep, keep
+                    return keep, options_alert(found), *(keep,) * 9
                 cur = wf.update_draft(run_id, STAGE, add_found(payload, found, reason or ""))
+                added = True
                 msg = _alert(found.note, "success" if found.usable else "warning")
             elif trig == sid("peer-set-reason-save"):
                 cur = wf.update_draft(run_id, STAGE, {**payload, "peer_set_reason": (why_few or "").strip()})
@@ -1030,7 +1034,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
                     else "Reason cleared."
                 )
             else:
-                return (keep,) * 9
+                return (keep,) * 11
         except WorkflowError as exc:
             return failed(str(exc), "danger")
         if cur is None:  # Suggest: proposals were added after the draft was read
@@ -1058,6 +1062,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             {"peers": peers_sig, "rest": rest_sig},
             peers,
             rest,
+            *(("", "") if added else (keep, keep)),  # the add box empties once the company is in
         )
 
     app.clientside_callback(

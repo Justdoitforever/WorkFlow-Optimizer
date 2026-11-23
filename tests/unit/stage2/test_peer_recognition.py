@@ -347,6 +347,13 @@ def test_fundamentals_for_us_gaap_and_ifrs_filers():
     }
     got = fundamentals(thin, "T")
     assert got["ebitda_margin"] is None and got["fcf"] is None  # missing tags are not guessed
+    # depreciation and amortisation of intangibles tagged separately (no combined tag): added together
+    split = json.loads(json.dumps(FACTS["1001"]))
+    gaap = split["facts"]["us-gaap"]
+    combined = gaap.pop("DepreciationDepletionAndAmortization")
+    gaap["Depreciation"] = combined  # 5% of revenue
+    gaap["AmortizationOfIntangibleAssets"] = gaap["PaymentsToAcquirePropertyPlantAndEquipment"]  # 10%
+    assert fundamentals(split, "NWT")["ebitda_margin"] == pytest.approx(0.25 + 0.05 + 0.10)
     assert "Not reported: margins, EPS, cash flow, balance sheet, share count" in got["coverage"]
 
 

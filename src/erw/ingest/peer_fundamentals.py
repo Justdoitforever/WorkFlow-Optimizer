@@ -46,6 +46,9 @@ FLOWS: dict[str, tuple[str, ...]] = {
         "DepreciationAndAmortisationExpense",
         "DepreciationAmortisationAndImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss",
     ),
+    # used only when no combined D&A tag is reported: the two parts, added together
+    "depreciation": ("Depreciation",),
+    "amortization": ("AmortizationOfIntangibleAssets",),
     "eps": ("EarningsPerShareDiluted", "DilutedEarningsLossPerShare"),
     "cfo": ("NetCashProvidedByUsedInOperatingActivities", "CashFlowsFromUsedInOperatingActivities"),
     "capex": (
@@ -166,6 +169,8 @@ def fundamentals(cf: dict[str, Any], ticker: str = "") -> dict[str, Any] | None:
 
     def year(e: str, prior: str | None) -> dict[str, Any]:
         r, oi, ni, da = f("revenue", e), f("operating_income", e), f("net_income", e), f("da", e)
+        if da is None and f("depreciation", e) is not None:
+            da = (f("depreciation", e) or 0.0) + (f("amortization", e) or 0.0)
         gp, cfo, capex = f("gross_profit", e), f("cfo", e), f("capex", e)
         r0 = f("revenue", prior) if prior else None
         eq, eq0 = s("equity", e), s("equity", prior) if prior else None
