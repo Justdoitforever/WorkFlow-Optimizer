@@ -278,6 +278,8 @@ class TickerBook:
     """SEC's ``company_tickers.json`` indexed by ticker, by name and by first word. The file is ordered
     by market value, so the first company found for a word is the largest."""
 
+    authoritative = True  # a name it does not hold is not SEC-listed
+
     def __init__(self, rows: Iterable[dict[str, Any]]) -> None:
         self.by_ticker: dict[str, Company] = {}
         self.by_core: dict[str, Company] = {}
@@ -320,10 +322,11 @@ class TickerBook:
         for n in range(len(words), 0, -1):  # "Google AI Mode" -> "google"
             a = aliases().get(" ".join(words[:n]))
             if a:
-                listed = self.by_ticker.get(str(a.get("ticker") or "").upper())
+                ticker = str(a.get("ticker") or "").upper()
+                listed = self.by_ticker.get(ticker)
                 if listed:
                     return self._as(listed, "alias")
-                return Company("", str(a["name"]), "", "alias")
+                return Company(ticker, str(a["name"]), "", "alias")  # the table's word stands
         owner, _, rest = cand.replace("’", "'").partition("'s ")
         if rest and owner != cand:  # "Walmart's Sam's Club": the owner is the company
             return self.find(owner, common, ticker_ok)
@@ -349,19 +352,39 @@ class TickerBook:
 
 
 class SearchBook:
-    """Fallback when SEC's ticker list cannot be read: EDGAR's company search, one call per name."""
+    """Fallback when SEC's ticker list cannot be read: the brand table, then EDGAR's company search,
+    one call per name. It cannot say that a company is *not* listed (``authoritative`` is False), so
+    names it does not find are dropped, never kept as private competitors. The same guards as the
+    list apply: a finance acronym is never a ticker, a bare ticker counts only where the text uses it
+    as one, and an ordinary word is not searched for."""
 
-    def __init__(self, client: SecClient, limit: int = 30) -> None:
+    authoritative = False
+
+    def __init__(self, client: SecClient, limit: int = 40) -> None:
         self.client, self.limit = client, limit
-        self.seen: dict[str, Company | None] = {}
+        self.seen: dict[tuple[str, bool], Company | None] = {}
+        self.calls = 0
 
     def find(
         self, cand: str, common: AbstractSet[str] = frozenset(), ticker_ok: bool = False
     ) -> Company | None:
-        if cand in self.seen:
-            return self.seen[cand]
-        if len(self.seen) >= self.limit:
+        words = cand.lower().replace("’", "'").split()
+        for n in range(len(words), 0, -1):
+            a = aliases().get(" ".join(words[:n]))
+            if a:
+                return Company(str(a.get("ticker") or "").upper(), str(a["name"]), "", "alias")
+        acronym = cand.isupper() and len(cand) <= 5
+        if acronym and (cand in ACRONYMS or not ticker_ok):
             return None
+        low = cand.lower()
+        if low in STOP or len(low) < 3 or (len(words) == 1 and low in common) or not cand[:1].isupper():
+            return None
+        key = (cand, ticker_ok)
+        if key in self.seen:
+            return self.seen[key]
+        if self.calls >= self.limit:
+            return None
+        self.calls += 1
         found: Company | None = None
         try:
             for m in self.client.search(cand)[:5]:
@@ -370,7 +393,7 @@ class SearchBook:
                     break
         except SecError:
             found = None
-        self.seen[cand] = found
+        self.seen[key] = found
         return found
 
 
@@ -660,6 +683,8 @@ def collect(
                 )
                 if m.relation != "competitor" or not (m.enumerated or listed_sibling):
                     continue
+                if not getattr(book, "authoritative", True):
+                    continue  # without SEC's list "not found" does not mean "not listed"
                 if not plausible_unlisted(m.name, common, own_terms):
                     continue
                 comp = Company("", m.name, "", "unlisted")

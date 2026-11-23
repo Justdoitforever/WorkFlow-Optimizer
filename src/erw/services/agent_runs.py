@@ -40,9 +40,22 @@ REASON_LABELS = {
 }
 
 
+# Fields an agent generates afresh on every run: two proposals that differ only in these are the same.
+_GENERATED = {"item_id", "source_id", "evidence_id", "priority"}
+
+
+def _without_generated(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _without_generated(v) for k, v in value.items() if k not in _GENERATED}
+    if isinstance(value, list):
+        return [_without_generated(v) for v in value]
+    return value
+
+
 def value_key(value: Any) -> str:
-    """Stable text form of a proposed value, for "rejected before" comparisons."""
-    return json.dumps(value, sort_keys=True, default=str)
+    """Stable text form of a proposed value, for "rejected before" and "already waiting" comparisons.
+    Generated ids are left out, so the same peer, driver or KPI proposed again is recognised."""
+    return json.dumps(_without_generated(value), sort_keys=True, default=str)
 
 
 def field_of(target_path: str) -> str:

@@ -457,3 +457,70 @@ def test_suggest_withdraws_waiting_generic_pack_peers():
         waiting("p5", "peers[]", {"ticker": "PK3", "tier": "pack", "sources": pack}, agent="industry-fit"),
     ]
     assert page.stale_pack_proposals(proposals) == ["p1"]
+
+
+# ------------------------------------------------------------------ when SEC's list cannot be read
+def _search_client(tmp_path, found: dict[str, tuple[str, str, str]]) -> tuple[SecClient, list[str]]:
+    """EDGAR answers the company search but refuses the ticker list (403 without a contact address)."""
+    import json
+    import urllib.parse
+
+    from erw.ingest.sec import SecError
+
+    asked: list[str] = []
+
+    def fetch(url: str, headers: dict[str, str]) -> bytes:
+        if "company_tickers" in url:
+            raise SecError("SEC returned HTTP 403")
+        q = urllib.parse.unquote(url.split("keysTyped=")[1]).lower()
+        asked.append(q)
+        hit = found.get(q)
+        hits = [{"_id": hit[0], "_source": {"entity": hit[1], "tickers": hit[2]}}] if hit else []
+        return json.dumps({"hits": {"hits": hits}}).encode()
+
+    client = SecClient(user_agent="t", cache_dir=tmp_path, min_interval=0, fetch=fetch, sleep=lambda _s: None)
+    return client, asked
+
+
+def test_without_the_ticker_list_the_same_guards_hold(tmp_path):
+    found = {
+        "arr": ("0000000006", "Armour Residential REIT, Inc. (ARR)", "ARR"),
+        "echo software": ("0000000005", "Echo Software Corp (ECHO)", "ECHO"),
+    }
+    client, asked = _search_client(tmp_path, found)
+    docs = [
+        _report(
+            "Broker A",
+            "2026-09-10",
+            "Cutting our ARR estimates on competitive pressure. CIO Survey Update shows competition.",
+            "Risks: competition from Echo Software, Zeta Labs and Google is rising.",
+        )
+    ]
+    notes: list[str] = []
+    c = _corpus(docs, business="Item 1. Business\nWe make tools.", risk="")
+    peers = _peers(suggest_peers(client, c, PACK, set(), notes=notes))
+    by = {p["ticker"] or p["name"]: p for p in peers}
+    assert "ARR" not in by and "arr" not in asked  # the metric is never searched for, let alone a peer
+    assert by["ECHO"]["tier"] == "analyst"
+    # a brand in the alias table resolves without the list, with its ticker: not "private"
+    assert by["GOOGL"]["listed"] is True and by["GOOGL"]["tier"] == "analyst"
+    # "not found by a search" does not mean "private": the name is dropped, not flagged unlisted
+    assert "Zeta Labs" not in by and all(p["ticker"] for p in peers)
+    assert len({p["ticker"] for p in peers}) == len(peers)  # nobody twice
+    assert any(n.startswith("Warning: SEC's list of listed companies could not be read") for n in notes)
+
+
+def test_the_same_peer_proposed_again_is_recognised(tmp_path):
+    from erw.services.agent_runs import value_key
+
+    docs = [_report("Broker A", "2026-09-10", "Competition from Echo Software and Zeta Labs is rising.")]
+    c = _corpus(docs, business="Item 1. Business\nWe make tools.", risk="")
+    first = _peers(suggest_peers(_client(tmp_path), c, PACK, set()))
+    again = _peers(suggest_peers(_client(tmp_path), c, PACK, set()))
+    assert first[0]["item_id"] != again[0]["item_id"]  # ids are new on every run
+    assert [value_key(p) for p in first] == [value_key(p) for p in again]  # so a rejection is remembered
+    # an accepted peer is not offered again, listed or private
+    zeta = next(p for p in first if p["name"] == "Zeta Labs")
+    echo = next(p for p in first if p["ticker"] == "ECHO")
+    later = _peers(suggest_peers(_client(tmp_path), c, PACK, {"ECHO"}, existing=[zeta, echo]))
+    assert not {p["ticker"] or p["name"] for p in later} & {"ECHO", "Zeta Labs"}

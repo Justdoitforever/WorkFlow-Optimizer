@@ -423,6 +423,13 @@ def suggest_peers(
             )
             out.append(proposal("peers[]", peer, peer.reason, ClaimType.ANALYST_ASSUMPTION, 0.3))
     if notes is not None:
+        if isinstance(book, pm.SearchBook):
+            notes.append(
+                "Warning: SEC's list of listed companies could not be read (set ERW_SEC_USER_AGENT in "
+                ".env to your name and email), so names were checked one by one on EDGAR instead. "
+                "Private competitors are not listed, and some named companies may be missing; press "
+                "Suggest from sources again once the list can be read."
+            )
         notes += peer_notes(c, order, generic, existing)
         named = sum(1 for p in out if p.proposed_value.get("tier") != "pack")
         if len(order) > named + sum(1 for h in order if h.company.key in have_keys):
@@ -702,7 +709,9 @@ class ResearchAgent:
         return AgentResult(props, notes, pack.pack_id)
 
     def propose(self, ctx: AgentContext) -> list[Proposal]:
-        return self.run(ctx).proposals
+        result = self.run(ctx)
+        ctx.notes.extend(result.notes)  # the agent panel's run history shows them too
+        return result.proposals
 
 
 class CompositeBusinessAgent:
