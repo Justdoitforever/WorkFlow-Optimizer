@@ -60,6 +60,17 @@ def test_stated_key_driver_lists_are_taken_as_written():
     )
 
 
+def test_page_furniture_after_key_metrics_is_not_a_metric():
+    # a broker's cover-page box ("Trading data and key metrics" then the price range), and a table row
+    assert stated_items("Trading data and key metrics 52-wk range US$367.46-193.41 Market cap.") == []
+    assert stated_items("Key metrics: 527 Adj, net new ARR and gross margin") == [
+        ("Net new ARR", "kpi"),
+        ("Gross margin", "kpi"),
+    ]
+    # a name with a short number in it is still a name
+    assert ("Top 10 customers' share", "kpi") in stated_items("Key metrics: Top 10 customers' share.")
+
+
 def test_report_drivers_kpis_and_talking_points_with_their_passages():
     pack = pack_by_id("semis_accelerated_compute")
     found = analyze(_docs(("sell_side_report", SELL_SIDE)), pack, pack_names(pack))

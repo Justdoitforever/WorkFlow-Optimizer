@@ -333,9 +333,16 @@ def stated_items(s: str) -> list[tuple[str, str]]:
         for part in re.split(r",|;|\band\b|\bas well as\b|/", m.group("list")):
             name = re.sub(r"^\s*(?:\(?[ivx\d]+[).]\s*|the\s+|our\s+)", "", part.strip(" ()\"'“”"), flags=re.I)
             name = name.strip(" .")
-            if 3 <= len(name) <= 60 and 1 <= len(name.split()) <= 6 and not re.fullmatch(r"[\d\W]+", name):
+            if 3 <= len(name) <= 60 and 1 <= len(name.split()) <= 6 and _names_a_measure(name):
                 out.append((name[0].upper() + name[1:], what))
     return out
+
+
+def _names_a_measure(name: str) -> bool:
+    """A listed item names a measure only when it starts with a letter and holds no amount: a broker's
+    "Trading data and key metrics 52-wk range US$367.46-193.41" or a table row ("527 Adj") is page
+    furniture, not a metric."""
+    return bool(re.match(r"[^\W\d_]", name)) and not re.search(r"[$€£¥]|\d{3,}|\d+[.,]\d", name)
 
 
 # ------------------------------------------------------------------ talking points
