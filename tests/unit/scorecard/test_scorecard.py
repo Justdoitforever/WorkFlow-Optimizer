@@ -38,6 +38,25 @@ def test_metrics_from_stage5_shapes():
     assert m["tv_share"] == pytest.approx(0.68)
 
 
+def test_case_returns_use_the_price_targets_cases_when_stage5_has_them():
+    """Dress rehearsal 2 (ADBE): the Avoid rule read the DCF downside ($340.94, +52%) while the report's
+    bear case was the 7.5x multiple ($224.55, +0%). With a multiple-based target, the case rules are
+    measured on its bull and bear cases; without one, on the DCF cases as before."""
+    pt = {
+        "target": 170.0,
+        "probability_weighted": 165.0,
+        "cases": {"base": {"target": 170.0}, "upside": {"target": 200.0}, "downside": {"target": 120.0}},
+    }
+    val = {**VALUATION, "price_target": pt}
+    m = {k: v.compute(val, {}) for k, v in sc.METRICS.items()}
+    assert m["downside_return"] == pytest.approx(120.0 / 159.2 - 1)
+    assert m["upside_return"] == pytest.approx(200.0 / 159.2 - 1)
+    assert m["base_return"] == pytest.approx(170.0 / 159.2 - 1)
+    assert sc.target_weighted_value(val, {}) == pytest.approx(165.0)
+    assert sc.target_case_value(VALUATION, "downside") == pytest.approx(85.4)  # no target: the DCF case
+    assert sc.target_weighted_value(VALUATION, {}) == pytest.approx(164.3)
+
+
 def test_weighted_value_falls_back_to_methods_and_case_weights():
     valuation = {
         "wacc_build": {"share_price": 100.0},

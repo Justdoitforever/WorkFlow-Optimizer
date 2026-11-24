@@ -787,7 +787,7 @@ def _ff_build(d: ReportData, o: dict[str, Any]) -> Built:
         text = (
             f"Price target {ps(d.target)} vs a {ps(price)} share price "
             f"({pct(d.target / price - 1, 0, sign=True)})"
-            + (f"; probability-weighted DCF value {ps(w)}" if w else "")
+            + (f"; probability-weighted DCF value {ps(w)}" if w and not _dcf_excluded(d) else "")
         )
     src = [_est(d) and f"{OURS} (Stage 5 valuation)"]
     if any(r["kind"] == "market" for r in rows):
@@ -920,7 +920,7 @@ def _cases_applies(d: ReportData) -> str | None:
 def _cases_build(d: ReportData, o: dict[str, Any]) -> Built:
     cases = [(c, d.case_value(c)) for c in ("downside", "base", "upside")]
     cases = [(c, v) for c, v in cases if v is not None]
-    w = d.weighted
+    w = d.case_weighted
     labels = [f"{c.title()}" + (f" ({d.weights[c]:.0%})" if c in d.weights else "") for c, _ in cases]
     vals = [v for _, v in cases]
     colors = {"downside": S.ORANGE, "base": S.BLUE, "upside": S.TEAL}

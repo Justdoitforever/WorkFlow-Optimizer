@@ -162,7 +162,13 @@ class ReportData:
         return sc.weighted_value(self.valuation, self.forecast)
 
     def case_value(self, case: str) -> float | None:
-        return sc.case_value(self.valuation, case)
+        """The case's value on the price target's method (bear/bull multiple), else its DCF value."""
+        return sc.target_case_value(self.valuation, case)
+
+    @property
+    def case_weighted(self) -> float | None:
+        """Probability-weighted value on the same basis as ``case_value``."""
+        return sc.target_weighted_value(self.valuation, self.forecast)
 
     @property
     def weights(self) -> dict[str, float]:

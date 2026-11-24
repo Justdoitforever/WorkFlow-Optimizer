@@ -92,6 +92,20 @@ def case_value(valuation: dict[str, Any], case: str) -> float | None:
     return sum(v * w for v, w in vals) / total_w
 
 
+def target_case_value(valuation: dict[str, Any], case: str) -> float | None:
+    """A case's value on the price target's own method (bull or bear multiple x that case's forward metric),
+    so the cases, the target and the rules measured on them share one basis. Without a multiple-based
+    target (older valuations, DCF-only runs) the case's DCF value, as before."""
+    v = _num((((valuation.get("price_target") or {}).get("cases") or {}).get(case) or {}).get("target"))
+    return v if v is not None and v > 0 else case_value(valuation, case)
+
+
+def target_weighted_value(valuation: dict[str, Any], forecast: dict[str, Any]) -> float | None:
+    """The probability-weighted price target when Stage 5 has one, else the probability-weighted value."""
+    v = _num((valuation.get("price_target") or {}).get("probability_weighted"))
+    return v if v is not None and v > 0 else weighted_value(valuation, forecast)
+
+
 def weighted_value(valuation: dict[str, Any], forecast: dict[str, Any]) -> float | None:
     """Probability-weighted value per share: Stage 5's own figure, else cases weighted by Stage 4."""
     for row in valuation.get("football_field") or []:
@@ -196,20 +210,20 @@ METRICS: dict[str, Metric] = {
         Metric(
             "base_return",
             "Base-case return",
-            "Base-case value per share / share price - 1",
-            lambda v, f: _return(case_value(v, "base"), share_price(v)),
+            "Base-case value per share on the price target's method (else DCF) / price - 1",
+            lambda v, f: _return(target_case_value(v, "base"), share_price(v)),
         ),
         Metric(
             "downside_return",
             "Downside-case return",
-            "Downside-case value per share / share price - 1",
-            lambda v, f: _return(case_value(v, "downside"), share_price(v)),
+            "Downside-case value per share on the price target's method (else DCF) / price - 1",
+            lambda v, f: _return(target_case_value(v, "downside"), share_price(v)),
         ),
         Metric(
             "upside_return",
             "Upside-case return",
-            "Upside-case value per share / share price - 1",
-            lambda v, f: _return(case_value(v, "upside"), share_price(v)),
+            "Upside-case value per share on the price target's method (else DCF) / price - 1",
+            lambda v, f: _return(target_case_value(v, "upside"), share_price(v)),
         ),
         Metric(
             "reverse_dcf_growth",

@@ -213,6 +213,23 @@ def test_dcf_exhibits_are_left_out_when_the_method_choice_excludes_the_dcf():
     assert {"scenarios", "revenue", "key_financials"} <= got  # the rest is still offered
 
 
+def test_scenario_exhibit_and_football_field_caption_follow_the_price_target():
+    """Dress rehearsal 2 (JPM): with a P/B target of $318 the scenario exhibit showed DCF values of $421-$620
+    and the football-field caption a "probability-weighted DCF value", though the DCF was left out."""
+    inh = industrial()
+    val = inh[StageId.VALUATION.key]
+    val["price_target"] = {  # type: ignore[index]
+        "target": 42.0,
+        "probability_weighted": 41.0,
+        "cases": {"base": {"target": 42.0}, "upside": {"target": 50.0}, "downside": {"target": 33.0}},
+    }
+    built = catalog.build("scenario_values", gather(inh))
+    assert "downside $33.00, base $42.00, upside $50.00" in built.takeaway
+    val["method_choice"] = {"excluded": [{"method": "dcf"}]}  # type: ignore[index]
+    ff = catalog.build("football_field", gather(inh))
+    assert ff.takeaway.startswith("Price target $42.00") and "DCF" not in ff.takeaway
+
+
 def test_price_bands_need_price_history():
     assert "band_pe" not in keys(gather(industrial()))
     d = gather(industrial(), prices=weekly_prices(), price_source="test")
