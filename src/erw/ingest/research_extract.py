@@ -773,13 +773,16 @@ COUNT_WORDS = re.compile(
 
 def unit_from_label(label: str) -> str:
     """The unit a line's label states (generic reader): pct for "%", margins, ratios, rates, yields and
-    "bps"; usd for per-share / per-unit amounts and "($)"; x for multiples; count for users, stores,
-    employees, volumes and "(#)"; otherwise money (usd_m)."""
+    "bps", and returns on capital (ROE, ROIC, ...); usd for per-share / per-unit amounts and "($)"; x for
+    multiples; count for users, stores, employees, volumes and "(#)"; otherwise money (usd_m)."""
     t = label.lower()
     if re.search(r"\(x\)|\bmultiple\b|\btimes\b", t):
         return "x"
     if re.search(
-        r"%|\bbps\b|\bmargin\b|\bratio\b|\brate\b|\byield\b|\bshare of\b|\bpenetration\b|\bmix\b", t
+        r"%|\bbps\b|\bmargin\b|\bratio\b|\brate\b|\byield\b|\bshare of\b|\bpenetration\b|\bmix\b|"
+        # returns on capital (ROE, ROTE, ROTCE, ROIC, ROA, ROCE): a percentage, never $ millions
+        r"\breturn on\b|\bro(?:e|te|tce|ic|a|ce)\b",
+        t,
     ):
         return "pct"
     if re.search(

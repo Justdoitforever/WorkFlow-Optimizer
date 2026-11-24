@@ -216,3 +216,13 @@ def test_broker_table_lines_for_any_industry_and_fit(store):
     assert label and "kpi." not in label and "_" not in label
     assert docs.measure_name("fin.crowdstrike_holdings_inc_ow") == "Crowdstrike holdings inc ow"
     assert "kpi.arr" in {line["metric"] for line in docs.forecast_lines("r")}  # no industry: no filter
+
+
+def test_returns_on_capital_are_percentages_not_dollars():
+    """Dress rehearsal 2, gap 10: a broker's ROE row was read in $ millions."""
+    from erw.ingest.research_extract import unit_from_label
+
+    for label in ("ROE", "RoE (adj.)", "ROTCE", "ROIC", "Return on equity", "ROA", "ROTE"):
+        assert unit_from_label(label) == "pct", label
+    for label in ("Revenue", "Robots shipped", "Royalty income"):
+        assert unit_from_label(label) != "pct", label
