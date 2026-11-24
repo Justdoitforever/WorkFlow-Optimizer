@@ -14,7 +14,13 @@ from tests.fixtures_payloads import VALID
 
 
 def complete_run(
-    wf, runs, ticker="COST", title="COST new idea", pack="consumer_staples_retail", target=1000.0
+    wf,
+    runs,
+    ticker="COST",
+    title="COST new idea",
+    pack="consumer_staples_retail",
+    target=1000.0,
+    view_extra=None,
 ):
     run = runs.start(title, ticker)
     for s in StageId:
@@ -28,6 +34,7 @@ def complete_run(
         if s == StageId.VIEW:
             payload["price_target"] = target
             payload["report_doc"] = f"# {ticker} report {target}\n\nBody."
+            payload.update(view_extra or {})
         wf.create_draft(run.run_id, s, payload)
         wf.submit(run.run_id, s)
         wf.approve(run.run_id, s)
@@ -86,6 +93,19 @@ def test_excel_master_model(wf, runs, session_factory):
     assert report_filename(co, run).endswith("_v1.md")
     md = report_markdown(co, run)
     assert "# COST report 1000.0" in md and "educational purposes" in md
+
+
+def test_excel_master_model_drops_characters_xml_cannot_hold(wf, runs, session_factory):
+    """A broker PDF's broken line-end hyphen reads as U+FFFE ("mid-single" U+FFFE " digits") and OCR can leave
+    a control character: the workbook drops them instead of writing a file Excel reports as corrupt."""
+    text = f"ARR growth trending towards mid-single{chr(0xFFFE)} digits{chr(0x0B)}."
+    complete_run(wf, runs, view_extra={"report_doc": "# COST report 1000.0" + chr(10) * 2 + text})
+    data = master_model_xlsx(cov.company(session_factory, "cost"))
+    wb = openpyxl.load_workbook(io.BytesIO(data))  # parses: nothing XML refuses was written
+    cells = [
+        c.value for ws in wb.worksheets for row in ws.iter_rows() for c in row if isinstance(c.value, str)
+    ]
+    assert any("mid-single digits." in v for v in cells)
 
 
 def test_coverage_page_wires(db_url, monkeypatch, wf, runs):

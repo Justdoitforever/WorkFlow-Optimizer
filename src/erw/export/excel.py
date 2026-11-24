@@ -19,8 +19,10 @@ Numbers keep the units of the stage outputs ($ in millions unless a label says o
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import json
+import re
 from typing import Any
 
 from openpyxl import Workbook
@@ -47,6 +49,25 @@ MONEY = "#,##0.00;[Red](#,##0.00)"
 MILLIONS = "#,##0;[Red](#,##0)"
 PCT = "0.0%"
 DISCLAIMER = "Personal research for educational purposes only. Not investment advice."
+
+
+# Characters an .xlsx (XML 1.0) cannot hold: control characters, U+FFFE/U+FFFF and lone surrogates. PDF text
+# can carry them (a broken line-end hyphen reads as U+FFFE); openpyxl refuses control characters and writes
+# U+FFFE into a sheet that Excel then reports as corrupt.
+_NOT_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def _xml_safe(v: Any) -> Any:
+    """``v`` with every string in it stripped of characters an .xlsx cannot hold (dicts and lists copied)."""
+    if isinstance(v, str):
+        return _NOT_XML.sub("", v)
+    if isinstance(v, dict):
+        return {k: _xml_safe(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_xml_safe(x) for x in v]
+    if isinstance(v, tuple):
+        return tuple(_xml_safe(x) for x in v)
+    return v
 
 
 def _text(v: Any) -> Any:
@@ -427,6 +448,7 @@ def _report(ws: Worksheet, run: CompletedRun) -> None:
 def master_model_xlsx(co: Company, run: CompletedRun | None = None) -> bytes:
     """Workbook bytes for a company's master model (latest completed run by default)."""
     run = run or co.master
+    run = dataclasses.replace(run, payloads=_xml_safe(run.payloads))  # text read from PDFs can break the file
     wb = Workbook()
     ws = wb.active
     ws.title = "Cover"
