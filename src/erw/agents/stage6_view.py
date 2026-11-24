@@ -283,6 +283,14 @@ class ViewAgent:
 
     agent_id = AGENT
     stage = StageId.VIEW
+    # how a re-run recognises an item it proposed before (erw.services.agent_runs.item_key)
+    item_keys = {
+        "exhibits": ("chart",),
+        "draft_sections": ("title",),
+        "key_question_answers": ("question",),
+        "catalysts": ("event",),
+    }
+    generated_fields = {"exhibits": ("id",)}  # a new exhibit id each run
 
     def __init__(self, client: Any = None, edgar: bool | None = None) -> None:
         self.client = client  # a SecClient (tests pass a stub)

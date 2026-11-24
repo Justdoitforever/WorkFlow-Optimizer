@@ -103,6 +103,24 @@ class Repository:
             self._add_proposal(output_id, p, start + i)
         self.s.flush()
 
+    def refresh_proposal(self, output_id: str, proposal_id: str, p: Proposal) -> bool:
+        """Give an undecided proposal a newer value, rationale and evidence (an agent re-run that found
+        changed content for the same item). Keeps its id and place in the list; a decided one is left alone.
+        Returns whether it was changed."""
+        row = self.proposal_row(output_id, proposal_id)
+        if row is None or row.decision is not None:
+            return False
+        for ev in p.evidence:
+            if self.s.get(EvidenceRow, ev.evidence_id) is None:
+                self.s.add(EvidenceRow(**ev.model_dump()))
+        row.proposed_value = p.proposed_value
+        row.rationale = p.rationale
+        row.evidence_ids = [e.evidence_id for e in p.evidence]
+        row.confidence = p.confidence
+        row.claim_type = p.claim_type.value
+        self.s.flush()
+        return True
+
     def _proposal_rows(self, output_id: str) -> list[ProposalRow]:
         return list(
             self.s.scalars(

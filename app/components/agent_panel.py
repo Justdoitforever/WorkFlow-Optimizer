@@ -60,6 +60,24 @@ TYPE_FILTERS = [
     *[(c.value, CLAIM_LABEL.get(c, c.value)) for c in ClaimType],
 ]
 STATUS_FILTERS = [("pending", "Pending"), ("decided", "Decided"), ("all", "All")]
+# Stages whose form writes the output box as you type: a decision there keeps what you typed but had not
+# saved (dress rehearsal 2: accepting a Stage 1 proposal redrew the form and lost the edits). Other stages'
+# output boxes are edited as raw JSON and saved with Save draft.
+KEEP_UNSAVED = {StageId.BRIEF}
+
+
+def unsaved_payload(stage: StageId, payload_text: Any, saved: StageOutput | None) -> dict[str, Any] | None:
+    """The stage's output as shown in the browser, when it differs from the saved draft and should be
+    kept before a decision redraws the form; None otherwise (nothing typed, not a draft, unreadable)."""
+    if stage not in KEEP_UNSAVED or saved is None or saved.status.value != "draft":
+        return None
+    try:
+        shown = json.loads(payload_text) if isinstance(payload_text, str) and payload_text.strip() else None
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(shown, dict) or not shown or shown == (saved.payload or {}):
+        return None
+    return shown
 
 
 def _act(stage: Any, proposal_id: str, act: str, arg: str = "") -> dict[str, Any]:
@@ -876,10 +894,12 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         *filter_states,
         State(pid("agent-open", MATCH), "data"),
         State(pid("sent", MATCH), "data"),
+        State(pid("payload", MATCH), "value"),
+        State(pid("shown-run", MATCH), "data"),
         prevent_initial_call=True,
     )
     def _row(_clicks, _edits, _notes, run_id, *more):  # type: ignore[no-untyped-def]
-        *flt, panel_open, sent = more
+        *flt, panel_open, sent, payload_text, shown_run = more
         trig = ctx.triggered_id
         if not isinstance(trig, dict) or not ctx.triggered or not ctx.triggered[0].get("value") or not run_id:
             return no_update, no_update, no_update
@@ -892,6 +912,11 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             prop = next((p for p in (cur.proposals if cur else []) if p.proposal_id == sid), None)
             if prop is None:
                 raise WorkflowError("That proposal is no longer on the draft.")
+            kept = ""
+            typed = unsaved_payload(stage, payload_text, cur) if shown_run == run_id else None
+            if typed is not None and act != "reject":
+                wf.update_draft(run_id, stage, typed)  # what you typed first, the decision on top of it
+                kept = " Your unsaved edits were saved first."
             if act == "accept":
                 out = wf.decide_proposal(run_id, stage, sid, Decision.ACCEPTED, note=note)
                 msg = f"Accepted {prop.target_path}."
@@ -919,7 +944,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             # "listed": this answer already carries the list, so the stage callback leaves it alone
             tick = {
                 "ok": True,
-                "msg": msg,
+                "msg": msg + kept,
                 "n": ctx.triggered[0]["value"],
                 "pid": sid,
                 "act": act,

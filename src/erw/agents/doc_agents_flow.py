@@ -239,6 +239,8 @@ def broker_risks(
 class DocReportAgent:
     agent_id = "doc-report"
     stage = StageId.VIEW
+    item_keys = {"claims": ("text",)}  # see erw.services.agent_runs.item_key
+    generated_fields = {"claims": ("evidence_ids",)}  # a new evidence id each run
 
     def propose(self, ctx: AgentContext) -> list[Proposal]:
         recs = docs.own_documents(ctx.run_id, with_text=False)

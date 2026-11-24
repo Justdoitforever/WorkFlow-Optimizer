@@ -234,6 +234,16 @@ class StageWorkflow:
             repo.add_proposals(row.output_id, proposals)
             return repo.to_output(row)
 
+    def refresh_proposals(self, run_id: str, stage: StageId, pairs: list[tuple[str, Proposal]]) -> int:
+        """Replace the content of undecided proposals on the working draft: (proposal id, newer proposal).
+        Returns how many were changed."""
+        if not pairs:
+            return 0
+        with self.Session.begin() as s:
+            repo = Repository(s)
+            row = self._open_draft(repo, run_id, stage)
+            return sum(repo.refresh_proposal(row.output_id, pid, p) for pid, p in pairs)
+
     def decide_proposal(
         self,
         run_id: str,

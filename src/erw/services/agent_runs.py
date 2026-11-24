@@ -63,6 +63,93 @@ def field_of(target_path: str) -> str:
     return target_path.replace("[]", "")
 
 
+def _agent(agent_id: str) -> Any:
+    for a in AGENTS.values():
+        if a.agent_id == agent_id:
+            return a
+    for extras in EXTRA_AGENTS.values():
+        for a in extras:
+            if a.agent_id == agent_id:
+                return a
+    return None
+
+
+def _norm(v: Any) -> str:
+    return " ".join(str(v if v is not None else "").lower().split())
+
+
+def compare_key(p: Proposal) -> str:
+    """Text form of a proposal's value for "same as before" checks: ``value_key`` without the fields the
+    agent generates afresh each run (an agent lists them in ``generated_fields``, by field: an exhibit's
+    new id, a claim's new evidence id)."""
+    generated = getattr(_agent(p.agent_id), "generated_fields", None) or {}
+    extra = set(generated.get(field_of(p.target_path), ()))
+    v = p.proposed_value
+    if extra and isinstance(v, dict):
+        v = {k: x for k, x in v.items() if k not in extra}
+    return value_key(v)
+
+
+def item_key(p: Proposal) -> tuple[str, str, str]:
+    """Which item a proposal is about, so a re-run recognises it even when its wording changed:
+    (agent, field, identity). A single-value field is one item; a list item is identified by the fields
+    its agent names in ``item_keys`` (an exhibit by its chart, a section by its title), a text item by its
+    text, anything else by its whole value."""
+    fld = field_of(p.target_path)
+    if not p.target_path.endswith("[]"):
+        return (p.agent_id, fld, "")
+    keys = (getattr(_agent(p.agent_id), "item_keys", None) or {}).get(fld)
+    v = p.proposed_value
+    if keys and isinstance(v, dict):
+        ident = [_norm(v.get(k)) for k in keys]
+        if any(ident):
+            return (p.agent_id, fld, json.dumps(ident))
+    if isinstance(v, str):
+        return (p.agent_id, fld, _norm(v))
+    return (p.agent_id, fld, compare_key(p))
+
+
+@dataclass
+class Matched:
+    """What a re-run found against the draft's proposals."""
+
+    fresh: list[Proposal] = field(default_factory=list)  # new items, or changed since decided
+    refresh: list[tuple[str, Proposal]] = field(default_factory=list)  # (pending id, newer content)
+    waiting: int = 0  # the same content is already waiting for a decision
+    decided: int = 0  # the same content was already accepted, edited or rejected
+
+
+def match_existing(new: list[Proposal], existing: list[Proposal]) -> Matched:
+    """Sort a re-run's proposals against the draft's: the same item with the same content (pending or
+    decided) is not proposed again; the same item with changed content updates the one still pending, or
+    is proposed afresh when the earlier one was decided (a rejected item comes back only when its content
+    changed). Matching is by item (``item_key``), not by text alone."""
+    out = Matched()
+    pending: dict[tuple[str, str, str], list[Proposal]] = {}
+    decided: dict[tuple[str, str, str], set[str]] = {}
+    for e in existing:
+        if e.decision is None:
+            pending.setdefault(item_key(e), []).append(e)
+        else:
+            decided.setdefault(item_key(e), set()).add(compare_key(e))
+    used: set[str] = set()
+    for p in new:
+        k, ck = item_key(p), compare_key(p)
+        waiting = [e for e in pending.get(k, []) if e.proposal_id not in used]
+        same = next((e for e in waiting if compare_key(e) == ck), None)
+        if same is not None:
+            used.add(same.proposal_id)
+            out.waiting += 1
+        elif ck in decided.get(k, set()):
+            out.decided += 1
+        elif waiting:
+            used.add(waiting[0].proposal_id)
+            out.refresh.append((waiting[0].proposal_id, p))
+        else:
+            out.fresh.append(p)
+    return out
+
+
 # ------------------------------------------------------------------ run history
 @dataclass
 class AgentRunInfo:
@@ -96,7 +183,8 @@ def rejected_before(wf: StageWorkflow, run_id: str, stage: StageId) -> dict[tupl
         )
         out: Counter[tuple[str, str, str]] = Counter()
         for agent_id, path, value in s.execute(q):
-            out[(agent_id, field_of(path), value_key(value))] += 1
+            ck = compare_key(Proposal(agent_id=agent_id, target_path=path, proposed_value=value))
+            out[(agent_id, field_of(path), ck)] += 1
         return dict(out)
 
 
@@ -107,7 +195,7 @@ def suppress(
     proposals kept for that field. Returns (kept, skipped summaries)."""
     kept, skipped = [], []
     for p in proposals:
-        key = (p.agent_id, field_of(p.target_path), value_key(p.proposed_value))
+        key = (p.agent_id, field_of(p.target_path), compare_key(p))
         if key in rejected:
             skipped.append(
                 {"field": field_of(p.target_path), "value": p.proposed_value, "times": rejected[key]}
@@ -147,18 +235,11 @@ def run_agent(wf: StageWorkflow, run_id: str, stage: StageId) -> tuple[str, Agen
     except Exception:  # noqa: BLE001 - a citation detail must not block the agent run
         pass
     kept, skipped = suppress(props, rejected_before(wf, run_id, stage))
-    pending = {
-        (p.agent_id, field_of(p.target_path), value_key(p.proposed_value))
-        for p in cur.proposals
-        if p.decision is None
-    }
-    fresh = [
-        p for p in kept if (p.agent_id, field_of(p.target_path), value_key(p.proposed_value)) not in pending
-    ]
-    duplicates = len(kept) - len(fresh)
-    kept = fresh
+    m = match_existing(kept, list(cur.proposals))
+    kept = m.fresh
     if kept:
         wf.add_proposals(run_id, stage, kept)
+    refreshed = wf.refresh_proposals(run_id, stage, m.refresh)
     info = AgentRunInfo(
         agent_id=agent.agent_id,
         ran_at=utcnow(),
@@ -186,8 +267,12 @@ def run_agent(wf: StageWorkflow, run_id: str, stage: StageId) -> tuple[str, Agen
     msg = f"{len(kept)} proposal(s) added."
     if skipped:
         msg += f" {len(skipped)} skipped: you rejected the same value before."
-    if duplicates:
-        msg += f" {duplicates} already waiting for your decision."
+    if refreshed:
+        msg += f" {refreshed} waiting proposal(s) updated: their content changed."
+    if m.waiting:
+        msg += f" {m.waiting} already waiting for your decision."
+    if m.decided:
+        msg += f" {m.decided} unchanged since you decided them."
     if ctx.notes:
         msg += " " + " ".join(ctx.notes)
     return msg, info
