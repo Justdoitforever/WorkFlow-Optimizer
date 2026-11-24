@@ -199,3 +199,43 @@ def test_picker_lists_quarter_only_lines():
     assert "doc.segments.arr" in [o["value"] for o in lines]
     assert "doc.segments.arr" in [p["value"] for p in parents]
     assert len({o["value"] for o in lines}) == len(lines)  # each line listed once
+
+
+def test_picker_names_the_line_a_repeated_label_sits_under():
+    """ "Digital Media" under revenue and under cost by segment are two lines; the picker says which."""
+    from app.pages import stage3_history as page
+
+    data = payload()
+    for key, label, parent in [
+        ("co.segments.segment.revenues", "Revenue by segment:", ""),
+        ("co.segments.segment.revenues.x.dm", "Digital Media", "co.segments.segment.revenues"),
+        ("co.segments.segment.cost", "Cost by segment", ""),
+        ("co.segments.segment.cost.x.dm", "Digital Media", "co.segments.segment.cost"),
+    ]:
+        style = "heading" if not parent else "item"
+        data["lines"].append(
+            {
+                "line_id": key,
+                "statement": "segments",
+                "label": label,
+                "order": len(data["lines"]),
+                "depth": 1 if parent else 0,
+                "style": style,
+            }
+        )
+        if parent:
+            data["facts"].append(
+                fact(
+                    key,
+                    "FY 2025-01-27..2026-01-25",
+                    10.0,
+                    line_label=label,
+                    statement="segments",
+                    parent=parent,
+                )
+            )
+    lines, _, _ = page.editor_options(data, "segments")
+    labels = {o["value"]: o["label"] for o in lines}
+    assert labels["co.segments.segment.revenues.x.dm"].startswith("Digital Media (Revenue by segment) ")
+    assert labels["co.segments.segment.cost.x.dm"].startswith("Digital Media (Cost by segment) ")
+    assert labels["revenue"].startswith("Revenue \u00b7")  # a label used once is shown as it is

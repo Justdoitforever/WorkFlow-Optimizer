@@ -928,7 +928,7 @@ def _with_parent_labels(rows: list[S.Row]) -> list[tuple[S.Row, str]]:
     for r in rows:
         while above and above[-1].depth >= r.depth:
             above.pop()
-        out.append((r, above[-1].label if counts[r.label] > 1 and above else ""))
+        out.append((r, above[-1].label.rstrip(" :") if counts[r.label] > 1 and above else ""))
         above.append(r)
     return out
 
