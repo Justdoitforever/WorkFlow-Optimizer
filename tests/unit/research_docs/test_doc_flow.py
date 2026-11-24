@@ -216,6 +216,15 @@ def test_stage6_market_view_claims_and_risks(root):
     )
     assert any("$120 price target" in c.proposed_value["text"] for c in claims)
     assert by["risks[]"] and "p." in by["risks[]"][0].proposed_value
+    # Stage 5 stores the price with its date and source: it is read the same way
+    stored = {"share_price": {"value": 100.0, "date": "2026-11-23", "source": "exchange close"}}
+    inp = StageInput(inherited={"valuation": {"inputs": stored}})
+    (mv,) = [
+        p
+        for p in DocReportAgent().propose(AgentContext("r", StageId.VIEW, inp, {}))
+        if p.target_path == "market_view"
+    ]
+    assert "vs the $100.00 share price" in mv.proposed_value and "No approved share price" not in mv.rationale
 
 
 def test_no_documents_or_another_company_proposes_nothing(root):

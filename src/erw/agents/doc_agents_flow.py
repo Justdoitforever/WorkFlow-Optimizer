@@ -196,9 +196,12 @@ class DocBriefAgent:
 
 # ------------------------------------------------------------------ Stage 6
 def _share_price(ctx: AgentContext) -> float | None:
+    """The approved Stage 5 share price. Stage 5 stores it as ``{"value", "date", "source"}``; a bare
+    number (older drafts) is read too."""
+    from erw.services.scorecard import share_price
+
     val = ctx.input.effective().get(StageId.VALUATION.key) or {}
-    p = (val.get("inputs") or {}).get("share_price")
-    return float(p) if isinstance(p, (int, float)) and p > 0 else None
+    return share_price({"share_price": (val.get("inputs") or {}).get("share_price")}) or share_price(val)
 
 
 BROKER_RISK_RATING = (3, 3)  # probability, impact for a risk only a broker names (no filing or model check)

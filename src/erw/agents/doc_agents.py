@@ -31,6 +31,7 @@ from erw.domain.models import ClaimType, Evidence, Proposal, StageId
 from erw.ingest import kpi_vocab as kv
 from erw.ingest.research_extract import segment_slug
 from erw.services import research_docs as docs
+from erw.services.scorecard import share_price
 
 PCT = {"pct"}
 
@@ -417,7 +418,9 @@ class BrokerValuationAgent:
             _doc_notes(ctx, _industry(ctx))
         payload = ctx.current_payload or {}
         have = {(v.get("broker"), v.get("report_date")) for v in payload.get("street_views") or []}
-        price = (payload.get("inputs") or {}).get("share_price")
+        price = share_price(
+            {"share_price": (payload.get("inputs") or {}).get("share_price")}
+        )  # {"value": ...}
         proposals = []
         for v in views:
             if (v["broker"], v["report_date"]) in have:
