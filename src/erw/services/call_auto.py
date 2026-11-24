@@ -581,8 +581,14 @@ def ensure(run_id: str | None, session_factory: Any, force: bool = False) -> dic
             from erw.ingest.sec import default_client
 
             run_job(run_id, session_factory, client=default_client())
-            with _GUARD:  # the job itself may have added the release to the store
-                _CHECKED[run_id] = (time.monotonic(), _doc_signature(run_id))
+            # The job itself may have added the release to the store: that file counts as checked. A
+            # transcript the analyst uploaded while the job ran was not read, so it must make the next
+            # call due (taking the store as it is now would leave it unscored until the recheck).
+            own = {f"{d}.json" for d in (marker(run_id).get("registered") or {}).values()}
+            seen = set(filter(None, signature.split(",")))
+            now = set(filter(None, _doc_signature(run_id).split(",")))
+            with _GUARD:
+                _CHECKED[run_id] = (time.monotonic(), ",".join(sorted(seen | (now & own))))
 
         thread = threading.Thread(target=work, name=f"call-auto-{run_id}", daemon=True)
         _THREADS[run_id] = thread

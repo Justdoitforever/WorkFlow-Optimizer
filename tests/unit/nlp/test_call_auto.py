@@ -484,3 +484,41 @@ def test_extreme_passages_are_the_companys_and_questions_are_listed_apart():
     assert "weak results" in s["analyst_questions"][0]["text"]
     # tone by group still counts the questions
     assert {g["name"] for g in s["by_group"]} == {ca.MANAGEMENT, ca.ANALYSTS}
+
+
+def test_a_transcript_uploaded_while_the_job_runs_makes_the_next_check_due(run, session_factory, monkeypatch):
+    """The job registers the release it fetched (that file counts as read); a transcript the analyst adds
+    while it runs was not read, so the next page refresh starts the job again instead of waiting for the
+    half-hourly recheck."""
+    from erw.ingest import sec
+
+    folder = docs._dir(run)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "doc_before.json").write_text("{}", encoding="utf-8")
+    jobs: list[str] = []
+
+    def fake_job(run_id, session_factory, client=None, **kw):
+        jobs.append(run_id)
+        if len(jobs) == 1:
+            (folder / "doc_release.json").write_text("{}", encoding="utf-8")  # the job's own release
+            call_auto._save_marker(run_id, {"registered": {"2026-09-10_press_release": "doc_release"}})
+            (folder / "doc_upload.json").write_text("{}", encoding="utf-8")  # the analyst's, mid-job
+        return {}
+
+    monkeypatch.setattr(call_auto, "run_job", fake_job)
+    monkeypatch.setattr(sec, "default_client", lambda: None)
+    monkeypatch.setattr(call_auto, "_CHECKED", {})
+    monkeypatch.setattr(call_auto, "_THREADS", {})
+
+    def check() -> None:
+        call_auto.ensure(run, session_factory)
+        thread = call_auto._THREADS.get(run)
+        if thread is not None:
+            thread.join(10)
+
+    check()
+    assert jobs == [run]
+    check()  # the upload was not read: due again
+    assert jobs == [run, run]
+    check()  # nothing new since: not due
+    assert jobs == [run, run]
