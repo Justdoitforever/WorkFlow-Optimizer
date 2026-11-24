@@ -1592,6 +1592,39 @@ def _cons_build(d: ReportData, o: dict[str, Any]) -> Built:
     )
 
 
+def _chg_applies(d: ReportData) -> str | None:
+    t = d.estimate_table()
+    if t is None or not t.rows:
+        return None
+    if t.first:
+        return "first approved estimates for the company: new estimates against consensus"
+    return f"changes since our last approved estimates ({t.prev_label.split(',')[0]})"
+
+
+def _chg_build(d: ReportData, o: dict[str, Any]) -> Built:
+    from erw.engine import estimate_changes as ec
+
+    t = d.estimate_table(str(o.get("settings") or ""))
+    said = ec.sentences(t)
+    takeaway = next((x for x in said if x.startswith("We ")), "") or (said[0] if said else "Estimate changes")
+    notes = list(t.notes)
+    if t.prev_label:
+        notes.append(f"Previous: {t.prev_label}.")
+    if t.base_label:
+        notes.append(f"Baseline: {t.base_label}.")
+    elif str(o.get("settings") or "").strip() and not t.has_base:
+        notes.append(f"No approved version named {o.get('settings')!s}: baseline not shown.")
+    notes += [f"Left out: {name}, {why}." for name, why in t.left_out]
+    street = sorted({r.street_source for r in t.rows if r.street_source})
+    return Built(
+        table=ec.grid(t),
+        takeaway=takeaway.rstrip("."),
+        units="$ millions; EPS and price target in $; margins in %, changes in bp; other changes in %",
+        source=_src(d, f"{OURS} (base case, approved versions)", "; ".join(street) or "no Street data"),
+        note=" ".join(notes),
+    )
+
+
 def _kpi_series(d: ReportData) -> dict[str, list[dict[str, Any]]]:
     out: dict[str, list[dict[str, Any]]] = {}
     for r in d.kpis:
@@ -2405,6 +2438,19 @@ _DEFS: list[ChartDef] = [
         kind="table",
         order=26,
         size="wide",
+    ),
+    ChartDef(
+        "estimate_changes",
+        "Estimate changes",
+        "street",
+        ("estimates", "financial", "earnings", "summary", "variant"),
+        "an approved forecast; the previous approved version and Street consensus where there are any",
+        _chg_applies,
+        _chg_build,
+        kind="table",
+        order=27,
+        size="wide",
+        settings_help="Optional baseline to compare with as well, by version code: baseline: E2",
     ),
     ChartDef(
         "valuation_summary",

@@ -70,6 +70,10 @@ class ReportData:
     prices: list[tuple[str, float]] = field(default_factory=list)
     price_source: str = ""
     filings: str = "Company filings (SEC 10-K, XBRL)"
+    # our approved estimate versions for this company (erw.services.estimate_history.history_for);
+    # None = not loaded (tests, or the records could not be read: then no table, never "first version")
+    estimates: dict[str, Any] | None = None
+    estimates_error: str = ""
 
     # ------------------------------------------------------------------ classification
     @property
@@ -185,6 +189,25 @@ class ReportData:
             return float(t)
         return sc.price_target(self.valuation)  # the approved Stage 5 target until the report sets its own
 
+    # ------------------------------------------------------------------ estimate changes
+    def estimate_table(self, settings: str = "") -> Any:
+        """The estimate-changes table (erw.engine.estimate_changes.Table) for the approved forecast and
+        target, against the last approved version and the baseline ``settings`` names ("baseline: E2").
+        None when the version history was not loaded or there is no linked-model forecast."""
+        from erw.engine import estimate_changes as ec
+
+        if self.estimates is None:
+            return None
+        return ec.table_from_history(
+            self.estimates,
+            self.forecast,
+            self.valuation,
+            street_rows=[r for r in self.street_rows if isinstance(r, dict)],
+            views=self.broker_views,
+            financial=self.financial,
+            baseline=settings,
+        )
+
     # ------------------------------------------------------------------ segments
     def axes(self) -> list[Axis]:
         """Every revenue split that is worth a chart: at least two lines that add up to revenue (within 5%)
@@ -296,6 +319,8 @@ def gather(
     price_source: str = "",
     quarter_lines: list[dict[str, Any]] | None = None,
     quarter_lines_error: str = "",
+    estimates: dict[str, Any] | None = None,
+    estimates_error: str = "",
 ) -> ReportData:
     """ReportData from the Stage 6 inherited payloads. Optional sources are passed in (tests, the PDF
     export) or loaded with :func:`load_context` (the app)."""
@@ -319,6 +344,8 @@ def gather(
         price_source=price_source,
         quarter_lines=list(quarter_lines or []),
         quarter_lines_error=quarter_lines_error,
+        estimates=estimates,
+        estimates_error=estimates_error,
     )
     if street is not None:
         d.street_rows = list(getattr(street, "rows", []) or [])
@@ -356,6 +383,14 @@ def load_context(ticker: str, run_id: str | None) -> dict[str, Any]:
             out["quarter_lines"] = research_docs.forecast_lines(run_id)
         except Exception as exc:  # noqa: BLE001 - reported: the quarterly comparison says it could not be read
             out["quarter_lines_error"] = f"{type(exc).__name__}: {exc}"
+    if run_id:
+        try:
+            from erw.db.session import get_sessionmaker
+            from erw.services import estimate_history
+
+            out["estimates"] = estimate_history.history_for(get_sessionmaker(), ticker, run_id)
+        except Exception as exc:  # noqa: BLE001 - reported: the estimate-changes table says it could not be read
+            out["estimates_error"] = f"{type(exc).__name__}: {exc}"
     try:
         from erw.config import settings
         from erw.ingest import prices_yahoo

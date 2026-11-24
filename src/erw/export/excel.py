@@ -11,6 +11,9 @@ Built from one completed run's frozen, approved stage outputs. Sheets:
 * Forecast     statements per case (rows = line items, columns = years), as values
 * Assumptions  driver values per case, rationale and outlier justification
 * History      approved facts with their source, ratios, flags
+* Estimate changes
+               headline estimates and price target: new, previous approved version, change, consensus
+               and our difference from it (changes are live formulas); only when the caller loads them
 * Checks       Stage 4 model checks and Stage 5 valuation checks
 * Report       the Stage 6 report text
 
@@ -434,6 +437,104 @@ def _checks(ws: Worksheet, run: CompletedRun) -> None:
     _widths(ws, {"A": 12, "B": 70, "C": 10, "D": 90})
 
 
+# ------------------------------------------------------------------ estimate changes
+def estimate_table_for(co: Company, run: CompletedRun, session_factory: Any) -> Any:
+    """The estimate-changes table for a completed run (erw.engine.estimate_changes.Table), or the error
+    text when the earlier versions or the Street data could not be read (never an empty "first version")."""
+    from erw.engine import estimate_changes as ec
+    from erw.services import estimate_history, street
+
+    try:
+        history = estimate_history.history_for(session_factory, co.ticker, None)
+        history["current"] = [
+            run.output_ids.get(StageId.FORECAST, ""),
+            run.output_ids.get(StageId.VALUATION, ""),
+        ]
+        sd = street.load(co.ticker, run.run.run_id)
+        return ec.table_from_history(
+            history,
+            run.payloads.get(StageId.FORECAST, {}),
+            run.payloads.get(StageId.VALUATION, {}),
+            street_rows=list(sd.rows),
+            views=list(sd.views),
+            financial=ec.is_financial(run.payloads.get(StageId.BUSINESS, {})),
+        )
+    except Exception as exc:  # noqa: BLE001 - reported on the sheet, never guessed around
+        return f"{type(exc).__name__}: {exc}"
+
+
+def _diff_formula(new: str, old: str, unit: str) -> str:
+    """Live change formula: percentage points for margins, % for money and per-share lines."""
+    return f"={new}-{old}" if unit == "pct" else f'=IF({old}=0,"",{new}/{old}-1)'
+
+
+def _estimate_changes(ws: Worksheet, table: Any) -> None:
+    from erw.engine import estimate_changes as ec
+
+    r = _title(
+        ws, "Estimate changes", "Our approved estimates: new vs previous approved version, and vs consensus"
+    )
+    if isinstance(table, str):
+        ws.cell(
+            row=r, column=1, value=f"Earlier estimates could not be read ({table}); no changes are shown."
+        )
+        ws.column_dimensions["A"].width = 110
+        return
+    if table is None or not table.rows:
+        ws.cell(row=r, column=1, value="No linked-model forecast: no headline estimates to compare.")
+        return
+    cols = ["Line", "Period", "New"]
+    if not table.first:
+        cols += ["Previous", "Change"]
+    if table.has_base:
+        cols += ["Baseline", "vs baseline"]
+    cols += ["Consensus", "n", "vs consensus", "Consensus source"]
+    _header(ws, r, cols)
+    fmt = {"usd_m": MILLIONS, "usd": MONEY, "pct": PCT}
+    for row in table.rows:
+        r += 1
+        c = {name: get_column_letter(i) for i, name in enumerate(cols, start=1)}
+        vals: dict[str, Any] = {
+            "Line": ec.row_label(row),
+            "Period": row.period,
+            "New": row.new,
+            "Previous": row.prev,
+            "Baseline": row.base,
+            "Consensus": row.street,
+            "n": row.street_n or None,
+            "Consensus source": row.street_source,
+        }
+        for name, other in (
+            ("Change", "Previous"),
+            ("vs baseline", "Baseline"),
+            ("vs consensus", "Consensus"),
+        ):
+            if other in c and vals.get(other) is not None and row.new is not None:
+                vals[name] = _diff_formula(f"{c['New']}{r}", f"{c[other]}{r}", row.unit)
+        for name in cols:
+            cell = ws.cell(row=r, column=cols.index(name) + 1, value=_text(vals.get(name)))
+            if name in ("New", "Previous", "Baseline", "Consensus"):
+                cell.number_format = fmt[row.unit]
+                if name == "New":
+                    cell.font = BOLD
+            elif name in ("Change", "vs baseline", "vs consensus"):
+                cell.number_format = "+0.0%;-0.0%" if row.unit != "pct" else "+0.00%;-0.00%"
+    r += 2
+    notes = list(table.notes)
+    if table.prev_label:
+        notes.append(f"Previous: {table.prev_label}.")
+    if table.base_label:
+        notes.append(f"Baseline: {table.base_label}.")
+    notes += [f"Left out: {name}, {why}." for name, why in table.left_out]
+    notes.append("Margin changes are in percentage points (0.50% = 50 bp); other changes in %.")
+    for n in notes:
+        ws.cell(row=r, column=1, value=_text(n)).font = Font(italic=True, color="64748B")
+        r += 1
+    _widths(
+        ws, {"A": 34, "B": 10, "C": 12, "D": 12, "E": 12, "F": 12, "G": 12, "H": 12, "I": 8, "J": 14, "K": 30}
+    )
+
+
 def _report(ws: Worksheet, run: CompletedRun) -> None:
     doc = run.view.get("report_doc") or ""
     _title(ws, "Report", f"Stage 6 report, approved {run.approved_at:%Y-%m-%d}" if run.approved_at else "")
@@ -445,8 +546,10 @@ def _report(ws: Worksheet, run: CompletedRun) -> None:
     ws.column_dimensions["A"].width = 130
 
 
-def master_model_xlsx(co: Company, run: CompletedRun | None = None) -> bytes:
-    """Workbook bytes for a company's master model (latest completed run by default)."""
+def master_model_xlsx(co: Company, run: CompletedRun | None = None, estimates: Any = None) -> bytes:
+    """Workbook bytes for a company's master model (latest completed run by default). ``estimates``: the
+    run's estimate-changes table or the error that stopped it loading (:func:`estimate_table_for`);
+    None leaves the sheet out."""
     run = run or co.master
     run = dataclasses.replace(run, payloads=_xml_safe(run.payloads))  # text read from PDFs can break the file
     wb = Workbook()
@@ -462,6 +565,13 @@ def master_model_xlsx(co: Company, run: CompletedRun | None = None) -> bytes:
         ("Report", _report),
     ):
         build(wb.create_sheet(name), run)
+    if estimates is not None:
+        ws_e = wb.create_sheet("Estimate changes")
+        _estimate_changes(ws_e, estimates)
+        wb.move_sheet(
+            "Estimate changes",
+            offset=wb.sheetnames.index("Forecast") + 1 - wb.sheetnames.index("Estimate changes"),
+        )
     # the linked model with live formulas, after Valuation
     if add_linked_model(wb, run.payloads.get(StageId.FORECAST, {})):
         for i, name in enumerate(("Inputs", "IS", "BS", "CF", "Schedules")):

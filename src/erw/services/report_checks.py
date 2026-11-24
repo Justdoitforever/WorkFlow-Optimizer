@@ -738,6 +738,38 @@ def _dated(code: str, what: str, when: Any, today: date, max_age: int, where: st
 
 
 # ------------------------------------------------------------------------------------ entry points
+def estimate_change_items(view: dict[str, Any], ctx: Context) -> list[Item]:
+    """Every "We raise / lower / keep ..." sentence against the estimate-changes table (the exhibit's
+    numbers: our approved versions and consensus). Direction, % change and new value must agree; a change
+    claimed with no previous version is an error too."""
+    from erw.engine import estimate_changes as ec
+
+    data = ctx.data
+    table = data.estimate_table() if data is not None and hasattr(data, "estimate_table") else None
+    if table is None:
+        return []
+    out: list[Item] = []
+    for target, where, text, fix_key in texts(view):
+        for bad in ec.check_text(text, table):
+            start = text.find(bad["found"])
+            out.append(
+                Item(
+                    "consistency.estimate_change",
+                    "consistency",
+                    ERROR,
+                    f"The estimate change does not match the Estimate changes table: {bad['expected']}.",
+                    where,
+                    target,
+                    found=bad["found"],
+                    expected=bad["expected"],
+                    snippet=bad["snippet"],
+                    start=start if fix_key == "section" else -1,
+                    end=start + len(bad["found"]) if fix_key == "section" and start >= 0 else -1,
+                )
+            )
+    return out
+
+
 def run(view: dict[str, Any], inherited: dict[str, Any], ctx: Context | None = None) -> Report:
     """All checks. Without ``ctx`` the database-backed checks are skipped (and listed in ``skipped``)."""
     rep = Report()
@@ -750,6 +782,7 @@ def run(view: dict[str, Any], inherited: dict[str, Any], ctx: Context | None = N
     rep.items += exhibit_items(view, ctx, refs)
     if ctx is not None:
         rep.items += freshness_items(view, inherited, ctx, numbers)
+        rep.items += estimate_change_items(view, ctx)
     else:
         rep.skipped.append(
             "Freshness, cited versions and exhibit data were not checked (they need the run's records)."

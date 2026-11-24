@@ -976,17 +976,8 @@ def estimates(c: Ctx, full: bool = False) -> Writer:
     if gline:
         w.say(gline[0], GUIDANCE, c.r(4), docs=gline[1])
     w.end()
-    # estimate changes
-    prior = _prior_estimates(c)
-    if prior:
-        w.say(prior, ASSUMPTION, c.r(4))
-    else:
-        w.say(
-            f"This is the first report on {c.name} in this workbench, so there are no earlier estimates to "
-            "compare with",
-            FACT,
-            c.r(4),
-        )
+    # estimate changes: against our last approved estimates (erw.services.estimate_history)
+    _estimate_changes(c, w)
     w.end()
     if full:
         _profitability(c, w)
@@ -1125,24 +1116,27 @@ def _guidance_line(c: Ctx, track: list[dict[str, Any]]) -> tuple[str, list[str]]
     return None
 
 
-def _prior_estimates(c: Ctx) -> str:
-    """Old versus new: the previous approved Stage 6 report's figures are not stored as numbers, so this
-    reads the Stage 4 versions only when the forecast carries its own change log."""
-    changes = (c.d.forecast or {}).get("estimate_changes")
-    if isinstance(changes, list) and changes:
-        parts = []
-        for ch in changes[:3]:
-            if (
-                isinstance(ch, dict)
-                and isinstance(ch.get("old"), (int, float))
-                and isinstance(ch.get("new"), (int, float))
-            ):
-                parts.append(
-                    f"{ch.get('label') or ch.get('metric')} from {ch['old']:,.2f} to {ch['new']:,.2f}"
-                )
-        if parts:
-            return "Since the previous forecast we changed " + join_names(parts)
-    return ""
+def _estimate_changes(c: Ctx, w: Writer) -> None:
+    """Old versus new, in the words of the "Estimate changes" exhibit (the report checks read them back
+    against the same table). When the earlier versions could not be read, nothing is said about them:
+    "first report" is only written when the records were read and hold no earlier version."""
+    from erw.engine import estimate_changes as ec
+
+    d = c.d
+    if d.estimates is None:
+        if d.estimates_error:
+            c.notes.append(
+                f"Estimate changes: our earlier approved estimates could not be read ({d.estimates_error}), "
+                "so no change is reported"
+            )
+        return
+    t = d.estimate_table()
+    if t is None or not t.rows:
+        return
+    for sentence in ec.sentences(t):
+        w.say(sentence, FACT if sentence.startswith("These are") else ASSUMPTION, c.r(4, 5))
+    for name, why in t.left_out:
+        c.notes.append(f"Estimate changes: {name} left out, {why}")
 
 
 def _profitability(c: Ctx, w: Writer) -> None:

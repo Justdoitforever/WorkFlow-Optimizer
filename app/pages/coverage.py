@@ -18,7 +18,13 @@ from app.components import call_sentiment_chart
 from app.components.report_view import report_view
 from app.services import session_factory
 from erw.domain.models import StageId
-from erw.export.excel import master_model_xlsx, model_filename, report_filename, report_markdown
+from erw.export.excel import (
+    estimate_table_for,
+    master_model_xlsx,
+    model_filename,
+    report_filename,
+    report_markdown,
+)
 from erw.export.report_pdf import report_pdf
 from erw.services import coverage as cov
 
@@ -462,7 +468,8 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         co, run = found
         banner = _check_banner(run)  # the same checks as Stage 6: the file downloads, with a warning
         if trig["kind"] == "model":
-            return dcc.send_bytes(master_model_xlsx(co, run), model_filename(co, run)), banner
+            est = estimate_table_for(co, run, session_factory())
+            return dcc.send_bytes(master_model_xlsx(co, run, est), model_filename(co, run)), banner
         if trig["kind"] == "report_pdf":
             meta = (
                 f"{co.name} ({co.ticker}) · completed {run.approved_at:%d %b %Y} · "
