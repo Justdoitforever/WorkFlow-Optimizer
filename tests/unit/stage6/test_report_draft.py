@@ -108,8 +108,8 @@ def test_value_range_spans_the_targets_bear_and_bull_cases():
 
 
 def test_a_bank_valued_on_book_gets_no_dcf_sentences():
-    """Dress rehearsal 2 (JPM): with the DCF left out in Stage 5 the draft still said "the probability-weighted
-    DCF value of $530.78 is the cross-check", "The DCF discounts at a WACC of 9.5%" and gave DCF scenario
+    """Dress rehearsal 2 (JPM): with the DCF left out in Stage 5 the draft still quoted the probability-
+    weighted DCF value as the cross-check, said "The DCF discounts at a WACC of 9.5%", gave DCF scenario
     values, and applied 1.9x P/B to "forward earnings"."""
     inh = industrial()
     val = inh[StageId.VALUATION.key]
