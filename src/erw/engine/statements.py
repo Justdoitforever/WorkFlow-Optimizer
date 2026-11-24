@@ -758,6 +758,90 @@ def balance_ties(st: Statement, tolerance: float = 0.005) -> dict[str, bool]:
     return out
 
 
+@dataclass(frozen=True)
+class SubtotalCheck:
+    """One subtotal in one column: the sum of its lines (calculation linkbase weights) vs its own figure."""
+
+    statement: str
+    key: str
+    label: str
+    column: str
+    reported: float
+    computed: float
+    lines: tuple[str, ...]  # labels of the lines that add up into it (with a figure in this column)
+
+    @property
+    def gap(self) -> float:
+        return self.reported - self.computed
+
+    @property
+    def ok(self) -> bool:
+        # figures are filed rounded to the million: allow half a million per line, or 0.5%
+        return abs(self.gap) <= max(0.005 * abs(self.reported), 0.5 * (len(self.lines) + 1))
+
+
+def subtotal_checks(
+    statements: dict[str, Statement], lines: list[dict[str, Any]] | None
+) -> list[SubtotalCheck]:
+    """Every subtotal the company's calculation linkbase defines (``calc_parent`` / ``weight`` on the
+    payload's lines), checked in every column where it and at least one of its lines have a figure. A line
+    with no figure in a column counts as zero there (a line the company showed in other years only); if
+    that is wrong the check fails and says so, it never passes by it. A hidden line drops the check.
+
+    A subtotal an earlier report added up differently (``calc_alt`` on its lines) passes in a column when
+    either way adds up there; when neither does, the latest way is reported. Use annual statements:
+    quarterly cash flows mix year-to-date figures."""
+    # parent -> set id ("" = the latest report) -> [(child, weight)]
+    sets: dict[str, dict[str, list[tuple[str, float]]]] = {}
+
+    def link(parent_id: str, child_id: str, weight: Any, set_id: str) -> None:
+        if not isinstance(weight, (int, float)) or not weight:
+            return
+        child, parent = line_key(child_id), line_key(parent_id)
+        if not child or not parent or child == parent:
+            return
+        kids = sets.setdefault(parent, {}).setdefault(set_id, [])
+        if child not in {k for k, _ in kids}:
+            kids.append((child, float(weight)))
+
+    for ln in lines or []:
+        if ln.get("status", "approved") == "rejected":
+            continue
+        lid = str(ln.get("line_id") or "")
+        if ln.get("calc_parent"):
+            link(str(ln["calc_parent"]), lid, ln.get("weight"), "")
+        for alt in ln.get("calc_alt") or []:
+            if isinstance(alt, dict) and alt.get("parent"):
+                link(str(alt["parent"]), lid, alt.get("weight"), str(alt.get("set") or "earlier"))
+    out: list[SubtotalCheck] = []
+    for skey, st in statements.items():
+        rows = {r.key: r for r in st.rows}
+        for parent, by_set in sets.items():
+            prow = rows.get(parent)
+            if prow is None:
+                continue
+            ways = [kids for sid, kids in sorted(by_set.items(), key=lambda kv: kv[0] != "")]
+            ways = [kids for kids in ways if all(c in rows for c, _ in kids)]
+            for col in st.columns:
+                total = prow.value(col)
+                if total is None:
+                    continue
+                found: list[SubtotalCheck] = []
+                for kids in ways:
+                    vals = [rows[c].value(col) for c, _ in kids]
+                    if all(v is None for v in vals):
+                        continue
+                    pairs = [
+                        (w, v, rows[c].label) for (c, w), v in zip(kids, vals, strict=True) if v is not None
+                    ]
+                    computed = sum(w * v for w, v, _ in pairs)
+                    used = tuple(label for _, _, label in pairs)
+                    found.append(SubtotalCheck(skey, parent, prow.label, col.label, total, computed, used))
+                if found:
+                    out.append(next((c for c in found if c.ok), found[0]))
+    return out
+
+
 # --------------------------------------------------------------------------------- chart transforms
 MODES = {
     "absolute": "Reported value",

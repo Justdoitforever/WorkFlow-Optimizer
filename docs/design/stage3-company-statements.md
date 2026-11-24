@@ -158,3 +158,30 @@ Millions / Thousands / Billions" for scale. Estimate columns are skipped. Indent
 5. Segments/KPI tab from dimensional facts.
 6. Line editor + adjusted values + non-GAAP adjustments in the page.
 7. Stage 4/5 read through `std_key`; bank/insurer history verified against JPM.
+
+## 10. Gap 4 of the ADBE dress rehearsal (built, 2026-11-24)
+
+The rehearsal's thin statements came from the test server reaching no SEC filings (no contact), so only the
+standard lines showed. With the filings read, the company's own lines were already there; what was added:
+
+- **Face-statement splits** (`company_lines._with_members`): members of the statement table's axes shown
+  under the line they split (ADBE subscription / product / services under revenue and cost of revenue; COST
+  net sales and membership fees). Shown only when the members add up to the line in the latest year. Line
+  ids `co.<statement>.m.<concept>.<member>`, with `dims`; never a `model_key` (no double counting).
+- **Lines earlier 10-Ks showed** (`_merged_lines`): placed after the line they followed, so older years add
+  up (COST's noncontrolling interest). A line re-tagged over the years is one line with its full history
+  (`_drop_retagged`; a standard line always wins; tags compared without letter case).
+- **Per-year subtotal checks** (`statements.subtotal_checks`): every calculation-linkbase subtotal whose
+  children are all on the face; an earlier report's way of adding up (`calc_alt`) counts for its years. A
+  failure is a medium gap-audit flag naming the subtotal, the year and the gap; the "Statements tie" tile
+  counts them. On the dress-rehearsal companies: ADBE 90/90, COST 74/74, JPM 60/60, NVDA 80/80.
+- **Model keys** (`erw.ingest.model_tags`): `model_key` on company lines and their facts (`rd`, `sga`,
+  `deferred_revenue`, `amortization_intangibles`, `net_interest_income`, `provision_credit_losses`, `loans`,
+  `deposits`, `rpo` ...); `non_gaap` on the usual non-GAAP add-backs. `history.history_table` sums lines
+  sharing a key where the company has no line under the key itself.
+- **History depth**: 10-Ks and 10-Qs found through companyfacts when the submissions list is too short (a
+  bank's prospectuses); 4 annual reports for 5 balance sheets; 8 10-Qs; the oldest quarterly year starts
+  at Q1 so its Q4 is derived.
+- RPO and other filed KPIs: the gap audit proposes them (`model_key` `rpo`); the verifier checks them against
+  companyfacts, and skips dimensional lines.
+- Line editor: repeated labels name the line they sit under ("Digital Media (Cost of revenue by segment)").

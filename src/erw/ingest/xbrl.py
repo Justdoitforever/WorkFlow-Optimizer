@@ -201,7 +201,7 @@ FILING_FORMS = ("10-K", "10-Q", "10-K/A", "10-Q/A", "20-F", "40-F")
 QUARTERLY_FORMS = ("10-Q", "10-Q/A")
 
 
-def _quarter_ends(gaap: dict[str, Any], quarters: int) -> list[str]:
+def _quarter_ends(gaap: dict[str, Any], quarters: int, all_: bool = False) -> list[str]:
     """The company's latest ``quarters`` quarter ends, from every flow line item filed in a 10-Q.
 
     Taken across all line items rather than from revenue alone: a company can keep tagging one revenue
@@ -215,6 +215,8 @@ def _quarter_ends(gaap: dict[str, Any], quarters: int) -> list[str]:
             for row in gaap.get(concept, {}).get("units", {}).get(unit, []):
                 if row.get("form") in QUARTERLY_FORMS and (_period(row, kind) or ("",))[0] == "Q":
                     ends.add(row["end"])
+    if all_:
+        return sorted(ends)
     return sorted(ends)[-quarters:] if quarters > 0 else []
 
 
@@ -267,8 +269,22 @@ def calendar(companyfacts: dict[str, Any], years: int = 4, quarters: int = 4) ->
         cands = [(c, gaap.get(c, {}).get("units", {}).get(unit, [])) for c in concepts]
         fy = [f.end for f in _chosen(cands, key, label, kind, unit, cik) if f.period_type == "FY"]
         if fy:
-            return fy[-years:], _quarter_ends(gaap, quarters)
+            return fy[-years:], _whole_years(
+                _quarter_ends(gaap, quarters), _quarter_ends(gaap, 0, all_=True), fy
+            )
     return [], _quarter_ends(gaap, quarters)
+
+
+def _whole_years(shown: list[str], every: list[str], fy_ends: list[str]) -> list[str]:
+    """``shown`` plus the earlier quarters of the oldest fiscal year it starts in, so that year's fourth
+    quarter can be derived (FY - Q1 - Q2 - Q3) instead of the quarterly view skipping it."""
+    if not shown:
+        return shown
+    before = [e for e in fy_ends if e < shown[0]]
+    start = before[-1] if before else ""
+    if not start:
+        return shown
+    return sorted({e for e in every if start < e < shown[0]} | set(shown))
 
 
 def select(

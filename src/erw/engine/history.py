@@ -71,6 +71,9 @@ def history_table(facts: list[dict[str, Any]]) -> HistoryTable:
 
     t = HistoryTable()
     approved = [f for f in facts if f.get("status", "approved") == "approved"]
+    # company lines tagged with the model key they feed (erw.ingest.model_tags): key -> line -> end -> value
+    tagged: dict[tuple[str, bool], dict[str, dict[str, float]]] = {}
+    tagged_labels: dict[str, str] = {}
     # fiscal year ends of hand-entered "FY26" labels, from their balance dates ("FY26 end (2026-01-25)")
     label_ends: dict[int, str] = {}
     for f in approved:
@@ -108,6 +111,11 @@ def history_table(facts: list[dict[str, Any]]) -> HistoryTable:
             continue
         (t.stocks if stock else t.flows).setdefault(item, {})[end] = value
         t.sources[f"{item}@{end}"] = str(f.get("source", ""))
+        mk = str(f.get("model_key") or "")
+        if mk and mk != item:
+            tagged.setdefault((mk, stock), {}).setdefault(item, {})[end] = value
+            tagged_labels[item] = str(f.get("line_label") or item)
+    _fill_from_tagged(t, tagged, tagged_labels)
     # total debt from its parts when only the parts are reported
     if "debt" not in t.stocks:
         parts = [t.stocks.get(k, {}) for k in ("current_debt", "long_term_debt")]
@@ -124,6 +132,28 @@ def history_table(facts: list[dict[str, Any]]) -> HistoryTable:
         del t.flows["gross_profit"]
     t.fy_ends = sorted(t.flows.get("revenue", {}))
     return t
+
+
+def _fill_from_tagged(
+    t: HistoryTable,
+    tagged: dict[tuple[str, bool], dict[str, dict[str, float]]],
+    labels: dict[str, str],
+) -> None:
+    """A model key the company files no line for itself (ADBE: R&D under a software concept, S&M and G&A
+    instead of SG&A, deferred revenue current + non-current) is the sum of its tagged lines, per date.
+    The company's own line under the key always wins. A date where a tagged line has figures before and
+    after but none of its own is skipped (a gap, not a zero); a line that starts or stops counts as zero
+    outside its own years."""
+    for (key, stock), by_line in tagged.items():
+        target = t.stocks if stock else t.flows
+        own = set(target.get(key, {}))
+        span = {line: (min(v), max(v)) for line, v in by_line.items()}
+        for end in sorted({e for v in by_line.values() for e in v} - own):
+            if any(lo < end < hi and end not in by_line[line] for line, (lo, hi) in span.items()):
+                continue
+            used = [line for line in by_line if end in by_line[line]]
+            target.setdefault(key, {})[end] = sum(by_line[line][end] for line in used)
+            t.sources[f"{key}@{end}"] = "sum of company lines: " + "; ".join(labels[line] for line in used)
 
 
 def _ratio(a: float | None, b: float | None) -> float | None:

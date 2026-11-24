@@ -15,6 +15,7 @@ from erw.domain.models import ClaimType, Evidence, Proposal, StageId
 from erw.engine import gap_audit as gaps
 from erw.engine.statements import already_present
 from erw.ingest.company_lines import CompanyLine, CompanyStatements, company_statements
+from erw.ingest.model_tags import model_key
 from erw.ingest.sec import COMPANYFACTS_URL, SecClient, SecError, default_client, pad_cik
 from erw.ingest.xbrl import ReportedFact, balance_check, calendar, extract
 
@@ -238,7 +239,10 @@ class HistoryAgent:
         rows = list(current) + [
             r for p in drafted if p.target_path == "facts[]" for r in (p.proposed_value or [])
         ]
-        lines = list(payload.get("lines", []))
+        # the run's line edits plus the layouts drafted now (the filing's calculation parents)
+        lines = list(payload.get("lines", [])) + [
+            ln for p in drafted if p.target_path == "lines[]" for ln in (p.proposed_value or [])
+        ]
         flags = {str(f.get("title")) for f in payload.get("flags", []) if isinstance(f, dict)}
         out: list[Proposal] = []
 
@@ -317,6 +321,8 @@ class HistoryAgent:
                         confidence=0.75,
                     )
                 )
+        for title, why in gaps.subtotal_gaps(rows, lines):
+            flag(title, "medium", "Gap audit: " + why, [])
         partial = gaps.quarter_only(rows)
         if partial:
             names = "; ".join(f"{label} ({', '.join(ps)})" for label, ps in partial[:8])
@@ -386,6 +392,7 @@ def _measure_proposal(agent_id: str, m: gaps.FiledMeasure) -> Proposal:
             "kind": "stock" if f.period.startswith("at ") else "flow",
             "style": "item",
             "sign": 1,
+            **({"model_key": key} if (key := model_key("kpi", f"us-gaap:{m.concept}")) else {}),
         }
         for f in m.facts
     ]
@@ -419,6 +426,7 @@ def _line_fields(line: CompanyLine) -> dict[str, object]:
         "kind": line.kind,
         "style": line.style,
         "sign": line.sign,
+        **line.tags(),
     }
 
 

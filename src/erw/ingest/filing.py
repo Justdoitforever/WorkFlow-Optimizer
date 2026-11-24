@@ -64,6 +64,12 @@ class Statement:
     kind: str  # balance | income | comprehensive | cash_flow | equity | other
     report: str  # R-file, e.g. "R4.htm"
     lines: list[StatementLine] = field(default_factory=list)
+    # the statement table's axes and the members it shows on the face (ADBE: Revenue by
+    # srt:ProductOrServiceAxis -> Subscription, Product, Services and other; COST: net sales, membership)
+    members: dict[str, list[str]] = field(default_factory=dict)
+    # calculation linkbase: subtotal concept -> every child concept that adds into it (the statement's own
+    # role first, as for ``StatementLine.calc_parent``); a check is complete only when all are shown
+    calc_children: dict[str, list[str]] = field(default_factory=dict)
 
     def line(self, concept: str) -> StatementLine | None:
         return next((ln for ln in self.lines if ln.concept == concept), None)
@@ -286,6 +292,45 @@ def statement_lines(
     return out
 
 
+def statement_members(role: str, pre: dict[str, list[dict[str, Any]]]) -> dict[str, list[str]]:
+    """Axis -> member concepts (in presentation order) of one statement's table. The domain itself (the
+    total) is not a member line; members nested under another member are listed after it."""
+    arcs = pre.get(role, [])
+    children: dict[str, list[dict[str, Any]]] = {}
+    for a in arcs:
+        children.setdefault(a["from"], []).append(a)
+    for kids in children.values():
+        kids.sort(key=lambda a: a["order"])
+    out: dict[str, list[str]] = {}
+
+    def collect(concept: str, axis: str, seen: frozenset[str]) -> None:
+        for a in children.get(concept, []):
+            to = a["to"]
+            if to in seen:
+                continue
+            if to.endswith("Member") and to not in out[axis]:
+                out[axis].append(to)
+            collect(to, axis, seen | {to})
+
+    for concept in dict.fromkeys(a["from"] for a in arcs):
+        if concept.endswith("Axis") and concept not in out:
+            out[concept] = []
+            collect(concept, concept, frozenset({concept}))
+    return {axis: ms for axis, ms in out.items() if ms}
+
+
+def calc_children(role: str, cal: dict[str, list[dict[str, Any]]]) -> dict[str, list[str]]:
+    """Subtotal -> child concepts, from the first role (the statement's own first) that defines it."""
+    out: dict[str, list[str]] = {}
+    for crole in [role, *[r for r in cal if r != role]]:
+        mine: dict[str, list[str]] = {}
+        for a in cal.get(crole, []):
+            mine.setdefault(a["from"], []).append(a["to"])
+        for parent, kids in mine.items():
+            out.setdefault(parent, kids)
+    return out
+
+
 def parse_structure(
     filing_summary: bytes, pre_xml: bytes, cal_xml: bytes | None, lab_xml: bytes | None
 ) -> list[Statement]:
@@ -296,7 +341,17 @@ def parse_structure(
     for role, title, report in statement_reports(filing_summary):
         lines = statement_lines(role, pre, cal, labs)
         if lines:
-            out.append(Statement(role, title, statement_kind(title), report, lines))
+            out.append(
+                Statement(
+                    role,
+                    title,
+                    statement_kind(title),
+                    report,
+                    lines,
+                    statement_members(role, pre),
+                    calc_children(role, cal),
+                )
+            )
     return out
 
 

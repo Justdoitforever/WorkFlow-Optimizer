@@ -213,7 +213,10 @@ def summary_tiles(
     open_flags = [f for f in flags if f.get("status") == "open"]
     open_high = [f for f in open_flags if f.get("severity") == "high"]
     ties = S.balance_ties(annual["balance"])
-    tie_ok = all(ties.values()) if ties else bool(payload.get("statements_tie"))
+    # every subtotal of the company's own statements, per year (calculation linkbase)
+    checks = S.subtotal_checks(annual, payload.get("lines") or [])
+    failing = [c for c in checks if not c.ok]
+    tie_ok = (all(ties.values()) if ties else bool(payload.get("statements_tie"))) and not failing
     review = ", ".join(
         x
         for x in (f"{pending} awaiting review" if pending else "", f"{rejected} rejected" if rejected else "")
@@ -226,6 +229,13 @@ def summary_tiles(
     else:
         flag_sub = "none open"
     broken = ", ".join(k for k, ok in ties.items() if not ok)
+    tie_sub = "assets = liabilities + equity" + (f": not in {broken}" if broken else "")
+    if checks:
+        tie_sub += f"; {len(checks) - len(failing)} of {len(checks)} subtotal checks add up"
+        if failing:
+            tie_sub += " (not: " + ", ".join(f"{c.label} {c.column}" for c in failing[:3])
+            tie_sub += " ..." if len(failing) > 3 else ""
+            tie_sub += ")"
     return html.Div(
         [
             _tile(
@@ -237,9 +247,9 @@ def summary_tiles(
             _tile("Flags", f"{len(flags)}", flag_sub, "erw-bad" if open_high else ""),
             _tile(
                 "Statements tie",
-                "Yes" if tie_ok else ("No" if ties else "–"),
-                "assets = liabilities + equity" + (f": not in {broken}" if broken else ""),
-                "erw-good" if tie_ok else ("erw-bad" if ties else ""),
+                "Yes" if tie_ok else ("No" if ties or failing else "–"),
+                tie_sub,
+                "erw-good" if tie_ok else ("erw-bad" if ties or failing else ""),
             ),
             _tile(
                 "Periods",
@@ -907,6 +917,22 @@ def line_editor() -> html.Div:
     )
 
 
+def _with_parent_labels(rows: list[S.Row]) -> list[tuple[S.Row, str]]:
+    """Each row with the label of the line it sits under when its own label is used more than once on
+    the statement ("Digital Media" under revenue, cost and gross profit by segment), else ""."""
+    counts: dict[str, int] = {}
+    for r in rows:
+        counts[r.label] = counts.get(r.label, 0) + 1
+    out: list[tuple[S.Row, str]] = []
+    above: list[S.Row] = []  # the nearest row at each smaller depth
+    for r in rows:
+        while above and above[-1].depth >= r.depth:
+            above.pop()
+        out.append((r, above[-1].label if counts[r.label] > 1 and above else ""))
+        above.append(r)
+    return out
+
+
 def editor_options(
     data: dict[str, Any], statement: str | None
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
@@ -919,12 +945,13 @@ def editor_options(
     # a line with quarter figures only (a KPI from an earnings call) is in the quarterly statements only
     for sts in (annual, quarterly):
         for key, st in sts.items():
-            for r in st.rows:
+            for r, under in _with_parent_labels(st.rows):
                 if (r.style in ("ratio",) and not r.custom) or r.key in listed:
                     continue  # derived ratios are not edited
                 listed.add(r.key)
+                shown = f"{r.label} ({under})" if under else r.label
                 line_opts.append(
-                    {"label": f"{r.label} \u00b7 {line_edits.STATEMENT_NAMES[key]}", "value": r.key}
+                    {"label": f"{shown} \u00b7 {line_edits.STATEMENT_NAMES[key]}", "value": r.key}
                 )
     lay = S.layout(facts, lines, include_proposed=True)
     for key in sorted(lay.hidden):

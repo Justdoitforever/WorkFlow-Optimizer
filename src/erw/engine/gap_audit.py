@@ -168,7 +168,8 @@ def footing(
     years = _annual(rows)
     gaps: list[FootingGap] = []
     inside = any(
-        ln.get("line_id") == "interest_expense" and ln.get("parent") == "other_income"
+        ln.get("line_id") == "interest_expense"
+        and "other_income" in (ln.get("parent"), ln.get("calc_parent"))
         for ln in lines or []
         if ln.get("status", "approved") != "rejected"
     )
@@ -278,3 +279,41 @@ def quarter_only(rows: list[dict[str, Any]]) -> list[tuple[str, list[str]]]:
         if all(p.startswith(("Q", "3M")) for p in flows):
             out.append((label[key], sorted(flows)))
     return sorted(out)
+
+
+# ------------------------------------------------------------------ subtotals (calculation linkbase)
+STATEMENT_TITLES = {
+    "income": "income statement",
+    "balance": "balance sheet",
+    "cash_flow": "cash flow statement",
+}
+
+
+def subtotal_gaps(rows: list[dict[str, Any]], lines: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """(flag title, explanation) for each subtotal of the company's own statements that does not equal the
+    sum of its lines (``calc_parent`` / ``weight`` from the filing's calculation linkbase) in some fiscal
+    year. Usually a line the company showed in that year's filing but no longer shows, or a line hidden in
+    the run; the figures themselves are the filed ones."""
+    from erw.engine import statements as S
+
+    annual = S.build(rows, "annual", include_proposed=True, lines=lines)
+    bad: dict[tuple[str, str], list[S.SubtotalCheck]] = {}
+    for c in S.subtotal_checks(annual, lines):
+        if not c.ok:
+            bad.setdefault((c.statement, c.key), []).append(c)
+    out = []
+    for (statement, _key), checks in bad.items():
+        first = checks[0]
+        years = "; ".join(f"{c.column} off by {c.gap:,.0f}" for c in checks)
+        where = STATEMENT_TITLES.get(statement, statement)
+        out.append(
+            (
+                f"{first.label} on the {where} does not equal the sum of its lines: "
+                + ", ".join(c.column for c in checks),
+                f"{first.label} as filed vs the sum of the lines the filing adds into it ("
+                + ", ".join(first.lines[:12])
+                + f"): {years}. The filed subtotal is right; a line the company showed in that year's "
+                "filing is not on the statement (or a line was hidden). Add it from the filing, or note why.",
+            )
+        )
+    return out

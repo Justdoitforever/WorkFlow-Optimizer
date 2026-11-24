@@ -198,11 +198,15 @@ def check_fact(row: dict[str, Any], companyfacts: dict[str, Any] | None) -> Fact
     if fc.value is None:
         fc.detail = "no number to check"
         return fc
+    # segment and face-statement member figures (Subscription under Revenue) are dimensional: companyfacts
+    # holds only the consolidated total, so they can't be checked there. A consolidated measure filed in
+    # XBRL and shown on the Segments & KPIs tab (RPO, ``co.segments.filed.*``) can.
     if (
-        row.get("statement") == "segments"
-        or item.startswith("co.segments")
+        row.get("dims")
         or row.get("member")
         or row.get("axis")
+        or (item.startswith("co.segments") and not item.startswith("co.segments.filed."))
+        or (row.get("statement") == "segments" and not item.startswith("co.segments.filed."))
     ):
         fc.detail = "segment figure: SEC companyfacts holds only consolidated values"
         return fc
