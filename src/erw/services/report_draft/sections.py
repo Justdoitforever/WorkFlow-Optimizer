@@ -806,26 +806,33 @@ def variant(c: Ctx, w: Writer | None = None) -> Writer:
 
 
 def proof_points(c: Ctx) -> list[str]:
-    """Measurable signals: the base case's first-year figures against the downside case's."""
+    """Measurable signals: the base case's figures against the downside case's, for the first forecast
+    year that is still mostly ahead. A year with half or more of its quarters reported cannot prove the
+    view wrong (dress rehearsal 2: "FY26E growth 11.9% vs 11.8%" with three quarters reported), so the
+    next year is used; a signal whose base and downside are within half a point is left out."""
     d, f = c.d, c.f
     out: list[str] = []
     if not f.fc_years:
         return out
-    y = f.fc_years[0]
-    g_b = f.f("growth")
+    from erw.exhibits import outlook as ol
+
+    cy = ol.current_year(d.forecast or {})
+    i = 1 if cy is not None and len(cy.reported) >= 2 and len(f.fc_years) > 1 else 0
+    y = f.fc_years[i]
+    g_b = f.f("growth", i)
     rev_d = d.fc_line("revenue", "downside")
-    rev0 = f.h("revenue")
-    if g_b is not None and rev_d and rev0:
-        g_d = rev_d[0] / rev0 - 1 if rev_d[0] else None
-        if g_d is not None:
+    prev = (rev_d[i - 1] if i and len(rev_d) > i else None) if i else f.h("revenue")
+    if g_b is not None and rev_d and len(rev_d) > i and prev:
+        g_d = rev_d[i] / prev - 1 if rev_d[i] else None
+        if g_d is not None and g_b - g_d >= 0.005:
             out.append(
                 f"Right if {y} revenue growth runs at {pct(g_b)} or better (our base case); wrong if it "
                 f"slows towards {pct(g_d)} (our downside case)"
             )
-    om_b = f.f("op_margin")
+    om_b = f.f("op_margin", i)
     oi_d = d.fc_line("operating_income", "downside")
-    if om_b is not None and oi_d and rev_d and rev_d[0]:
-        om_d = oi_d[0] / rev_d[0]
+    if om_b is not None and oi_d and rev_d and len(oi_d) > i and len(rev_d) > i and rev_d[i]:
+        om_d = oi_d[i] / rev_d[i]
         if abs(om_d - om_b) >= 0.001:
             out.append(
                 f"Right if the {y} operating margin holds near {pct(om_b)}; wrong if it falls towards "

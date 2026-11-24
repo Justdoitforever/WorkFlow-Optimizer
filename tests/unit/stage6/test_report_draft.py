@@ -389,3 +389,23 @@ def test_bank_without_valuation_says_so_and_invents_nothing():
 def test_broker_risks_skip_upside_lists_and_survey_text(point, expect):
     rec = {"doc_id": "doc_1", "doc_type": "broker_report", "broker": "B", "points": [point]}
     assert bool(broker_risks([rec], {})) is expect
+
+
+def test_thesis_breaks_skip_a_year_that_is_mostly_reported():
+    """Dress rehearsal 2, gap 10: "FY26E growth 11.9% vs 11.8%" was a thesis break on a year with three of
+    four quarters already reported."""
+    first = _draft(industrial()).fields["thesis_breaks"]
+    assert any("FY26E revenue growth" in t for t in first)  # nothing reported yet: the first year
+    inh = industrial()
+    down = inh[StageId.FORECAST.key]["statements"]["downside"]["income_statement"]
+    down["revenue"][2] = down["revenue"][1] * 1.02  # the downside slows to 2% in FY27E
+    inh[StageId.FORECAST.key]["schedules"] = {
+        "current_year": {
+            "fy": "FY2026",
+            "quarters": {"Q1 FY2026": 380.0, "Q2 FY2026": 400.0, "Q3 FY2026": 410.0},
+            "apply": True,
+        }
+    }
+    breaks = _draft(inh).fields["thesis_breaks"]
+    assert not any("FY26E" in t for t in breaks)
+    assert any("FY27E revenue growth" in t for t in breaks)
