@@ -102,6 +102,7 @@ def test_brief_agent_proposes_identity(client):
 
 def test_start_run_prefills_brief(db_url, monkeypatch, client):
     monkeypatch.setenv("ERW_DB_URL", db_url)
+    monkeypatch.setenv("ERW_ANALYST", "test-analyst")
     from app.pages import research
     from app.services import _factory
 
@@ -109,6 +110,7 @@ def test_start_run_prefills_brief(db_url, monkeypatch, client):
     monkeypatch.setattr(research, "default_client", lambda: client)
     run, message, found = research.start_run("nvidia")
     assert found and "CIK 0001045810" in message and run.ticker == "NVDA"
+    assert research.runs().get(run.run_id).created_by == "test-analyst"  # who started it, as configured
     cur = research.workflow().current(run.run_id, StageId.BRIEF)
     assert cur.status == Status.DRAFT and cur.payload["company"]["ticker"] == "NVDA"
 

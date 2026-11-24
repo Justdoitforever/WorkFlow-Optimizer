@@ -25,4 +25,4 @@ def workflow() -> StageWorkflow:
 
 
 def runs() -> RunService:
-    return RunService(_factory())
+    return RunService(_factory(), analyst=settings().analyst)
