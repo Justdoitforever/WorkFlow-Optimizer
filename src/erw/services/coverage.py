@@ -82,7 +82,12 @@ def industry_of(business: dict[str, Any]) -> str:
     """Industry for grouping: the Stage 2 industry pack, else the SEC SIC description, else Unclassified."""
     pack = (business.get("industry_pack_id") or "").strip()
     if pack:
-        return PACK_NAMES.get(pack, pack.replace("_", " ").title())
+        from erw.ingest import industry_library as lib
+
+        module = lib.module_by_id(pack)  # the industry library names every current pack
+        if module is not None:
+            return module.label
+        return PACK_NAMES.get(pack, pack.replace("_", " ").title())  # retired pack ids in older runs
     profile = business.get("business_map") or {}
     sic = str(profile.get("industry_sic") or business.get("industry_sic") or "").strip()
     if sic:

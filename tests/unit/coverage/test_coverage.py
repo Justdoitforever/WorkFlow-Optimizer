@@ -67,6 +67,9 @@ def test_industry_falls_back_to_sic_then_unclassified():
         "Semiconductors & Related Devices"
     )
     assert cov.industry_of({"industry_pack_id": "my_custom_pack"}) == "My Custom Pack"
+    # a pack in the industry library is named as the library names it ("Software Saas" before)
+    assert cov.industry_of({"industry_pack_id": "software_saas"}) == "Software & SaaS"
+    assert cov.industry_of({"industry_pack_id": "banks"}) == "Banks"
     assert cov.industry_of({}) == cov.UNCLASSIFIED
 
 
