@@ -92,6 +92,13 @@ def case_value(valuation: dict[str, Any], case: str) -> float | None:
     return sum(v * w for v, w in vals) / total_w
 
 
+def dcf_used(valuation: dict[str, Any]) -> bool:
+    """False when the approved method choice leaves the DCF out (a bank: deposits and debt are its raw
+    material). Stage 5 still computes a DCF for reference; nothing should present it as a value then."""
+    excluded = (valuation.get("method_choice") or {}).get("excluded") or []
+    return not any(isinstance(e, dict) and e.get("method") == "dcf" for e in excluded)
+
+
 def target_case_value(valuation: dict[str, Any], case: str) -> float | None:
     """A case's value on the price target's own method (bull or bear multiple x that case's forward metric),
     so the cases, the target and the rules measured on them share one basis. Without a multiple-based

@@ -803,10 +803,8 @@ def _ff_build(d: ReportData, o: dict[str, Any]) -> Built:
 
 
 def _dcf_excluded(d: ReportData) -> bool:
-    """The approved method choice leaves the DCF out (a bank: deposits and debt are its raw material).
-    Stage 5 still computes one for reference, but an exhibit built on it values nothing the business has."""
-    excluded = (d.valuation.get("method_choice") or {}).get("excluded") or []
-    return any(isinstance(e, dict) and e.get("method") == "dcf" for e in excluded)
+    """The method choice leaves the DCF out: an exhibit built on it values nothing the business has."""
+    return not sc.dcf_used(d.valuation)
 
 
 def _sens_def(key: str, name: str, order: int, default: bool, dcf: bool = False) -> ChartDef:

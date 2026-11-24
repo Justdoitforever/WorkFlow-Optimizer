@@ -191,7 +191,7 @@ def thesis_points(c: Ctx) -> list[tuple[str, str, list[str], list[str]]]:
                 [],
             )
         )
-    g_rdcf = sc.reverse_dcf_first_year_growth(d.valuation)
+    g_rdcf = sc.reverse_dcf_first_year_growth(d.valuation) if sc.dcf_used(d.valuation) else None
     if g_rdcf is not None and g1 is not None and len(out) < 5:
         word = "below" if g_rdcf < g1 else "above"
         out.append(
@@ -231,7 +231,7 @@ def summary(c: Ctx) -> Writer:
             f"The target rests on {_value_basis(c)}"
             + (
                 f"; the probability-weighted DCF value of {money(d.weighted)} is the cross-check"
-                if d.weighted
+                if d.weighted and sc.dcf_used(d.valuation)
                 else ""
             ),
             ASSUMPTION,
@@ -776,7 +776,7 @@ def variant(c: Ctx, w: Writer | None = None) -> Writer:
             JUDGMENT,
             c.r(5),
         )
-    g_rdcf = sc.reverse_dcf_first_year_growth(d.valuation)
+    g_rdcf = sc.reverse_dcf_first_year_growth(d.valuation) if sc.dcf_used(d.valuation) else None
     g1 = c.f.f("growth")
     if g_rdcf is not None:
         w.say(
@@ -1277,6 +1277,7 @@ def valuation(c: Ctx) -> Writer:
         w.raw("_No approved valuation: this section needs an approved Stage 5._")
         return w
     pt = val.get("price_target") or {}
+    dcf = sc.dcf_used(val)  # False for a business the DCF does not fit (a bank): no DCF sentence then
     if c.target:
         label = sc.price_target_label(val)
         line = f"We set the 12-month price target at {money(c.target)}"
@@ -1286,6 +1287,7 @@ def valuation(c: Ctx) -> Writer:
         named = eb == bs.NON_GAAP or (c.f.non_gaap and eb == bs.GAAP)
         if pt.get("target_date"):
             what = f"forward {bs.label(eb)} earnings" if named else "forward earnings"
+            what = FORWARD_METRIC.get(str(pt.get("metric") or ""), what)
             line += f", applied to the {what} of the 12 months to {pt['target_date']}"
         w.say(line, ASSUMPTION, c.r(5))
         if named:
@@ -1299,8 +1301,13 @@ def valuation(c: Ctx) -> Writer:
                 ASSUMPTION,
                 c.r(5),
             )
-        if isinstance(implied, (int, float)):
+        if isinstance(implied, (int, float)) and dcf:
             w.say(f"Our DCF implies {times(implied)}, a cross-check on the multiple", ASSUMPTION, c.r(5))
+        if not dcf:
+            for x in pt.get("cross_checks") or []:
+                v = _f((x or {}).get("value"))
+                if v is not None and x.get("label"):
+                    w.say(f"{x['label']} gives {money(v)} per share as a cross-check", ASSUMPTION, c.r(5))
     methods = [
         m
         for m in val.get("methods") or []
@@ -1308,7 +1315,7 @@ def valuation(c: Ctx) -> Writer:
         and str(m.get("case", "base")).lower() == "base"
         and isinstance(m.get("value_per_share"), (int, float))
     ]
-    if methods:
+    if methods and dcf:
         parts = [f"{_method_name(str(m.get('method')))} {money(m['value_per_share'])}" for m in methods]
         wts = [m.get("weight") for m in methods]
         line = f"Base-case values by method: {join_names(parts)}"
@@ -1332,13 +1339,20 @@ def valuation(c: Ctx) -> Writer:
         beta = _f(wb.get("beta"))
         if beta is not None:
             parts.append(f"a beta of {beta:.2f}")
-        line = f"The DCF discounts at a WACC of {pct(wacc)}"
-        if parts:
+        coe = _f(wb.get("cost_of_equity"))
+        if dcf:
+            line = f"The DCF discounts at a WACC of {pct(wacc)}"
+        elif coe is not None:
+            line = f"The cost of equity is {pct(coe)}"
+        else:
+            line = ""
+        if line and parts:
             line += f", built from {join_names(parts)}"
-        w.say(line, ASSUMPTION, c.r(5))
+        if line:
+            w.say(line, ASSUMPTION, c.r(5))
         tg = _f(wb.get("terminal_growth"))
         if tg is not None:
-            tv = sc.terminal_value_share(val)
+            tv = sc.terminal_value_share(val) if dcf else None
             w.say(
                 f"Terminal growth is {pct(tg)}"
                 + (f", and the terminal value is {pct(tv, 0)} of enterprise value" if tv is not None else ""),
@@ -1353,12 +1367,12 @@ def valuation(c: Ctx) -> Writer:
             f"{cs} {money(v)}" + (f" ({pct(wts[cs], 0)} probability)" if cs in wts else "") for cs, v in cases
         ]
         w.say(f"Scenario values per share: {join_names(parts)}", ASSUMPTION, c.r(4, 5))
-        if d.weighted:
-            w.say(f"Weighted by probability they give {money(d.weighted)}", ASSUMPTION, c.r(4, 5))
-    sens = _sensitivity_line(val)
+        if d.case_weighted:  # the same basis as the case values above
+            w.say(f"Weighted by probability they give {money(d.case_weighted)}", ASSUMPTION, c.r(4, 5))
+    sens = _sensitivity_line(val) if dcf else ""
     if sens:
         w.say(sens, ASSUMPTION, c.r(5))
-    g_rdcf = sc.reverse_dcf_first_year_growth(val)
+    g_rdcf = sc.reverse_dcf_first_year_growth(val) if dcf else None
     if g_rdcf is not None:
         w.say(
             f"The reverse DCF shows the {money(c.price)} share price implies first-year revenue growth of "
@@ -1406,6 +1420,15 @@ def valuation(c: Ctx) -> Writer:
 
 def _f(v: Any) -> float | None:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+# what a price target's multiple is applied to, by its forward metric (P/E and EV multiples: earnings)
+FORWARD_METRIC = {
+    "bvps": "forward book value per share",
+    "ffops": "forward FFO per share",
+    "revenue": "forward revenue",
+    "fcf": "forward free cash flow",
+}
 
 
 def _method_name(m: str) -> str:

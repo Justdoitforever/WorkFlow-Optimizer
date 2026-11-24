@@ -107,6 +107,34 @@ def test_value_range_spans_the_targets_bear_and_bull_cases():
     assert d.fields["price_target"] == 48.0 and d.fields["fair_value_range"] == [33.0, 60.0]
 
 
+def test_a_bank_valued_on_book_gets_no_dcf_sentences():
+    """Dress rehearsal 2 (JPM): with the DCF left out in Stage 5 the draft still said "the probability-weighted
+    DCF value of $530.78 is the cross-check", "The DCF discounts at a WACC of 9.5%" and gave DCF scenario
+    values, and applied 1.9x P/B to "forward earnings"."""
+    inh = industrial()
+    val = inh[StageId.VALUATION.key]
+    val["method_choice"] = {"primary": {"method": "p_b"}, "excluded": [{"method": "dcf"}]}
+    val["wacc_build"] = {**val["wacc_build"], "wacc": 0.095, "cost_of_equity": 0.095}
+    val["price_target"] = {
+        "method": "p_b",
+        "label": "P/B against ROE",
+        "metric": "bvps",
+        "multiple": 1.9,
+        "target": 48.0,
+        "target_date": "2027-11-19",
+        "probability_weighted": 47.0,
+        "cross_checks": [{"method": "residual_income", "label": "Residual income", "value": 44.0}],
+        "cases": {c: {"target": t} for c, t in (("base", 48.0), ("upside", 56.0), ("downside", 36.0))},
+    }
+    d = _draft(inh)
+    text = " ".join(s.body for s in d.sections)
+    assert "DCF" not in text and "WACC" not in text
+    by = {s.topic: s for s in d.sections}
+    body = by["valuation"].body
+    assert "forward book value per share" in body and "Residual income gives $44.00" in body
+    assert "downside $36.00" in body and "The cost of equity is 9.5%" in body
+
+
 def test_drafts_go_through_the_proposal_shape_and_merge():
     d = _draft(industrial())
     values = [s.proposal_value() for s in d.sections]
