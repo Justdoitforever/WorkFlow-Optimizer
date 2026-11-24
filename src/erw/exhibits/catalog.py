@@ -802,8 +802,17 @@ def _ff_build(d: ReportData, o: dict[str, Any]) -> Built:
     )
 
 
-def _sens_def(key: str, name: str, order: int, default: bool) -> ChartDef:
+def _dcf_excluded(d: ReportData) -> bool:
+    """The approved method choice leaves the DCF out (a bank: deposits and debt are its raw material).
+    Stage 5 still computes one for reference, but an exhibit built on it values nothing the business has."""
+    excluded = (d.valuation.get("method_choice") or {}).get("excluded") or []
+    return any(isinstance(e, dict) and e.get("method") == "dcf" for e in excluded)
+
+
+def _sens_def(key: str, name: str, order: int, default: bool, dcf: bool = False) -> ChartDef:
     def grid(d: ReportData) -> dict[str, Any] | None:
+        if dcf and _dcf_excluded(d):
+            return None
         s = (d.valuation.get("sensitivities") or {}).get(key)
         if isinstance(s, dict):
             g = s.get("grid") if isinstance(s.get("grid"), dict) else s
@@ -947,6 +956,8 @@ def _cases_build(d: ReportData, o: dict[str, Any]) -> Built:
 
 
 def _rdcf_applies(d: ReportData) -> str | None:
+    if _dcf_excluded(d):
+        return None
     r = d.valuation.get("reverse_dcf") or {}
     if isinstance(r.get("implied_growth_path"), dict) and isinstance(r.get("base_growth_path"), dict):
         return "reverse DCF solved for the current share price"
@@ -988,6 +999,8 @@ def _rdcf_build(d: ReportData, o: dict[str, Any]) -> Built:
 
 
 def _vsum_applies(d: ReportData) -> str | None:
+    if _dcf_excluded(d):  # its rows are the DCF and EV methods the method choice left out
+        return None
     ms = [
         m
         for m in d.valuation.get("methods") or []
@@ -2429,9 +2442,9 @@ _DEFS: list[ChartDef] = [
         order=6,
     ),
     _sens_def("target_multiple_x_metric", "Price target: target multiple x forward estimate", 7, True),
-    _sens_def("wacc_x_terminal_growth", "DCF sensitivity: WACC x terminal growth", 8, True),
-    _sens_def("exit_multiple_x_wacc", "DCF sensitivity: exit multiple x WACC", 9, False),
-    _sens_def("growth_x_margin", "Sensitivity: revenue growth x margin", 10, False),
+    _sens_def("wacc_x_terminal_growth", "DCF sensitivity: WACC x terminal growth", 8, True, dcf=True),
+    _sens_def("exit_multiple_x_wacc", "DCF sensitivity: exit multiple x WACC", 9, False, dcf=True),
+    _sens_def("growth_x_margin", "Sensitivity: revenue growth x margin", 10, False, dcf=True),
     ChartDef(
         "reverse_dcf",
         "What the price implies (reverse DCF)",

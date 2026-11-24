@@ -200,6 +200,19 @@ def test_bank_gets_roe_and_pb_band_but_no_margins_fcf_or_pe_band():
     assert kf and any(r[0] == "ROE" for r in kf) and not any(r[0].startswith("Free cash flow") for r in kf)
 
 
+def test_dcf_exhibits_are_left_out_when_the_method_choice_excludes_the_dcf():
+    """Dress rehearsal 2 (JPM): a bank valued on P/B was offered a "DCF sensitivity: WACC x terminal growth"
+    exhibit and a valuation summary of DCF values, though Stage 5 had left the DCF out for it."""
+    inh = industrial()
+    inh[StageId.VALUATION.key]["method_choice"] = {  # type: ignore[index]
+        "primary": {"method": "p_b"},
+        "excluded": [{"method": "dcf", "reason": "An unlevered DCF does not apply."}],
+    }
+    got = keys(gather(inh))
+    assert not ({"sens_wacc_x_terminal_growth", "reverse_dcf", "valuation_summary"} & got)
+    assert {"scenarios", "revenue", "key_financials"} <= got  # the rest is still offered
+
+
 def test_price_bands_need_price_history():
     assert "band_pe" not in keys(gather(industrial()))
     d = gather(industrial(), prices=weekly_prices(), price_source="test")
