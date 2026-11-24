@@ -815,6 +815,7 @@ def warn_view(payload: dict[str, Any]) -> Any:
     items = [
         *disc.warnings(payload),
         *[c["message"] for c in (payload.get("schedules") or {}).get("scenario_checks") or []],
+        *[w for w in [(payload.get("schedules") or {}).get("year_check")] if w],
     ]
     if not items:
         return None

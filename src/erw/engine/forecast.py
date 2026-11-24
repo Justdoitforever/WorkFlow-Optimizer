@@ -462,6 +462,12 @@ def recalc(payload: dict[str, Any]) -> dict[str, Any]:
         }
     else:
         sched.pop("quarters", None)
+    # the year to date the forecast could not use, against what the annual forecast leaves for the rest
+    check = quarters.year_check(block, _annual(statements["base"], "revenue")) if "base" in statements else ""
+    if check:
+        sched["year_check"] = check
+    else:
+        sched.pop("year_check", None)
     out["schedules"] = sched
     return out
 

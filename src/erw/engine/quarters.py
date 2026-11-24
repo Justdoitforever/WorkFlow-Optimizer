@@ -215,6 +215,39 @@ def current_year_block(
     return block
 
 
+YEAR_GAP = 0.15  # rest-of-year quarters this far from the reported ones get a warning
+
+
+def year_check(block: dict[str, Any], annual: dict[str, float]) -> str:
+    """A warning when the current year's reported quarters are not added to the forecast (another revenue
+    measure, out of sequence, switched off) and the annual forecast implies quarters far from them: the
+    rest of the year per quarter against the reported average. "" when there is nothing to warn about.
+    A check for the analyst, not a figure: the quarters may be a different measure, and the text says so.
+    (Dress rehearsal 2, JPM: FY2026E 197.4bn implied about 40bn for Q4 against about 52bn a quarter.)"""
+    qs = {k: float(v) for k, v in (block.get("quarters") or {}).items() if isinstance(v, (int, float))}
+    period = str(block.get("period") or "")
+    total = annual.get(period)
+    if not qs or block.get("apply") or total is None:
+        return ""
+    left = 4 - len(qs)
+    ytd = sum(qs.values())
+    avg = ytd / len(qs)
+    if left <= 0 or avg <= 0:
+        return ""
+    implied = (total - ytd) / left
+    gap = implied / avg - 1
+    if abs(gap) < YEAR_GAP:
+        return ""
+    why = str(block.get("reason") or "").split(":")[0].strip()
+    return (
+        f"{period} revenue of {total:,.0f} less the {len(qs)} reported quarter(s) of {block.get('fy')} "
+        f"({ytd:,.0f}) leaves {implied:,.0f} a quarter for the rest of the year, against {avg:,.0f} a "
+        f"quarter so far ({gap:+.0%})."
+        + (f" The quarters are not added to the year ({why}), so this is a rough check." if why else "")
+        + f" Check the {period} drivers."
+    )
+
+
 def _guidance(guidance: list[dict[str, Any]], period: str, metric: str = "revenue") -> dict[str, Any] | None:
     """The accepted guidance row for (metric, period), latest report first; None when there is none."""
     rows = [
