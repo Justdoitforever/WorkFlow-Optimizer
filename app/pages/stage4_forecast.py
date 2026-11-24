@@ -27,7 +27,7 @@ import dash_bootstrap_components as dbc
 import plotly.utils
 from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html, no_update, set_props
 
-from app.components import driver_rank, driver_tree, street_chip
+from app.components import driver_rank, driver_tree, non_gaap_panel, street_chip
 from app.components.stage_panel import pid
 from erw.domain.models import StageId
 from erw.engine import consensus as cons
@@ -571,7 +571,7 @@ def _rates(payload: dict[str, Any]) -> Any:
     return html.Div(html.Table([head, html.Tbody(rows)], className="erw-fin-table"), className="erw-fin-wrap")
 
 
-TABS = ("is", "bs", "cf", "sched", "hist")
+TABS = ("is", "bs", "cf", "sched", "ng", "hist")
 
 
 def render(payload: dict[str, Any], case: str) -> tuple[list[Any], Any, Any]:
@@ -601,6 +601,7 @@ def render(payload: dict[str, Any], case: str) -> tuple[list[Any], Any, Any]:
         balance_view(st, base),
         cash_flow_view(st),
         schedules_view(st, drivers),
+        non_gaap_panel.view(payload, case),
         _rates(payload),
     ]
     note = html.Small(
@@ -1057,7 +1058,14 @@ def work_area() -> html.Div:
                     dbc.Tab(html.Div(id=f"{P}-tab-{t}"), label=label, tab_id=t)
                     for t, label in zip(
                         TABS,
-                        ("Income statement", "Balance sheet", "Cash flow", "Schedules", "History ratios"),
+                        (
+                            "Income statement",
+                            "Balance sheet",
+                            "Cash flow",
+                            "Schedules",
+                            "Non-GAAP",
+                            "History ratios",
+                        ),
                         strict=True,
                     )
                 ],
@@ -1224,5 +1232,8 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         return street_chip.in_layout_order(STREET_KEYS, views, ctx.outputs_list[0])
 
     street_chip.register_import(app, P)
+    non_gaap_panel.register_callbacks(
+        app, payload_id, f"{P}-case", lambda run_id: street_chip.for_run(run_id).rows
+    )
     driver_tree.register_callbacks(app, payload_id, f"{P}-case")
     driver_rank.register_callbacks(app, payload_id)

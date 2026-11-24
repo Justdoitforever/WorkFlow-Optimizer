@@ -201,3 +201,67 @@ def test_master_model_has_the_linked_sheets(nvda, wf, runs, session_factory):
     assert Evaluator(wb).value("CF", f"C{rows['ending_cash'][1]}") == pytest.approx(
         nvda["statements"]["base"]["cash_flow"]["ending_cash"][1], abs=0.02
     )
+
+
+def test_non_gaap_sheet_recalculates_to_the_app():
+    from erw.export.model_sheets import NG_CHECK_MAP, NG_SHEET
+
+    payload = _synthetic({})
+    periods = payload["schedules"]["base"]["periods"]
+    payload["schedules"]["non_gaap"] = {
+        "status": "company",
+        "use": True,
+        "history": [],
+        "tax_rate": {"value": 0.18},
+        "lines": [
+            {"line": "sbc", "label": "SBC", "section": "operating", "method": "model_sbc", "include": True},
+            {
+                "line": "amort_intangibles",
+                "label": "Amortization",
+                "section": "operating",
+                "method": "model_amortization",
+                "include": True,
+                "values": {p: 0.8 for p in periods},
+            },
+            {
+                "line": "restructuring",
+                "label": "Restructuring",
+                "section": "operating",
+                "method": "amount",
+                "include": True,
+                "values": {p: 5.0 for p in periods},
+            },
+            {
+                "line": "investment_gains",
+                "label": "Investment gains",
+                "section": "below",
+                "method": "amount",
+                "include": True,
+                "values": {p: -3.0 for p in periods},
+            },
+        ],
+    }
+    payload = recalc(payload)
+    layer = payload["statements"]["base"]["non_gaap"]
+    wb = Workbook()
+    assert add_linked_model(wb, payload)
+    wb = openpyxl.load_workbook(io.BytesIO(_save(wb)))
+    ev = Evaluator(wb)
+    rows = {}
+    for name in (*SHEETS, NG_SHEET):
+        ws = wb[name]
+        for r in range(1, ws.max_row + 1):
+            k = ws.cell(row=r, column=26).value
+            if isinstance(k, str):
+                rows[k] = (name, r)
+    checked = 0
+    for key, line in NG_CHECK_MAP.items():
+        sheet, r = rows[key]
+        assert sheet == NG_SHEET
+        for i in range(len(periods)):
+            col = openpyxl.utils.get_column_letter(3 + i)
+            assert ev.value(sheet, f"{col}{r}") == pytest.approx(layer[line][i + 1], abs=0.02), (key, i)
+            checked += 1
+    assert checked == len(NG_CHECK_MAP) * len(periods)
+    assert wb[NG_SHEET][f"C{rows['ng_oi'][1]}"].value.startswith("=")
+    evaluate_all(wb)

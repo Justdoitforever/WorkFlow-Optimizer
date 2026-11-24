@@ -252,3 +252,36 @@ def street_basis(
         else "No broker or company source names an adjusted basis"
     )
     return {"basis": GAAP, "label": label(GAAP), "why": why + ": GAAP is used.", "brokers": brokers}
+
+
+def by_year(
+    rows: list[dict[str, Any]], metric: str, basis: str, years: list[int], kind: str = "broker"
+) -> dict[int, dict[str, Any]]:
+    """The Street's figure for ``metric`` on ``basis`` per fiscal year: each source's latest report,
+    then the median. ``{year: {median, n, sources: [(name, value)]}}``; years with none are left out.
+    Rows whose basis is not stated are never used."""
+    from statistics import median
+
+    from erw.engine.consensus import fy_year
+
+    best: dict[tuple[int, str], tuple[str, float]] = {}
+    for r in clean([r for r in rows if not r.get("peer")]):
+        if r.get("metric") != metric or (r.get("source_kind") or "broker") != kind:
+            continue
+        if is_sensitive(metric) and r.get("basis") != basis:
+            continue
+        y, v = fy_year(r.get("period")), _f(r.get("value"))
+        if y is None or y not in years or v is None:
+            continue
+        name, date = str(r.get("broker") or "?"), str(r.get("report_date") or "")
+        cur = best.get((y, name))
+        if cur is None or date > cur[0]:
+            best[(y, name)] = (date, v)
+    out: dict[int, dict[str, Any]] = {}
+    for (y, name), (_d, v) in sorted(best.items()):
+        slot = out.setdefault(y, {"sources": []})
+        slot["sources"].append((name, v))
+    for slot in out.values():
+        vals = [v for _n, v in slot["sources"]]
+        slot["median"], slot["n"] = median(vals), len(vals)
+    return out

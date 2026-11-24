@@ -169,7 +169,13 @@ def adobe_cfg(latest: list[str] | None = None) -> dict[str, Any]:
     years = nr.read(html("adbe_q4fy25_ex991.htm"), ADBE)
     base = {"periods": ["FY2026E", "FY2027E"], "sbc": 1973.0, "intangibles": 800.0, "revenue": 23769.0}
     return ng.setup(
-        "company", "note", ng.history_rows(years), base, {"basis": "non_gaap"}, latest, {"filed": "x"}
+        "company",
+        "note",
+        ng.history_rows(years),
+        base,
+        {"basis": "non_gaap", "label": "non-GAAP", "why": "UBS quotes non-GAAP."},
+        latest,
+        {"filed": "x"},
     )
 
 
@@ -247,3 +253,52 @@ def test_agent_proposes_company_reconciliation(tmp_path: Path) -> None:
     assert p.target_path == "schedules.non_gaap" and p.proposed_value["use"] is True
     assert [h["period"] for h in p.proposed_value["history"]] == ["FY2024", "FY2025"]
     assert "10,986" in p.rationale and p.evidence[0].ref == acc
+
+
+# ------------------------------------------------------------------ the Stage 4 tab
+def test_tab_renders_and_edits() -> None:
+    from app.components import non_gaap_panel as panel
+
+    cfg = adobe_cfg()
+    st = statements(["FY2025A", "FY2026E", "FY2027E"])
+    st["non_gaap"] = ng.build(cfg, st)
+    payload = {
+        "schedules": {"base": {"periods": ["FY2026E", "FY2027E"]}, "non_gaap": cfg},
+        "statements": {"base": st},
+    }
+    text = str(panel.view(payload, "base"))
+    assert "Non-GAAP diluted EPS" in text and "10,986" in text and "Street basis" in text
+    rows, _cols = panel.grid(cfg, ["FY2026E", "FY2027E"])
+    acq = next(r for r in rows if r["line"] == "acquisition_costs")
+    acq["FY2026E"] = 50
+    new = panel.apply_grid(payload, rows)
+    line = next(c for c in new["schedules"]["non_gaap"]["lines"] if c["line"] == "acquisition_costs")
+    assert line["values"]["FY2026E"] == 50.0
+    off = panel.apply_settings(payload, False, 21)
+    assert (
+        off["schedules"]["non_gaap"]["use"] is False
+        and off["schedules"]["non_gaap"]["tax_rate"]["value"] == 0.21
+    )
+    street = [
+        {
+            "broker": "UBS",
+            "metric": "eps",
+            "period": "FY2026",
+            "value": 24.46,
+            "basis": "non_gaap",
+            "report_date": "2026-09-15",
+        },
+        {
+            "broker": "DB",
+            "metric": "eps",
+            "period": "FY2026",
+            "value": 18.34,
+            "basis": "gaap",
+            "report_date": "2026-09-15",
+        },
+        {"broker": "WF", "metric": "eps", "period": "FY2026", "value": 24.0, "report_date": "2026-09-15"},
+    ]
+    cmp = str(panel.street_view(payload, "base", street))
+    assert "EPS ($), non-GAAP" in cmp and "Street 24.46" in cmp and "Street 18.34" in cmp
+    assert "1 Street figure(s) do not say" in cmp
+    assert "No non-GAAP reconciliation yet" in str(panel.view({"schedules": {}}, "base"))

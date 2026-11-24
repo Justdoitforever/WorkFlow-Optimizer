@@ -879,8 +879,159 @@ def add_linked_model(wb: Workbook, forecast: dict[str, Any], case: str = "base")
             "so no circular reference.",
             "erw",
         )
+    _non_gaap_sheet(wb, bk, forecast, st, I, bool(shares))
     bk.finish()
     return True
+
+
+NG_SHEET = "Non-GAAP"
+
+
+def _non_gaap_sheet(
+    wb: Workbook,
+    bk: Book,
+    forecast: dict[str, Any],
+    st: dict[str, Any],
+    inp: Callable[[str, str, str], str],
+    shares: bool,
+) -> None:
+    """The non-GAAP reconciliation as formulas on the GAAP lines (GAAP stays the base of the statements):
+    adjustment inputs on the Inputs sheet, SBC from the IS memo line, amortisation from the intangibles
+    schedule. Only when the forecast builds the layer."""
+    layer = st.get("non_gaap")
+    cfg = (forecast.get("schedules") or {}).get("non_gaap") or {}
+    if not layer or not cfg.get("use"):
+        return
+    wb.create_sheet(NG_SHEET)
+    bk.header(NG_SHEET, "Non-GAAP reconciliation (on top of the GAAP statements)")
+    S = NG_SHEET
+    R = lambda k, c: bk.ref(k, c, S)  # noqa: E731
+    bk.section("Inputs", "Non-GAAP adjustments (forecast)")
+    base_vals = {ln["line"]: (ln["values"] or [None])[0] for ln in layer["lines"]}
+    for c in cfg.get("lines") or []:
+        m, line = c.get("method"), c["line"]
+        if m == "model_sbc":
+            continue
+        vals = [float((c.get("values") or {}).get(p) or 0.0) for p in bk.periods]
+        unit = {"pct_revenue": " (% revenue)", "model_amortization": " (share of amortisation)"}.get(
+            m, " ($M)"
+        )
+        fmt = PCT if m in ("pct_revenue", "model_amortization") else MILLIONS
+        bk.line("Inputs", f"in:ng:{line}", f"{c.get('label')}{unit}", None, None, fmt, values=vals)
+    bk.constant(
+        "ng_tax", "Tax effect of non-GAAP adjustments (% of pre-tax adjustments)", layer["tax_rate"], PCT
+    )
+    bk.section(S, "Operating income")
+    bk.line(
+        S,
+        "ng_gaap_oi",
+        "GAAP operating income",
+        layer["gaap_operating_income"][0],
+        lambda c, p: f"={R('operating_income', c)}",
+    )
+    ops, below = [], []
+    for c in cfg.get("lines") or []:
+        line, m = c["line"], c.get("method")
+        key = f"ng:{line}"
+        if not c.get("include", True):
+            formula: Cell = lambda col, prev: "=0"  # noqa: E731
+        elif m == "model_sbc":
+            formula = lambda col, prev: f"={R('sbc', col)}"  # noqa: E731
+        elif m == "model_amortization":
+            formula = lambda col, prev, k=line: f"={R('amort', col)}*{inp('ng:' + k, col, S)}"  # type: ignore[misc]  # noqa: E731
+        elif m == "pct_revenue":
+            formula = lambda col, prev, k=line: f"={R('revenue', col)}*{inp('ng:' + k, col, S)}"  # type: ignore[misc]  # noqa: E731
+        else:
+            formula = lambda col, prev, k=line: f"={inp('ng:' + k, col, S)}"  # type: ignore[misc]  # noqa: E731
+        if c.get("section") == "below":
+            below.append((key, c, formula))
+            continue
+        bk.line(S, key, f"  + {c.get('label')}", base_vals.get(line), formula)
+        ops.append(key)
+    plus = lambda col, keys: "".join(f"+{R(k, col)}" for k in keys)  # noqa: E731
+    bk.line(
+        S,
+        "ng_oi",
+        "Non-GAAP operating income",
+        layer["operating_income"][0],
+        lambda c, p: f"={R('ng_gaap_oi', c)}{plus(c, ops)}",
+        total=True,
+    )
+    bk.line(
+        S,
+        "ng_margin",
+        "Non-GAAP operating margin",
+        layer["operating_margin"][0],
+        lambda c, p: f"={R('ng_oi', c)}/{R('revenue', c)}",
+        PCT,
+    )
+    bk.section(S, "Net income and EPS")
+    bk.line(
+        S, "ng_gaap_ni", "GAAP net income", layer["gaap_net_income"][0], lambda c, p: f"={R('net_income', c)}"
+    )
+    for key, c, formula in below:
+        bk.line(S, key, f"  + {c.get('label')}", base_vals.get(c["line"]), formula)
+    below_keys = [k for k, _c, _f in below]
+    bk.line(
+        S,
+        "ng_pretax",
+        "  Pre-tax adjustments",
+        layer["pretax_adjustments"][0],
+        lambda c, p: f"=0{plus(c, ops)}{plus(c, below_keys)}",
+    )
+    tax_ref = bk.const_ref("ng_tax", S) if "ng_tax" in bk.rows else "0"
+    bk.line(
+        S,
+        "ng_tax_effect",
+        "  + Tax effect of adjustments",
+        layer["tax_effect"][0],
+        lambda c, p: f"=-{tax_ref}*{R('ng_pretax', c)}",
+    )
+    bk.line(
+        S,
+        "ng_ni",
+        "Non-GAAP net income",
+        layer["net_income"][0],
+        lambda c, p: f"={R('ng_gaap_ni', c)}+{R('ng_pretax', c)}+{R('ng_tax_effect', c)}",
+        total=True,
+    )
+    if shares:
+        bk.line(
+            S,
+            "ng_eps",
+            "Non-GAAP diluted EPS ($)",
+            layer["eps"][0],
+            lambda c, p: f"={R('ng_ni', c)}/{R('diluted_shares', c)}",
+            PER_SHARE,
+            total=True,
+        )
+        bk.line(
+            S,
+            "ng_gaap_eps",
+            "GAAP diluted EPS ($)",
+            layer["gaap_eps"][0],
+            lambda c, p: f"={R('eps_diluted', c)}",
+            PER_SHARE,
+        )
+    src = layer.get("base_source") or {}
+    if src.get("url"):
+        ws = bk.ws(S)
+        ws.cell(
+            row=bk.next_row[S] + 1,
+            column=1,
+            value=f"Base year: the company's own reconciliation, 8-K filed {src.get('filed')} "
+            f"({src.get('url')})",
+        ).font = Font(italic=True, color="64748B")
+
+
+# workbook line -> key in the app's non-GAAP layer, for the consistency test
+NG_CHECK_MAP = {
+    "ng_oi": "operating_income",
+    "ng_pretax": "pretax_adjustments",
+    "ng_tax_effect": "tax_effect",
+    "ng_ni": "net_income",
+    "ng_eps": "eps",
+}
 
 
 # line key in the workbook -> (statement, key) in the app's statements, for the consistency test
