@@ -2137,6 +2137,115 @@ def _fit_build(d: ReportData, o: dict[str, Any]) -> Built:
     )
 
 
+# ------------------------------------------------------------------ KPI trend and quarters (Stage 4)
+def _kpi_pick(d: ReportData) -> tuple[Any, list[tuple[str, float]], list[tuple[str, float]]] | None:
+    """The KPI to chart (one the forecast uses first), its reported points and its forecast. A level
+    (ARR, subscribers, stores, balances) mixes quarter-end and year-end values; a flow is charted by fiscal
+    year only, so a quarter is never set against a year."""
+    from erw.exhibits import outlook as ol
+
+    for k in ol.kpis(d.forecast, d.kpis) or []:
+        if k.kind == "ratio":
+            continue
+        hist = k.history if k.level else [(p, v) for p, v in k.history if not p.startswith("Q")]
+        fc = k.forecast  # by fiscal year (a level at the year end)
+        if len(hist) + len(fc) >= 3 and hist:
+            return k, hist, fc
+    return None
+
+
+def _kpid_applies(d: ReportData) -> str | None:
+    pick = _kpi_pick(d)
+    if pick is None:
+        return None
+    k = pick[0]
+    return f"Stage 3 KPI {k.label}" + (
+        f", which drives the Stage 4 build {k.build}" if k.drives else " (context)"
+    )
+
+
+def _kpid_build(d: ReportData, o: dict[str, Any]) -> Built:
+    from erw.exhibits import outlook as ol
+
+    pick = _kpi_pick(d)
+    assert pick is not None
+    k, hist, fc = pick
+    labels = [ol.short_period(p) for p, _ in hist] + [ol.short_period(p) for p, _ in fc]
+    vals = [v for _, v in hist] + [v for _, v in fc]
+    fig = go.Figure(
+        go.Bar(
+            x=labels,
+            y=vals,
+            marker_color=_bar_colors(len(hist), len(labels), S.BLUE),
+            hovertemplate="%{x}: %{y:,.1f}<extra></extra>",
+        )
+    )
+    _fc_shade(fig, labels, len(hist))
+    unit = {"usd_m": "$m", "count": "", "pct": "%"}.get(k.unit, k.unit)
+    S.apply(fig, legend=False, y_title=unit)
+
+    def f(v: float) -> str:
+        return money(v) if k.unit == "usd_m" else pct(v, 1) if k.unit == "pct" else f"{v:,.0f}"
+
+    (p0, v0), (pl, vl) = hist[0], (fc or hist)[-1]
+    text = f"{k.label}: {f(v0)} in {ol.short_period(p0)}, {f(vl)} by {ol.short_period(pl)}"
+    if fc:
+        text += " in our base case"
+    return Built(
+        fig=fig,
+        takeaway=text,
+        units=(unit + "; " if unit else "") + ("reported, then our base case" if fc else "reported"),
+        source=_src(
+            d,
+            "company reports approved in Stage 3",
+            f"{OURS} (Stage 4 build “{k.build}”)" if fc else "",
+        ),
+        note="" if k.drives else "Context only: the forecast does not use this KPI.",
+    )
+
+
+def _qtr_applies(d: ReportData) -> str | None:
+    from erw.exhibits import outlook as ol
+
+    q = ol.quarters(d.forecast, d.quarter_lines)
+    if q is None or q.withheld or not q.rows:
+        return None
+    return f"Stage 4 estimates for the next {len(q.rows)} quarters (split by {q.seasonality or 'last year'})"
+
+
+def _qtr_build(d: ReportData, o: dict[str, Any]) -> Built:
+    from erw.exhibits import outlook as ol
+
+    q = ol.quarters(d.forecast, d.quarter_lines)
+    assert q is not None
+    rows = ol.quarter_rows(q)
+    nxt = q.rows[0]
+    text = f"Next {len(q.rows)} quarters: our revenue vs guidance and the Street"
+    if nxt.revenue is not None and nxt.street_revenue is not None and nxt.street_revenue.median:
+        gap = nxt.revenue / nxt.street_revenue.median - 1
+        where = "in line with" if abs(gap) < 0.0005 else f"{pct(gap, 1, sign=True)} vs"
+        text = (
+            f"{ol.short_period(nxt.quarter)} revenue: ours {where} the Street median of "
+            f"{nxt.street_revenue.n} brokers"
+        )
+    note = ""
+    if not any(r.street_revenue for r in q.rows):
+        note = (
+            f"The brokers' quarterly figures could not be read ({d.quarter_lines_error})."
+            if d.quarter_lines_error
+            else "No uploaded broker report gives revenue by quarter."
+        )
+    return Built(
+        table=rows,
+        takeaway=text,
+        units="$ millions; EPS in $ with its basis; (n) = number of brokers",
+        source=_src(
+            d, f"{OURS} (base case, Stage 4)", "guidance accepted in Stage 4", "uploaded broker reports"
+        ),
+        note=note,
+    )
+
+
 # ------------------------------------------------------------------ registry
 SUMMARY = ("investment summary", "summary", "recommendation", "view")
 FINANCIALS = ("estimates", "financial", "earnings", "thesis", "business")
@@ -2241,6 +2350,28 @@ _DEFS: list[ChartDef] = [
         _kpi_applies,
         _kpi_build,
         order=20,
+    ),
+    ChartDef(
+        "kpi_drivers",
+        "KPI trend and forecast",
+        "financials",
+        ("business", "estimates", "financial") + FINANCIALS,
+        "a Stage 3 KPI with reported values, listed in the approved Stage 4 forecast",
+        _kpid_applies,
+        _kpid_build,
+        order=11,
+    ),
+    ChartDef(
+        "quarterly_estimates",
+        "Next four quarters: estimates vs guidance and the Street",
+        "street",
+        ("estimates", "financial", "earnings") + FINANCIALS,
+        "Stage 4 quarterly estimates from reported quarters (guidance and broker figures when available)",
+        _qtr_applies,
+        _qtr_build,
+        kind="table",
+        order=24,
+        size="wide",
     ),
     ChartDef(
         "scenarios",

@@ -64,6 +64,9 @@ class ReportData:
     broker_history: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     street_sources: list[str] = field(default_factory=list)
     kpis: list[dict[str, Any]] = field(default_factory=list)
+    # the brokers' forecasts by line (erw.services.research_docs.forecast_lines): read for their quarters
+    quarter_lines: list[dict[str, Any]] = field(default_factory=list)
+    quarter_lines_error: str = ""  # why the brokers' quarterly figures could not be read ("" = read)
     prices: list[tuple[str, float]] = field(default_factory=list)
     price_source: str = ""
     filings: str = "Company filings (SEC 10-K, XBRL)"
@@ -285,6 +288,8 @@ def gather(
     kpis: list[dict[str, Any]] | None = None,
     prices: list[tuple[str, float]] | None = None,
     price_source: str = "",
+    quarter_lines: list[dict[str, Any]] | None = None,
+    quarter_lines_error: str = "",
 ) -> ReportData:
     """ReportData from the Stage 6 inherited payloads. Optional sources are passed in (tests, the PDF
     export) or loaded with :func:`load_context` (the app)."""
@@ -306,6 +311,8 @@ def gather(
         kpis=list(kpis or []),
         prices=list(prices or []),
         price_source=price_source,
+        quarter_lines=list(quarter_lines or []),
+        quarter_lines_error=quarter_lines_error,
     )
     if street is not None:
         d.street_rows = list(getattr(street, "rows", []) or [])
@@ -336,6 +343,13 @@ def load_context(ticker: str, run_id: str | None) -> dict[str, Any]:
         out["broker_history"] = research_docs.broker_history(run_id)
     except Exception:  # noqa: BLE001
         pass
+    if run_id:
+        try:
+            from erw.services import research_docs
+
+            out["quarter_lines"] = research_docs.forecast_lines(run_id)
+        except Exception as exc:  # noqa: BLE001 - reported: the quarterly comparison says it could not be read
+            out["quarter_lines_error"] = f"{type(exc).__name__}: {exc}"
     try:
         from erw.config import settings
         from erw.ingest import prices_yahoo

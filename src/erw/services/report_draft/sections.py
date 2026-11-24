@@ -18,6 +18,7 @@ from typing import Any
 
 from erw.engine import basis as bs
 from erw.services import scorecard as sc
+from erw.services.report_draft import outlook
 from erw.services.report_draft import text as tx
 from erw.services.report_draft.analysis import (
     Debate,
@@ -404,6 +405,8 @@ def business(c: Ctx) -> Writer:
         w.say(
             f"Investors judge {c.name} on {join_names(kpis[:5])} (the KPIs approved in Stage 2)", FACT, c.r(2)
         )
+    w.end()
+    outlook.kpi_business(c, w)
     return w
 
 
@@ -988,7 +991,7 @@ def estimates(c: Ctx, full: bool = False) -> Writer:
     if full:
         _profitability(c, w)
         _cash_and_balance(c, w)
-    kp = _kpi_table(c)
+    kp = [] if outlook.kpi_table(c, w) else _kpi_table(c)
     if kp:
         w.table(
             kp,
@@ -997,6 +1000,7 @@ def estimates(c: Ctx, full: bool = False) -> Writer:
             FACT,
             c.r(2, 3),
         )
+    outlook.near_term(c, w)
     return w
 
 
@@ -1460,6 +1464,7 @@ def risks(c: Ctx) -> Writer:
             f"{c.src.problem('10-K') or 'the 10-K risk factors were not read'}, and the uploaded broker "
             "reports name none. Write the risks by hand._"
         )
+        outlook.scenario_warnings(c, w)
         return w
     w.say(
         f"We see {len(c.risks)} company-specific risks to the target. Probability and impact are rated 1 to "
@@ -1468,6 +1473,7 @@ def risks(c: Ctx) -> Writer:
         c.r(2, 4, 5),
     )
     w.end()
+    outlook.scenario_warnings(c, w)
     for i, r in enumerate(c.risks, start=1):
         # the headline is the description's first words: number it rather than print it twice
         w.lead(str(i) if r.description.startswith(r.name) else f"{i}. {r.name}")

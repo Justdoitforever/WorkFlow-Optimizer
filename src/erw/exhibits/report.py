@@ -227,6 +227,8 @@ def data_key(d: ReportData) -> str:
             d.broker_views,
             d.broker_history,
             d.kpis,
+            d.quarter_lines,
+            d.quarter_lines_error,
             d.prices[-1:] + [len(d.prices)] if d.prices else [],  # type: ignore[operator]
         ],
         sort_keys=True,
