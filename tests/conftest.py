@@ -138,6 +138,13 @@ def _no_price_downloads(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_cached_company_list(monkeypatch):
+    """The document screen (erw.services.doc_screen) reads SEC's company list from the cache when it is
+    there; tests run the same with or without one on this computer. Tests of the list pass it."""
+    monkeypatch.setenv("ERW_SCREEN_COMPANY_LIST", "0")
+
+
+@pytest.fixture(autouse=True)
 def _no_peer_downloads(monkeypatch):
     """Tests never load peers' financials from SEC EDGAR in the background (erw.services.peer_data);
     tests of the loader turn it on with a stubbed client."""

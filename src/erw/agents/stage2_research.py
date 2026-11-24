@@ -43,6 +43,7 @@ from erw.agents.stage2_sources import (
     UserDoc,
     clauses,
     count_mentions,
+    doc_sentences,
     filing_text,
     find_sentence,
     sections,
@@ -59,6 +60,7 @@ from erw.domain.stages.stage2_business import (
 )
 from erw.ingest.company import CompanyProfile, lookup
 from erw.ingest.sec import SecClient, SecError, default_client
+from erw.services.doc_screen import evidence_check, prose, screen_for, usable_sentences
 
 # Hook: callable(text, company_name) -> list[Proposal]. None = deterministic extraction only.
 LLM_EXTRACTOR: Callable[[str, str], list[Proposal]] | None = None
@@ -445,12 +447,12 @@ def doc_claim_for(sources: list[SourceRef]) -> ClaimType:
 def company_evidence(c: Corpus, keywords: tuple[str, ...], parts: tuple[str, ...]) -> list[SourceRef]:
     refs = []
     for part in parts:
-        q = find_sentence(c.parts.get(part, ""), list(keywords), prefer_numbers=True)
+        q = find_sentence(c.parts.get(part, ""), list(keywords), prefer_numbers=True, ok=prose)
         if q:
             refs.append(filing_source(c, part, q))
             break
     for doc in c.docs:
-        q = find_sentence(doc.text, list(keywords), prefer_numbers=True)
+        q = find_sentence(doc_sentences(doc), list(keywords), prefer_numbers=True)
         if q:
             refs.append(doc_source(doc, q))
     return refs
@@ -510,14 +512,19 @@ def suggest_items(c: Corpus, pack: Pack, have: dict[str, set[str]]) -> list[Prop
         if it.name.lower() in have["external_factors"]:
             continue
         n = count_mentions(risk, list(it.keywords))
-        quote = find_sentence(risk, list(it.keywords))
+        check = evidence_check(it.name, it.keywords)  # the cited sentence must be about the factor
+        quote = find_sentence(risk, list(it.keywords), ok=check)
         in_pack = it in pack.external
         if not quote and not in_pack:
             continue
         sources = ([pack_source(pack, "industry external factor")] if in_pack else []) + (
             [filing_source(c, "risk", quote)] if quote else []
         )
-        sources += [doc_source(d, q) for d in c.docs if (q := find_sentence(d.text, list(it.keywords)))]
+        sources += [
+            doc_source(d, q)
+            for d in c.docs
+            if (q := find_sentence(doc_sentences(d), list(it.keywords), ok=check))
+        ]
         f = ExternalFactor(
             factor=it.name,
             category=it.category,
@@ -533,12 +540,17 @@ def suggest_items(c: Corpus, pack: Pack, have: dict[str, set[str]]) -> list[Prop
         if it.name.lower() in have["internal_factors"]:
             continue
         sources = []
+        check = evidence_check(it.name, it.keywords)
         for part in ("business", "mdna", "risk"):
-            q = find_sentence(c.parts.get(part, ""), list(it.keywords), prefer_numbers=True)
+            q = find_sentence(c.parts.get(part, ""), list(it.keywords), prefer_numbers=True, ok=check)
             if q:
                 sources.append(filing_source(c, part, q))
                 break
-        sources += [doc_source(d, q) for d in c.docs if (q := find_sentence(d.text, list(it.keywords)))]
+        sources += [
+            doc_source(d, q)
+            for d in c.docs
+            if (q := find_sentence(doc_sentences(d), list(it.keywords), ok=check))
+        ]
         if not sources:
             continue
         f2 = InternalFactor(
@@ -634,6 +646,32 @@ def build_corpus(
     return c, profile, notes
 
 
+def screened_docs(c: Corpus) -> list[UserDoc]:
+    """Every input through the document screen (:mod:`erw.services.doc_screen`): only sentences about the
+    company that are its facts, guidance or a broker's view of it back a driver, KPI or factor. Documents
+    from the run's store come screened; pasted text and fetched pages are screened here."""
+    from dataclasses import replace
+
+    from erw.ingest.company_identity import from_names
+
+    ident = from_names(c.company, c.tickers[0] if c.tickers else "")
+    if len(c.tickers) > 1:
+        ident = replace(ident, tickers=tuple(c.tickers))
+    out = []
+    for d in c.docs:
+        if d.usable is None:
+            pages = d.pages or ((0, d.text),)
+            store = d.store_type or {"earnings_call": "earnings_call"}.get(d.doc_type, "")
+            screen = screen_for(ident, "sector" if d.scope == "sector" else "company", store, d.text)
+            if screen.scope != "sector" and screen.many_companies and store not in ("earnings_call",):
+                # pasted text that covers several companies (their tickers): read as a note on many
+                screen = screen_for(ident, "sector", store, d.text)
+            kept, _left = usable_sentences(screen, pages)
+            d = replace(d, usable=tuple(s for _p, s in kept))
+        out.append(d)
+    return out
+
+
 class ResearchAgent:
     agent_id = "stage2-research"
     stage = StageId.BUSINESS
@@ -661,6 +699,7 @@ class ResearchAgent:
         if stored:
             c.docs = [*c.docs, *stored]
             notes = [n for n in notes if not n.startswith("Tip: add earnings-call")]
+        c.docs = screened_docs(c)
         payload = ctx.current_payload or {}
         pack = (
             pack_by_id(payload["industry_pack_id"])

@@ -36,6 +36,42 @@ at, the stages it can inform and the stages whose proposals cite it.
 | 5 Valuation | `doc-valuation` street views; Street chips | unchanged |
 | 6 Report | **gap**: exhibits read broker history; no claims from documents | `doc-report`: market view (ratings, targets, vs the approved price), one cited consensus claim per broker, risks the brokers name |
 
+## The screen every reader goes through (`erw.services.doc_screen`, 2026-11-24)
+
+Dress rehearsal 2 (gap 1) found broker tables and other companies' sentences becoming the company's
+guidance, KPIs and catalysts, and factor evidence that did not mention the factor. Every reader now gets the
+documents after one screen, applied when the store is read (`research_docs.documents`, never written back,
+so the stored extraction stays as read):
+
+1. **Which company.** A sentence or table row is about the run company (its names and tickers), another
+   company (a ticker the document prints, a name it pairs with a ticker, or a name on SEC's
+   `company_tickers.json` from the cache), a list of companies, or unclear. In a note on many companies a
+   sentence that names nobody belongs to the company named last; a list of companies ("we met Adobe,
+   Autodesk, ...") resets that. The company's own documents (calls, releases, presentations) speak for it
+   whatever they name. Without SEC's list, a sector note's sentences count only when they name the company
+   themselves, and the document's notes say so.
+2. **What kind of text.** Fact, management guidance, the broker's forecast or opinion, a question, a table
+   row (price-target or ratings table, comp table, key-data box, exhibit numbers, page header, table of
+   contents) or boilerplate (ratings key, survey, disclosures, forward-looking wording, biographies,
+   cross-references). Only the first four can back anything.
+3. **Does the evidence support the item.** `doc_screen.supports` / `evidence_check`: the cited sentence must
+   mention the factor in its sense (customer concentration needs customers and a share of revenue; "user
+   acquisition" is not capital allocation; "loss-absorbing capacity" is not a supply commitment). Used for
+   Stage 2 factors from the 10-K and the documents, and for talking points.
+
+What it removes, per document: table values (rows about other companies, or from price-target, ratings and
+comp tables, so they are never guidance, KPIs or Street estimates), transcript statements and talking points
+about other companies or in boilerplate, a sector note's broker view read from a peer's passage, and every
+sentence that is not the company's own prose (`rec["usable"]`, read by Stage 2 through
+`UserDoc.usable` / `stage2_sources.doc_sentences`). Each removal is listed with its reason in
+`rec["screened_out"]`, with a one-line summary in the document's notes. Peers still read the full text.
+
+Measured on the rehearsal's runs (Stages 1, 2, 4, 5, 6 agents, database copy, same eight ADBE documents and
+the JPM release): ADBE proposals citing an uploaded document 76 → 59, of which citing at least one wrong
+sentence 42 → 0 (18 had rested only on wrong sentences: other companies' KPIs, drivers and catalysts, the
+price-target table as guidance, survey and ratings-key "talking points"); JPM 11 → 10, wrong 5 → 0. The one
+plausible item lost is an "EBITDA" KPI whose only evidence was broker table rows.
+
 ## Documents added later
 
 A document added after a stage has a version **flags** that stage; it does not make it STALE.
@@ -59,4 +95,7 @@ A document added after a stage has a version **flags** that stage; it does not m
 - `erw.services.doc_flow`: stages a document informs, citations by stage, new documents since a version,
   page citations, spreadsheet tables.
 - `erw.agents.doc_agents_flow`: Stage 1 and Stage 6 document agents.
-- Tests: `tests/unit/research_docs/test_doc_flow.py` (synthetic documents only).
+- `erw.services.doc_screen`: the screen above (which company, what kind of text, does the evidence
+  support the item).
+- Tests: `tests/unit/research_docs/test_doc_flow.py`, `tests/unit/research_docs/test_doc_screen.py`
+  (synthetic documents only).

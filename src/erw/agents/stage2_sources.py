@@ -20,6 +20,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any
@@ -183,10 +184,18 @@ def clauses(text: str) -> list[str]:
     return out
 
 
-def find_sentence(text: str, keywords: list[str], prefer_numbers: bool = False) -> str:
-    """First (or first numeric) sentence containing any keyword, case-insensitive."""
+def find_sentence(
+    text: str | list[str],
+    keywords: list[str],
+    prefer_numbers: bool = False,
+    ok: Callable[[str], bool] | None = None,
+) -> str:
+    """First (or first numeric) sentence containing any keyword, case-insensitive. ``text`` is a text or
+    its sentences already split (and screened); ``ok`` must accept the sentence too (the evidence check:
+    :func:`erw.services.doc_screen.supports`)."""
     pats = [_kw(k) for k in keywords]
-    hits = [s for s in sentences(text) if any(p.search(s) for p in pats)]
+    sents = sentences(text) if isinstance(text, str) else text
+    hits = [s for s in sents if any(p.search(s) for p in pats) and (ok is None or ok(s))]
     if prefer_numbers:
         numeric = [s for s in hits if re.search(r"\d", s)]
         hits = numeric or hits
@@ -229,6 +238,14 @@ class UserDoc:
         ""  # the store's own type: broker_report, conference_transcript, company_presentation...
     )
     pages: tuple[tuple[int, str], ...] = ()  # (page number, text) of the pages with content
+    # the sentences that are the run company's own prose (erw.services.doc_screen): about the company, not
+    # a table row, disclosure, survey or another company's passage. None = not screened yet
+    usable: tuple[str, ...] | None = None
+
+
+def doc_sentences(doc: UserDoc) -> list[str]:
+    """The sentences of ``doc`` a reader may cite for the company (all of them when not screened)."""
+    return list(doc.usable) if doc.usable is not None else sentences(doc.text)
 
 
 # Input kinds the analyst picks when adding a Stage 2 document -> document type (overrides ``classify``)
@@ -294,6 +311,7 @@ __all__ = [
     "SecError",
     "UserDoc",
     "classify",
+    "doc_sentences",
     "count_mentions",
     "filing_text",
     "find_sentence",

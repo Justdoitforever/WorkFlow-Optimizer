@@ -472,11 +472,28 @@ def documents(run_id: str | None, base: Path | None = None, with_text: bool = Tr
                 path.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
             except OSError:
                 pass
+        _screen(rec)  # never written back: the stored extraction stays as read
         if not with_text:
             rec.pop("text", None)
             rec.pop("text_sig", None)
         out.append(rec)
     return sorted(out, key=lambda r: (r.get("added_at", ""), r.get("seq", 0)))
+
+
+def _screen(rec: dict[str, Any]) -> None:
+    """Every reader of the store gets the document after :mod:`erw.services.doc_screen`: table rows about
+    other companies or from price-target, ratings and comp tables, statements and talking points about
+    other companies, disclosure and survey wording, and a sector note's view read from a peer's passage
+    are left out, each with the reason (``screened_out``, shown on the document)."""
+    from erw.services import doc_screen
+
+    res = doc_screen.screen_record(rec, identity_of(rec))
+    rec["values"], rec["statements"], rec["points"] = res.values, res.statements, res.points
+    if not res.view_ok:
+        rec["view"] = {}
+    rec["screened_out"] = res.left_out
+    rec["usable"] = res.usable
+    rec["notes"] = [*(rec.get("notes") or []), *res.notes]
 
 
 def status(rec: dict[str, Any]) -> tuple[str, str]:
@@ -595,6 +612,7 @@ def user_docs(run_id: str | None, base: Path | None = None) -> list[Any]:
                 scope="sector" if rec.get("scope") == "sector" or state == "related" else "",
                 store_type=str(rec.get("doc_type") or ""),
                 pages=tuple((n, t) for n, t in enumerate(pages, 1) if n in keep),
+                usable=tuple(s for _p, s in rec.get("usable") or []),
             )
         )
     return out

@@ -21,9 +21,10 @@ import re
 from dataclasses import dataclass, field
 
 from erw.agents.stage2_packs import EXTERNAL_SCAN, INTERNAL_SCAN, Pack, PackItem
-from erw.agents.stage2_sources import UserDoc, _kw, sentences
+from erw.agents.stage2_sources import UserDoc, _kw, doc_sentences
 from erw.domain.models import ClaimType
 from erw.domain.stages.stage2_business import Driver, ExternalFactor, InternalFactor, Kpi, SourceRef
+from erw.services.doc_screen import supports
 
 RESEARCH_TYPES = ("analyst_report", "industry_report")
 MAX_DRIVERS = 6
@@ -366,18 +367,21 @@ def headline(s: str, words: int = 8) -> str:
     return " ".join(w[:words]) + ("…" if len(w) > words else "")
 
 
+def _about(s: str, item: PackItem) -> bool:
+    """``s`` names the factor in its sense ("user acquisition" is not capital allocation)."""
+    return supports(s, item.name, item.keywords)
+
+
 def topics_of(s: str, pack: Pack) -> list[_Topic]:
     """What a talking point is about: up to two external factors it names, else the first internal
     factor or metric, else its own first words."""
     # the pack's own factors first; the generic scan only when the pack has none for this sentence
-    ext = [_Topic(i.name, i.category, True, i.direction) for i in pack.external if _matches(s, i.keywords)]
-    ext = ext or [
-        _Topic(i.name, i.category, True, i.direction) for i in EXTERNAL_SCAN if _matches(s, i.keywords)
-    ]
+    ext = [_Topic(i.name, i.category, True, i.direction) for i in pack.external if _about(s, i)]
+    ext = ext or [_Topic(i.name, i.category, True, i.direction) for i in EXTERNAL_SCAN if _about(s, i)]
     if ext:
         return ext[:2]
     for it2 in INTERNAL_SCAN:
-        if _matches(s, it2.keywords):
+        if _about(s, it2):
             return [_Topic(it2.name, it2.category, False)]
     for m in METRICS:
         if _matches(s, m.keywords):
@@ -396,7 +400,7 @@ def role_of(s: str) -> str:
 def talking_points(doc: UserDoc) -> list[tuple[int, str]]:
     """(rank, sentence) for thesis, risk and catalyst sentences, best first."""
     out = []
-    for s in sentences(doc.text):
+    for s in doc_sentences(doc):
         if not _has(s, RISK_CUES + CATALYST_CUES + THESIS_CUES):
             continue
         rank = (
@@ -424,7 +428,7 @@ def analyze(docs: list[UserDoc], pack: Pack, skip: set[str] | None = None) -> Re
     hits: dict[str, _Hit] = {}
     stated: dict[tuple[str, str], _Hit] = {}
     for doc in reports:
-        for s in sentences(doc.text):
+        for s in doc_sentences(doc):
             w = weight(s)
             for m in METRICS:
                 if _matches(s, m.keywords):
