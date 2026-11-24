@@ -213,10 +213,9 @@ def _case_targets(valuation: dict[str, Any]) -> tuple[float, float] | None:
     """Bear and bull price targets when Stage 5 set the target from a multiple: the range then spans the
     same method as the headline target, not the DCF cross-check. None when there is no such target."""
     cases = (valuation.get("price_target") or {}).get("cases") or {}
-    ends = [(cases.get(k) or {}).get("target") for k in ("downside", "upside")]
-    if all(isinstance(x, (int, float)) and not isinstance(x, bool) and x > 0 for x in ends):
-        return float(ends[0]), float(ends[1])
-    return None
+    lo, hi = ((cases.get(k) or {}).get("target") for k in ("downside", "upside"))
+    ok = [float(x) for x in (lo, hi) if isinstance(x, (int, float)) and not isinstance(x, bool) and x > 0]
+    return (ok[0], ok[1]) if len(ok) == 2 else None
 
 
 def _fields(c: sections.Ctx, template: ReportTemplate) -> dict[str, Any]:
