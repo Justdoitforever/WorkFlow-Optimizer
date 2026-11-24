@@ -17,7 +17,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from erw.engine import driver_tree, model3
+from erw.engine import driver_tree, model3, non_gaap
 
 DRIVERS: dict[str, tuple[str, str]] = {k: (s.label, s.kind) for k, s in model3.DRIVER_SPECS.items()}
 # outlier tolerance beyond the historical range, per kind (days in days, the rest in fraction points)
@@ -400,6 +400,7 @@ def recalc(payload: dict[str, Any]) -> dict[str, Any]:
         for case, drivers in by_case.items()
         if can_project(base, drivers)
     }
+    non_gaap.attach(statements, schedules.get("non_gaap"))  # reconciliation layer on each case
     out["assumptions"] = assumptions
     out["statements"] = statements
     out["model_checks"] = model_checks(base, by_case, statements)
