@@ -470,8 +470,10 @@ def _pack_hints(business: dict[str, Any], label: str | None) -> list[dict[str, A
 
 
 # ------------------------------------------------------------------ street (broker forecasts)
-def _street_lines(run_id: str | None, industry: str = "") -> dict[str, list[str]]:
-    """metric -> brokers that forecast it (uploaded reports)."""
+def _street_lines(run_id: str | None, industry: str = "") -> dict[str, dict[str, dict[str, float]]]:
+    """metric -> broker -> period -> value (uploaded reports; iterating a metric gives its brokers).
+    Empty when nothing can be read: no broker range is then used, and the spread notes say they come from
+    the history alone."""
     if not run_id:
         return {}
     try:
@@ -480,7 +482,73 @@ def _street_lines(run_id: str | None, industry: str = "") -> dict[str, list[str]
         lines = docs.forecast_lines(run_id, industry=industry or None)
     except Exception:  # noqa: BLE001
         return {}
-    return {str(ln["metric"]): sorted(ln.get("brokers") or {}) for ln in lines}
+    return {
+        str(ln["metric"]): {
+            str(b): {str(p): float(v) for p, v in (vals or {}).items() if dt._f(v) is not None}
+            for b, vals in sorted((ln.get("brokers") or {}).items())
+        }
+        for ln in lines
+    }
+
+
+def street_range(
+    street: dict[str, dict[str, dict[str, float]]], metric: str, label: str, periods: list[str]
+) -> dict[str, Any] | None:
+    """Half the range of the brokers' growth for ``metric`` in the first of ``periods`` that two or more
+    brokers forecast along with the year before (their own growth, so different bases do not mix)."""
+    vals = street.get(metric) or {}
+    if len(vals) < 2:
+        return None
+    for p in periods:
+        y = dt.fy(p)
+        prev = f"FY{int(y[2:6]) - 1}" if re.match(r"^FY\d{4}$", y) else ""
+        gs = {
+            b: v[y] / v[prev] - 1
+            for b, v in vals.items()
+            if dt._f(v.get(y)) is not None and dt._f(v.get(prev)) and v[prev] > 0
+        }
+        if len(gs) >= 2:
+            return {
+                "metric": metric,
+                "label": f"{label} growth",
+                "period": p,
+                "brokers": sorted(gs),
+                "half_range": round((max(gs.values()) - min(gs.values())) / 2, 6),
+            }
+    return None
+
+
+def street_range_rates(
+    street: dict[str, dict[str, dict[str, float]]], periods: list[str]
+) -> dict[str, Any] | None:
+    """As street_range, from the brokers' revenue growth rates themselves (``revenue_growth``)."""
+    vals = street.get("revenue_growth") or {}
+    for p in periods:
+        y = dt.fy(p)
+        gs = {b: float(v[y]) for b, v in vals.items() if dt._f(v.get(y)) is not None}
+        if len(gs) >= 2:
+            return {
+                "metric": "revenue_growth",
+                "label": "revenue growth",
+                "period": p,
+                "brokers": sorted(gs),
+                "half_range": round((max(gs.values()) - min(gs.values())) / 2, 6),
+            }
+    return None
+
+
+def guided_levels(guidance: list[dict[str, Any]], metric: str) -> dict[str, dict[str, Any]]:
+    """Accepted guidance for a level KPI's fiscal year end: "FY2026" -> {value, source}."""
+    out: dict[str, dict[str, Any]] = {}
+    for g in guidance or []:
+        if not metric or g.get("metric") != metric or not re.match(r"^FY\d{4}$", str(g.get("period") or "")):
+            continue
+        v = dt._f(g.get("value"))
+        if v is None:
+            continue
+        who = g.get("cited_by") or g.get("doc_title") or "accepted guidance"
+        out[str(g["period"])] = {"value": v, "source": f"{g.get('label') or metric}, {who}"}
+    return out
 
 
 # ------------------------------------------------------------------ the agent
@@ -672,11 +740,20 @@ class DriverTreeAgent:
                     source=k["source"],
                     street_metric=k["street_metric"],
                     quarters=k.get("quarters") or {},
+                    guided=guided_levels(current.get("guidance_track") or [], k["street_metric"])
+                    if name in dt.LEVEL_SERIES.values()
+                    else {},
                 )
                 evidence.append(k["evidence"])
             share = value / rev0 if rev0 else 0.0
             cur = current_for(est, share) if (not seg) else None
             tree = dt.new_tree(key, target, label, base_fy, value, series, order, members, cur)
+            fwd = [p for p in periods if not est or p != (est.get("base") or {}).get("period")]
+            rng = street_range(street, series["revenue"].street_metric, f"{label} revenue", fwd) or (
+                street_range_rates(street, fwd) if whole else None
+            )
+            if rng:
+                tree["street_range"] = rng
             if is_group:
                 tree["order"] = -1  # the company-wide build first
             options = dt.applicable(tree)

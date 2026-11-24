@@ -401,6 +401,17 @@ def scenario_warnings(c: Ctx, w: Writer) -> None:
         return
     w.lead("Model check on the scenarios")
     for chk in checks:
+        if chk.get("kind") == "spread":  # the revenue spread collapsed (erw.engine.forecast.spread_check)
+            p = sp(str((chk.get("periods") or [""])[0]))
+            w.say(
+                f"In the approved forecast the upside and downside cases differ by only "
+                f"{float(chk.get('spread') or 0):.1%} of base revenue in {p}, less than the company's own "
+                f"history of growth implies ({float(chk.get('expected') or 0):.1%}), so the scenario values "
+                "mostly reflect margin assumptions rather than revenue outcomes",
+                ASSUMPTION,
+                c.r(4, 5),
+            )
+            continue
         case = str(chk.get("case"))
         what = ol.LINE_LABEL.get(str(chk.get("line")), str(chk.get("line") or "a line"))
         wrong = "below" if case == "upside" else "above"

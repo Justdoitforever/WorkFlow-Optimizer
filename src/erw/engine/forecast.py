@@ -183,13 +183,22 @@ def _growth_path(g0: float, n: int) -> list[float]:
     return [round(g0 + (TERMINAL_GROWTH - g0) * (i + 1) / n, 4) for i in range(n)]
 
 
-def _segment_growth(base: dict[str, Any], rates: dict[str, Any], g_total: float) -> dict[str, float]:
-    """Each segment's last-year growth (from the history table rates), else total growth."""
-    out = {}
+def _segment_growth(base: dict[str, Any], rates: dict[str, Any], g_total: float) -> dict[str, float | None]:
+    """Each segment's last-year growth (from the history table rates); None when the segment has no prior
+    year (the caller then uses total growth and says so)."""
+    out: dict[str, float | None] = {}
     for s in model3.base_segments(base):
         r = (base.get("segment_growth") or {}).get(s["line_id"])
-        out[s["line_id"]] = _clip(float(r), -0.5, 1.5) if isinstance(r, (int, float)) else g_total
+        out[s["line_id"]] = _clip(float(r), -0.5, 1.5) if isinstance(r, (int, float)) else None
     return out
+
+
+def revenue_spread(rates: dict[str, Any]) -> dict[str, Any]:
+    """Upside / downside spread on revenue growth from the company's own history (driver_tree.spread_of)."""
+    by_year = {
+        str(k): float(v) for k, v in ((rates.get("revenue_growth") or {}).get("by_year") or {}).items()
+    }
+    return driver_tree.spread_of([("revenue growth", by_year, True)])
 
 
 def default_cases(base: dict[str, Any], rates: dict[str, Any]) -> list[dict[str, Any]]:
@@ -202,17 +211,20 @@ def default_cases(base: dict[str, Any], rates: dict[str, Any]) -> list[dict[str,
     growth = _growth_path(g0, n)
     seg_g = _segment_growth(base, rates, g0)
     margin_key = "gross_margin" if base.get("gross_profit") is not None else "ebit_margin"
+    spread = revenue_spread(rates)
+    sv = float(spread["value"])
+    up_m, down_m = driver_tree.CASE_MARGIN_SHIFT["upside"], driver_tree.CASE_MARGIN_SHIFT["downside"]
     shifts = {
         "base": ([0.0] * n, 0.0, "Base case: history-anchored defaults."),
         "upside": (
-            [0.05 - 0.01 * i for i in range(n)],
-            0.02,
-            "Upside: growth +5pp fading to +1pp, margin +2pp.",
+            [driver_tree.case_shift("upside", i, n, sv) for i in range(n)],
+            up_m,
+            f"Upside: growth {driver_tree.spread_note(spread, periods)}; margin {up_m:+.0%}.",
         ),
         "downside": (
-            [-0.10 + 0.02 * i for i in range(n)],
-            -0.03,
-            "Downside: growth -10pp fading to -2pp, margin -3pp.",
+            [driver_tree.case_shift("downside", i, n, sv) for i in range(n)],
+            down_m,
+            f"Downside: growth {driver_tree.spread_note(spread, periods)}; margin {down_m:+.0%}.",
         ),
     }
     out: list[dict[str, Any]] = []
@@ -227,9 +239,15 @@ def default_cases(base: dict[str, Any], rates: dict[str, Any]) -> list[dict[str,
                     "Replace with guidance and your driver build (units x price, subscribers x ARPU, ...)."
                 )
             elif driver.startswith(model3.SEG_PREFIX):
-                sg = seg_g.get(driver.removeprefix(model3.SEG_PREFIX), g0)
+                own = seg_g.get(driver.removeprefix(model3.SEG_PREFIX))
+                sg = own if own is not None else g0
                 vals = [round(g + s, 4) for g, s in zip(_growth_path(sg, n), g_shift, strict=True)]
-                method = f"Segment's last growth {sg:.1%} fading to {TERMINAL_GROWTH:.0%}"
+                method = (
+                    f"Segment's last growth {sg:.1%} fading to {TERMINAL_GROWTH:.0%}"
+                    if own is not None
+                    else f"No prior year for this segment: company growth {sg:.1%} fading to "
+                    f"{TERMINAL_GROWTH:.0%}"
+                )
                 why = f"{model3.spec(driver, base).label}: {method}."
             else:
                 v, method = default_value(driver, base, rates)
@@ -407,7 +425,7 @@ def recalc(payload: dict[str, Any]) -> dict[str, Any]:
     out["statements"] = statements
     out["model_checks"] = model_checks(base, by_case, statements)
     sched = dict(schedules)
-    sched["scenario_checks"] = scenario_checks(statements)
+    sched["scenario_checks"] = scenario_checks(statements, rates, street_half_range(schedules))
     block = schedules.get("current_year") or {}
     if block.get("quarters"):
         sched["quarters"] = {
@@ -433,13 +451,94 @@ def _annual(st: dict[str, Any], line: str) -> dict[str, float]:
     }
 
 
-def scenario_checks(statements: dict[str, Any]) -> list[dict[str, Any]]:
+def street_half_range(schedules: dict[str, Any]) -> float | None:
+    """The widest brokers' half-range of growth any active revenue build carries (``street_range``)."""
+    vals = [
+        float(t["street_range"]["half_range"])
+        for t in driver_tree.trees_of(schedules)
+        if t.get("active", True)
+        and driver_tree._f((t.get("street_range") or {}).get("half_range")) is not None
+    ]
+    return max(vals) if vals else None
+
+
+def spread_check(
+    statements: dict[str, Any], rates: dict[str, Any] | None, street_half: float | None = None
+) -> dict[str, Any] | None:
+    """A warning when the revenue spread collapses. From the second forecast year on, upside minus downside
+    revenue (as a share of base) is compared with what the company's own numbers imply over that many
+    years: the larger of its revenue growth volatility (standard deviation, capped as the case spreads are)
+    and the brokers' half-range, x the square root of the years, x one half (the cases' offsets fade to half
+    by the last year). The first year is left out: it is usually mostly reported or guided. With neither a
+    growth history (three years) nor a brokers' range there is no basis and no check."""
+    by_year = {
+        str(k): float(v)
+        for k, v in (((rates or {}).get("revenue_growth") or {}).get("by_year") or {}).items()
+    }
+    sd = driver_tree.sd_growth(by_year, rates=True)
+    b, u, d = (_annual(statements.get(c) or {}, "revenue") for c in ("base", "upside", "downside"))
+    bases = []
+    if sd is not None:
+        bases.append(
+            (
+                min(sd[0], driver_tree.SPREAD_CAP),
+                f"revenue growth volatility {sd[0]:.1%} a year, {sd[1][0]}-{sd[1][-1]}",
+            )
+        )
+    if street_half:
+        bases.append(
+            (min(street_half, driver_tree.SPREAD_CAP), f"the brokers' growth range +/-{street_half:.1%}")
+        )
+    if not bases or not b or not u or not d:
+        return None
+    sigma, basis = max(bases, key=lambda x: x[0])
+    periods = sorted(b, key=driver_tree.fy)
+    for t, p in enumerate(periods, start=1):
+        if t == 1 or p not in u or p not in d or not b[p]:
+            continue
+        spread = (u[p] - d[p]) / b[p]
+        need = sigma * t**0.5 / 2
+        if spread >= need:
+            continue
+        o0, o1, o2 = (
+            _annual(statements.get(c) or {}, "operating_income").get(p)
+            for c in ("base", "upside", "downside")
+        )
+        oi_txt = ""
+        if o0 is not None and o1 is not None and o2 is not None and o0 > 0:
+            oi_txt = (
+                f"; operating income {o1 / o0 - 1:+.1%} / {o2 / o0 - 1:+.1%}, so mostly margins "
+                "separate the cases"
+            )
+        return {
+            "case": "both",
+            "kind": "spread",
+            "line": "revenue",
+            "periods": [p],
+            "spread": round(spread, 6),
+            "expected": round(need, 6),
+            "message": f"Revenue spread collapsed: in {p} upside and downside revenue are "
+            f"{u[p] / b[p] - 1:+.1%} / {d[p] / b[p] - 1:+.1%} from base{oi_txt}. The gap ({spread:.1%}) is "
+            f"narrower than {need:.1%}, what {t} years of the company's own uncertainty imply ({basis}). "
+            "Move the revenue drivers in the cases (growth, net new ARR, units, segment growth), not only "
+            "margins.",
+        }
+    return None
+
+
+def scenario_checks(
+    statements: dict[str, Any], rates: dict[str, Any] | None = None, street_half: float | None = None
+) -> list[dict[str, Any]]:
     """Warnings (never blocking) where the cases cross: upside below base or downside above base on
-    revenue, operating income or EPS in a forecast year. Usually an edit made to one case only."""
+    revenue, operating income or EPS in a forecast year (usually an edit made to one case only); and, with
+    the base-year ``rates``, where the revenue spread collapses (spread_check)."""
     base = statements.get("base")
     if not base:
         return []
     out: list[dict[str, Any]] = []
+    collapsed = spread_check(statements, rates, street_half)
+    if collapsed:
+        out.append(collapsed)
     for line, label in SCENARIO_LINES:
         b = _annual(base, line)
         for case, wrong in (("upside", "below"), ("downside", "above")):

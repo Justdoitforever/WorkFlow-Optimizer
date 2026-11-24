@@ -386,3 +386,21 @@ def test_a_scenario_warning_is_stated_in_the_risks():
     assert warn["claim_type"] == ASSUMPTION
     clean = _section(_draft(software()), "risks")
     assert "Model check" not in clean.body
+
+
+def test_a_collapsed_revenue_spread_is_stated_as_such_not_as_crossed_cases():
+    inh = software()
+    inh[StageId.FORECAST.key]["schedules"]["scenario_checks"] = [
+        {
+            "case": "both",
+            "kind": "spread",
+            "line": "revenue",
+            "periods": ["FY2027E"],
+            "spread": 0.006,
+            "expected": 0.012,
+            "message": "Revenue spread collapsed",
+        }
+    ]
+    risks = _section(_draft(inh), "risks")
+    warn = _claims(risks, "differ by only 0.6% of base revenue in FY27E")[0]
+    assert warn["claim_type"] == ASSUMPTION and "below the base case" not in risks.body

@@ -17,7 +17,7 @@ from erw.services import report_numbers as rn
 from tests.unit.stage5.test_valuation_engine import INPUTS, forecast
 
 # Engine-built model (tests/unit/stage5): revenue 1,000 in FY2025A, 1,046 in FY2026E, 1,089.93 in FY2027E;
-# EPS 3.33 / 3.61; price $40, P/E target $64.99, bull $77.42 / bear $46.62, WACC 9.71%, growth 3%.
+# EPS 3.33 / 3.61; price $40, P/E target $64.99, bull $82.10 / bear $48.86, WACC 9.71%, growth 3%.
 
 
 def inherited(segments: bool = False) -> dict[str, Any]:
@@ -88,8 +88,8 @@ CLEAN = {
     ),
     "s3": (
         "Valuation",
-        "Our WACC is 9.7% with terminal growth of 3.0%. The bull case is worth $77.42 (25% probability) and "
-        "the bear case $46.62. Net cash is $100m and the diluted share count is 50 million shares.",
+        "Our WACC is 9.7% with terminal growth of 3.0%. The bull case is worth $82.10 (25% probability) and "
+        "the bear case $48.86. Net cash is $100m and the diluted share count is 50 million shares.",
     ),
 }
 
@@ -167,7 +167,7 @@ def test_upside_must_equal_target_over_price_minus_one() -> None:
 
 
 def test_scenario_value_and_probability_must_match_stage5() -> None:
-    view = report(s3=CLEAN["s3"][1].replace("$77.42 (25% probability)", "$95.00 (40% probability)"))
+    view = report(s3=CLEAN["s3"][1].replace("$82.10 (25% probability)", "$95.00 (40% probability)"))
     rep = rc.run(view, inherited())
     assert "40%" in [i.found for i in rep.errors]
     assert "$95.00" in [i.found for i in rep.errors + rep.of(rc.WARNING)]
@@ -323,13 +323,13 @@ REALISTIC = [
     "Gross margin of 40% in FY2026E is in line with FY2025.",
     "We would turn more positive if operating margin exceeded 20%.",
     "Net income of $110m in FY2025 implies a net margin of 11.0%.",
-    "Our bear case of $46.62 assumes revenue declines 2% a year; we give it a 25% probability.",
+    "Our bear case of $48.86 assumes revenue declines 2% a year; we give it a 25% probability.",
     "The base case carries a 50% weight and the bull case 25%.",
     "On 19 Nov 2026 the company announced a $500m buyback programme.",
     "Peer Corp reported revenue growth of 12% and an operating margin of 31%.",
     "The industry is growing at 6-8% a year and the addressable market is about $40bn.",
     "At $40.00 the shares trade on 12.0x FY2026E EPS of $3.33.",
-    "Our $65 target implies 62% upside, or 59% to our probability-weighted value of $63.53.",
+    "Our $65 target implies 62% upside, or 63% to our probability-weighted value of $65.27.",
     "Over the last three years revenue has grown at 8% a year.",
     "EPS grows from $3.33 in FY2026E to $4.29 in FY2030E.",
     "The company has $200m of cash and $100m of total debt, or net cash of $100m.",
@@ -373,10 +373,10 @@ def test_broker_assumptions_and_case_weights_are_not_errors() -> None:
 def test_exhibit_title_with_another_headline_value_is_flagged() -> None:
     refs = rn.references(inherited(), {"price_target": 50.0})
     view = {"price_target": 50.0}
-    text = rc._other_headline("Probability-weighted value $63.53, +59%", view, refs)  # noqa: SLF001
-    assert "$63.53" in text and "$50.00" in text
-    assert rc._other_headline("Bull case $77.42, bear case $46.62", view, refs) == ""  # noqa: SLF001
-    assert rc._other_headline("Probability-weighted value $63.53", {"price_target": 63.5}, refs) == ""  # noqa: SLF001
+    text = rc._other_headline("Probability-weighted value $65.27, +63%", view, refs)  # noqa: SLF001
+    assert "$65.27" in text and "$50.00" in text
+    assert rc._other_headline("Bull case $82.10, bear case $48.86", view, refs) == ""  # noqa: SLF001
+    assert rc._other_headline("Probability-weighted value $65.27", {"price_target": 65.3}, refs) == ""  # noqa: SLF001
 
 
 def test_share_price_in_an_exhibit_title_is_not_another_headline() -> None:

@@ -487,21 +487,98 @@ def fade(g0: float, n: int, target: float = TERMINAL_GROWTH) -> list[float]:
     return [round(g0 + (target - g0) * (i + 1) / n, 4) for i in range(n)]
 
 
-CASE_GROWTH_SHIFT = {
-    "base": lambda i: 0.0,
-    "upside": lambda i: 0.05 - 0.01 * i,
-    "downside": lambda i: -0.10 + 0.02 * i,
-}
 CASE_MARGIN_SHIFT = {"base": 0.0, "upside": 0.02, "downside": -0.03}
-CASE_NOTE = {
-    "base": "",
-    "upside": "Upside: the volume driver grows +5pp faster (fading to +1pp); margins +2pp.",
-    "downside": "Downside: the volume driver grows 10pp slower (fading to 2pp); margins -3pp.",
-}
+CASE_SIGN = {"base": 0.0, "upside": 1.0, "downside": -1.0}
+# scenario spread on a growth driver (see spread_of): the company's own volatility or the brokers' range
+SPREAD_YEARS = 5  # growth observations used for the standard deviation (the latest ones)
+SPREAD_MIN_OBS = 3  # fewer observations say nothing about volatility
+SPREAD_CAP = 0.15  # a hyper-growth history (+126% then +2%) would otherwise put the downside far below zero
+# used only when neither the driver, the build's revenue nor the brokers give a basis; always labelled
+NO_BASIS_SPREAD = 0.05
 
 
-def _shift(case: str, i: int) -> float:
-    return CASE_GROWTH_SHIFT.get(case, CASE_GROWTH_SHIFT["base"])(i)
+def sd_growth(values: dict[str, float], rates: bool = False) -> tuple[float, list[str]] | None:
+    """(standard deviation, years) of the latest ``SPREAD_YEARS`` year-on-year growth rates of a level
+    series (or of the values themselves when ``rates``: a growth or comps series); None with fewer than
+    ``SPREAD_MIN_OBS`` observations."""
+    g = {k: float(v) for k, v in values.items() if _f(v) is not None} if rates else _yoy(values)
+    ys = sorted(g, key=fy)[-SPREAD_YEARS:]
+    if len(ys) < SPREAD_MIN_OBS:
+        return None
+    xs = [g[y] for y in ys]
+    m = sum(xs) / len(xs)
+    return math.sqrt(sum((x - m) ** 2 for x in xs) / (len(xs) - 1)), ys
+
+
+def spread_of(
+    candidates: list[tuple[str, dict[str, float], bool]], street: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """The upside / downside spread of a growth driver: ``{value, method, basis}``.
+
+    ``candidates``: (what, history, is_rates) tried in order (the driver's own series, then the build's
+    revenue); the first with enough years gives the standard deviation of its growth. ``street``
+    (``{metric, label, half_range, period, brokers}``: half the range of the brokers' growth estimates for a
+    forecast year) widens it when the brokers disagree more than the history moved. Never a fixed number
+    unless neither exists, and then the note says so."""
+    hist: tuple[float, str] | None = None
+    for what, values, is_rates in candidates:
+        sd = sd_growth(values, is_rates)
+        if sd is not None:
+            hist = (sd[0], f"the standard deviation of {what} {fy(sd[1][0])}-{fy(sd[1][-1])} ({sd[0]:.1%})")
+            break
+    br = None
+    if street and _f(street.get("half_range")) is not None and float(street["half_range"]) > 0:
+        br = (
+            float(street["half_range"]),
+            f"half the range of {len(street.get('brokers') or [])} brokers' "
+            f"{street.get('label') or 'growth'} for {street.get('period')} "
+            f"({float(street['half_range']):.1%})",
+        )
+    picks = [x for x in (hist, br) if x is not None]
+    if not picks:
+        return {
+            "value": NO_BASIS_SPREAD,
+            "method": f"{NO_BASIS_SPREAD:.0%} default: fewer than {SPREAD_MIN_OBS} years of growth and no "
+            "brokers' range to size it; set the cases yourself",
+            "basis": "default",
+        }
+    v, why = max(picks, key=lambda x: x[0])
+    other = [w for x, w in picks if w != why]
+    method = why + (f"; wider than {other[0]}" if other else "")
+    if v > SPREAD_CAP:
+        method += f", capped at {SPREAD_CAP:.0%}"
+        v = SPREAD_CAP
+    return {"value": round(v, 6), "method": method, "basis": "street" if br and why == br[1] else "history"}
+
+
+def case_shift(case: str, i: int, n: int, spread: float) -> float:
+    """Growth offset of a case in forecast year ``i`` (0-based) of ``n``: +/- the spread in the first year,
+    fading to half of it by the last (uncertainty narrows as growth converges)."""
+    fade_k = 1.0 - 0.5 * i / (n - 1) if n > 1 else 1.0
+    return CASE_SIGN.get(case, 0.0) * spread * fade_k
+
+
+def flow_path(base: list[float], level0: float | None, case: str, spread: float) -> list[float]:
+    """A flow lever (net new ARR) per year for a case: the base flow plus the opening level x the case
+    offset, so the case moves the level's growth by the spread. (Scaling the flow itself by a few per cent,
+    10% of 1,600 against 28,000 of ARR, barely moves revenue: the dress rehearsal's collapsed spread.)
+    Without a level the flow itself is moved by twice the offset."""
+    n = len(base)
+    out: list[float] = []
+    level = level0
+    for i, v in enumerate(base):
+        d = case_shift(case, i, n, spread)
+        f = v + level * d if level is not None else v * (1 + 2 * d)
+        out.append(round(f, 4))
+        if level is not None:
+            level += f
+    return out
+
+
+def spread_note(spread: dict[str, Any], periods: list[str]) -> str:
+    s = float(spread["value"])
+    tail = f", fading to {s / 2:.1%} by {periods[-1]}" if len(periods) > 1 else ""
+    return f"Upside / downside +/-{s:.1%}{tail}: {spread['method']}"
 
 
 # ------------------------------------------------------------------ building a tree from its series
@@ -517,9 +594,13 @@ class Series:
     source: str = ""
     street_metric: str = ""
     quarters: dict[str, float] = field(default_factory=dict)  # "Q3 FY2026" -> value, as reported
+    # accepted guidance for the level at a fiscal year end: "FY2026" -> {value, source}
+    guided: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
+        extra: dict[str, Any] = {"guided": copy.deepcopy(self.guided)} if self.guided else {}
         return {
+            **extra,
             "label": self.label,
             "unit": self.unit,
             "values": dict(self.values),
@@ -641,13 +722,54 @@ def applicable(tree: dict[str, Any]) -> list[str]:
     return out
 
 
+def quarter_changes(q: dict[str, float], upto_year: int | None = None) -> list[tuple[str, float]]:
+    """Reported quarter-on-quarter changes of a level ("Q3 FY2026" -> change from Q2), oldest first,
+    consecutive quarters only."""
+    from erw.engine.quarters import qkey
+
+    idx = sorted(
+        (qkey(k)[0] * 4 + qkey(k)[1], k, v)
+        for k, v in q.items()
+        if qkey(k)[0] and (upto_year is None or qkey(k)[0] <= upto_year)
+    )
+    return [(k1, v1 - v0) for (i0, _k0, v0), (i1, k1, v1) in zip(idx, idx[1:], strict=False) if i1 == i0 + 1]
+
+
+def run_rate_of(
+    changes: list[tuple[str, float]], reported: set[str], other: str = "estimated"
+) -> tuple[float | None, str]:
+    """(yearly change, how) from the latest quarterly changes: the sum of the last four (a full year, so
+    seasonality is in it), else their average x 4 (said: seasonality not known). ``reported``: the quarters
+    that were reported; the rest are ``other`` ("guided" or "estimated")."""
+    if not changes:
+        return None, ""
+    last4 = changes[-4:]
+    n_rep = sum(1 for k, _ in last4 if k in reported)
+    names = f"{last4[0][0]} to {last4[-1][0]}" if len(last4) > 1 else last4[0][0]
+    rest = f", {len(last4) - n_rep} {other}" if n_rep < len(last4) else ""
+    if len(last4) == 4:
+        return sum(c for _, c in last4), (
+            f"the last four quarters' changes ({names}, {n_rep} reported{rest}): a full year, so seasonality "
+            "is in it"
+        )
+    return sum(c for _, c in last4) / len(last4) * 4, (
+        f"the average change over {names} x 4 ({n_rep} reported{rest}); fewer than four quarters of "
+        "changes, so seasonality is not known"
+    )
+
+
 def quarter_anchor(tree: dict[str, Any], pattern: str) -> dict[str, Any] | None:
     """How a level KPI reported only by quarter can start the build in the current year, or None.
 
     Needs the tree's current-year revenue (``tree["current"]``: year-to-date actual + guided / estimated
-    remaining quarters, per case) and the KPI's latest quarter of that year plus the change from the quarter
-    before (or the fiscal Q4 itself): year-end level = latest quarter + remaining quarters x the latest
-    quarterly change. Nothing else is assumed: with one quarter only the change is unknown -> None."""
+    remaining quarters, per case) and the KPI's latest quarter of that year. The year-end level is the
+    accepted guidance for it when there is one (``series[...]["guided"][FY]``), else the latest quarter +
+    remaining quarters x the change from the quarter before. Nothing else is assumed: with one quarter and
+    no guidance the change is unknown -> None.
+
+    ``run_rate`` (the yearly change used after the current year) comes from the reported quarter-on-quarter
+    changes plus the guided ones: the sum of the last four (a full year, so seasonality is in it), else
+    their average x 4, with the quarters named in ``run_rate_method``."""
     if pattern not in ANCHORABLE:
         return None
     cur = tree.get("current") or {}
@@ -667,10 +789,31 @@ def quarter_anchor(tree: dict[str, Any], pattern: str) -> dict[str, Any] | None:
         return None
     last_q, level = mine[-1]
     before = q.get(qlabel(last_q - 1, year)) if last_q > 1 else q.get(qlabel(4, year - 1))
-    if last_q < 4 and before is None:
+    guide = ((s.get("guided") or {}).get(fy_cur) or {}) if last_q < 4 else {}
+    guided = _f(guide.get("value"))
+    if last_q < 4 and before is None and guided is None:
         return None
     step = level - before if before is not None else None
-    end_level = level + (4 - last_q) * (step or 0.0)
+    changes = quarter_changes(q, year)
+    left = 4 - last_q
+    if guided is not None and left:
+        per_q = (guided - level) / left
+        end_level = guided
+        changes += [(qlabel(last_q + j + 1, year), per_q) for j in range(left)]
+        method = (
+            f"{fy_cur} year end {guided:,.0f} from guidance ({guide.get('source') or 'accepted guidance'}); "
+            f"{qlabel(last_q, year)} reported {level:,.0f}"
+        )
+    else:
+        end_level = level + left * (step or 0.0)
+        method = f"{qlabel(last_q, year)} {level:,.0f}" + (
+            f" + {left} quarter(s) x {step:+,.0f} (the change from the quarter before)"
+            if left and step is not None
+            else ""
+        )
+        if left and step is not None:
+            changes += [(qlabel(last_q + j + 1, year), step) for j in range(left)]
+    run_rate, rr_method = run_rate_of(changes, set(q), "guided" if guided is not None else "estimated")
     return {
         "period": cur.get("period"),
         "fy": fy_cur,
@@ -678,14 +821,10 @@ def quarter_anchor(tree: dict[str, Any], pattern: str) -> dict[str, Any] | None:
         "level": round(level, 6),
         "step": None if step is None else round(step, 6),
         "end_level": round(end_level, 6),
-        "method": (
-            f"{qlabel(last_q, year)} {level:,.0f}"
-            + (
-                f" + {4 - last_q} quarter(s) x {step:+,.0f} (the change from the quarter before)"
-                if last_q < 4 and step is not None
-                else ""
-            )
-        ),
+        "guided": guided is not None,
+        "run_rate": None if run_rate is None else round(run_rate, 6),
+        "run_rate_method": rr_method,
+        "method": method,
     }
 
 
@@ -696,8 +835,12 @@ def _default_path(
     periods: list[str],
     case: str,
     growth_range: tuple[float, float] = (-0.2, 0.5),
+    spread: float = 0.0,
+    level0: float | None = None,
 ) -> tuple[list[float] | None, str]:
-    """(values per forecast year, how they were set) for one input node."""
+    """(values per forecast year, how they were set) for one input node. ``spread``: the case offset on
+    the lever's growth (spread_of); ``level0``: the level a flow lever adds to (opening ARR for net new ARR),
+    so the case moves the level's growth by the spread."""
     n = len(periods)
     v0 = _f(hist.get(base_fy))
     years = [y for y in _sorted_years(hist) if fy(y) <= base_fy]
@@ -709,14 +852,14 @@ def _default_path(
         g0 = _clip(g0, *growth_range)
         path = fade(g0, n)
         if spec.lever:
-            path = [round(g + _shift(case, i), 4) for i, g in enumerate(path)]
+            path = [round(g + case_shift(case, i, n, spread), 4) for i, g in enumerate(path)]
         return path, f"Last year {g0:.1%} fading to {TERMINAL_GROWTH:.0%}"
     if v0 is None:
         return None, "No base-year value: enter one"
     if spec.default == "fade":
         g = last_growth(hist, base_fy)
         g0 = _clip(g if g is not None else TERMINAL_GROWTH, -0.3, 0.5)
-        gs = [g + _shift(case, i) for i, g in enumerate(fade(g0, n))]
+        gs = [g + case_shift(case, i, n, spread) for i, g in enumerate(fade(g0, n))]
         out, level = [], v0
         for g in gs:
             level *= 1 + g
@@ -731,8 +874,8 @@ def _default_path(
         method = f"Held at {fy(base_fy)} level" + (" (implied)" if spec.series not in ("market",) else "")
     if spec.key in MARGIN_NODES:
         v = v + CASE_MARGIN_SHIFT.get(case, 0.0)
-    if spec.lever and spec.unit == "usd_m":  # a flow lever (net new ARR): scale with the case
-        return [round(v * (1 + 2 * _shift(case, i)), 4) for i in range(n)], method
+    if spec.lever and spec.unit == "usd_m":  # a flow lever (net new ARR): the level's growth +/- the spread
+        return flow_path([v] * n, level0, case, spread), method
     return [round(v, 6)] * n, method
 
 
@@ -809,14 +952,39 @@ def build(
             node["values"], node["method"] = copy.deepcopy(old["values"]), old.get("method") or ""
             node["label"] = old.get("label") or node["label"]
         elif s.role == "input":
+            spread = lever_spread(t, s, hist) if s.lever else None
+            level0 = node_base_of(hist, LEVEL_OF_FLOW.get(s.key), base_fy)
             for case in CASES:
                 rng = (-0.2, 0.5) if t.get("target") == TOTAL_TARGET or s.key != "growth" else (-0.5, 1.5)
-                vals, method = _default_path(s, h, base_fy, periods, case, rng)
+                vals, method = _default_path(
+                    s, h, base_fy, periods, case, rng, float(spread["value"]) if spread else 0.0, level0
+                )
                 if vals is not None:
                     node["values"][case] = dict(zip(periods, vals, strict=True))
                 node["method"] = node["method"] or method
                 if case == "base":
                     node["method"] = method
+            level_key = LEVEL_OF_FLOW.get(s.key)
+            if level_key and level0 is not None:
+                # net new ARR from the level's quarters: a full year of quarterly changes (seasonality in it)
+                # wins over the last fiscal year's change; fewer quarters only fill a missing one
+                lq = ((t.get("series") or {}).get(LEVEL_SERIES.get(p.pattern_id, level_key)) or {}).get(
+                    "quarters"
+                )
+                qv = {k: float(v) for k, v in (lq or {}).items() if _f(v) is not None}
+                changes = quarter_changes(qv)
+                rr, how = run_rate_of(changes, set(qv))
+                if rr is not None and (len(changes) >= 4 or not node["values"]):
+                    sv = float(spread["value"]) if spread else 0.0
+                    node["values"] = {
+                        c: dict(zip(periods, flow_path([rr] * len(periods), level0, c, sv), strict=True))
+                        for c in CASES
+                    }
+                    node["method"] = f"{rr:,.0f} a year from {how}, held in $ after (ARR growth then slows)"
+            if spread:
+                node["spread"] = spread
+                if node["values"]:
+                    node["method"] = f"{node['method']}. {spread_note(spread, periods)}"
         nodes.append(node)
     t["pattern"] = p.pattern_id
     t["formula"] = rev_formula
@@ -829,6 +997,32 @@ def build(
     return t
 
 
+# a flow lever and the level it adds to (net new ARR -> ending ARR)
+LEVEL_OF_FLOW = {"net_new_arr": "arr"}
+
+
+def node_base_of(hist: dict[str, dict[str, float]], key: str | None, base_fy: str) -> float | None:
+    return _f((hist.get(key) or {}).get(base_fy)) if key else None
+
+
+def lever_spread(t: dict[str, Any], spec: NodeSpec, hist: dict[str, dict[str, float]]) -> dict[str, Any]:
+    """Scenario spread for a lever node: its own growth history, else the level it feeds (ARR for net new
+    ARR), else the build's revenue; widened by the brokers' range (``tree["street_range"]``)."""
+    label = str(t.get("label") or "the build")
+    cands: list[tuple[str, dict[str, float], bool]] = []
+    own = hist.get(spec.key) or {}
+    level_key = LEVEL_OF_FLOW.get(spec.key)
+    if level_key:
+        what = f"{spec.label.lower().replace('net new ', '')} growth"
+        cands.append((what, hist.get(level_key) or {}, False))
+    elif spec.unit == "pct":
+        cands.append((f"{spec.label.lower()} ({label})", own, True))
+    else:
+        cands.append((f"{spec.label.lower()} growth ({label})", own, False))
+    cands.append((f"revenue growth ({label})", hist.get("revenue") or {}, False))
+    return spread_of(cands, t.get("street_range"))
+
+
 def node_base(tree: dict[str, Any], key: str) -> float | None:
     n = next((n for n in tree.get("nodes") or [] if n["key"] == key), None)
     return None if n is None else _f(n.get("base"))
@@ -837,16 +1031,17 @@ def node_base(tree: dict[str, Any], key: str) -> float | None:
 def _apply_anchor(t: dict[str, Any], a: dict[str, Any], periods: list[str], keep_values: bool) -> None:
     """Start a level-KPI build in the current year (see quarter_anchor): the level's year-end value and the
     year's revenue (year-to-date + remaining quarters) are fixed for that year; the ratio is implied from
-    them; later years roll the level forward with the latest quarterly change annualised."""
+    them; later years roll the level forward with the quarterly run rate (``a["run_rate"]``), and the cases
+    move the level's growth by the lever's spread."""
     if not periods or a.get("period") not in periods:
         return
     pattern = t["pattern"]
     level_key, ratio_key = ANCHORABLE[pattern]
     cur = t.get("current") or {}
     rev = {c: _f(v) for c, v in (cur.get("revenue") or {}).items()}
-    step_y = 4 * float(a["step"]) if a.get("step") is not None else None
+    rr = _f(a.get("run_rate"))
     end1 = float(a["end_level"])
-    avg1 = end1 - (step_y or 0.0) / 2  # average over the year: year end less half the year's change
+    avg1 = end1 - (rr or 0.0) / 2  # average over the year: year end less half the year's change
     t["anchor"] = {
         "period": a["period"],
         "levels": {level_key: end1},
@@ -855,31 +1050,39 @@ def _apply_anchor(t: dict[str, Any], a: dict[str, Any], periods: list[str], keep
         "quarter": a["quarter"],
     }
     first = periods.index(a["period"])
-    n_after = len(periods) - first - 1
+    after = periods[first + 1 :]
     for n in t["nodes"]:
         if keep_values and n.get("values"):
             continue
+        spread = n.get("spread") or {}
+        sv = float(spread.get("value") or 0.0)
         if n["key"] == level_key and n.get("role", "input") == "input":  # subscribers, balance
-            g0 = _clip((step_y / end1) if step_y is not None and end1 else TERMINAL_GROWTH, -0.3, 0.5)
+            g0 = _clip((rr / end1) if rr is not None and end1 else TERMINAL_GROWTH, -0.3, 0.5)
             for case in CASES:
                 path, lv = {a["period"]: round(end1, 4)}, end1
-                for i, g in enumerate(fade(g0, n_after) if n_after else []):
-                    lv *= 1 + g + _shift(case, i)
-                    path[periods[first + 1 + i]] = round(lv, 4)
+                for i, g in enumerate(fade(g0, len(after)) if after else []):
+                    lv *= 1 + g + case_shift(case, i, len(after), sv)
+                    path[after[i]] = round(lv, 4)
                 n["values"][case] = path
             n["method"] = (
-                f"{a['method']}; then growing {g0:.1%} (latest quarter annualised), fading to "
-                f"{TERMINAL_GROWTH:.0%}"
-            )
+                f"{a['method']}; then growing {g0:.1%} "
+                f"({a['run_rate_method'] or 'latest quarter annualised'}), "
+                f"fading to {TERMINAL_GROWTH:.0%}"
+            ) + (f". {spread_note(spread, after)}" if spread and after else "")
         elif n["key"] == "net_new_arr" and pattern == "arr":
-            if step_y is None:
-                n["method"] = "No quarterly change reported: enter net new ARR"
+            if rr is None:
+                n["values"] = {}
+                n["method"] = "No quarterly change reported or guided: enter net new ARR"
                 continue
             for case in CASES:
-                n["values"][case] = {
-                    p: round(step_y * (1 + 2 * _shift(case, i)), 4) for i, p in enumerate(periods)
-                }
-            n["method"] = f"Latest quarterly net new {a['step']:+,.0f} x 4 ({a['quarter']})"
+                vals = flow_path([rr] * len(after), end1, case, sv)
+                n["values"][case] = {a["period"]: round(rr, 4), **dict(zip(after, vals, strict=True))}
+            n["method"] = (
+                f"{rr:,.0f} a year from {a['run_rate_method']}"
+                + (f" ({rr / end1:.1%} of {a['fy']} year-end ARR {end1:,.0f})" if end1 else "")
+                + ", held in $ after (ARR growth then slows)"
+                + (f". {spread_note(spread, after)}" if spread and after else "")
+            )
         elif n["key"] == "arr" and pattern == "arr":
             n["method"] = f"{a['fy']} year end: {a['method']}; then prior + net new ARR"
         elif n["key"] == ratio_key and rev.get("base") and avg1:
@@ -1265,11 +1468,96 @@ def current_estimates(payload: dict[str, Any], cases: list[str]) -> dict[str, di
     return out
 
 
-def _group_result(tree: dict[str, Any], r: Result, member_rev0: float) -> Result:
-    """A group member's revenue: its base-year revenue grown with the group's revenue."""
-    g0 = _f(tree.get("base_revenue")) or 0.0
-    rev = {p: member_rev0 * v / g0 for p, v in r.revenue.items()} if g0 else {}
-    return Result(rev, {}, [], {})
+def split_group(
+    r: Result,
+    tree: dict[str, Any],
+    periods: list[str],
+    rev0: dict[str, float],
+    own_growth: dict[str, dict[str, float]],
+) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, float]], str] | None:
+    """Share a group build's revenue (a company-wide KPI over several segments) among its members.
+
+    Each member follows its own trend (``own_growth``: the growth its own build gives, from the segment's
+    history) and all are scaled by one factor per year so they add up to the group's revenue: the KPI ties
+    to the sum of the segments, and a shrinking segment keeps shrinking relative to the others. A member
+    without a trend of its own grows at the group's rate (said in the note). Returns (growth per member,
+    revenue per member, note with the gap between the members' own trends and the build), or None when
+    the group's revenue is incomplete."""
+    base_label = tree.get("base_label") or "base"
+    g0 = sum(rev0.values())
+    if not g0 or any(p not in r.revenue for p in periods):
+        return None
+    group = {p: float(r.revenue[p]) for p in periods}
+    raw: dict[str, dict[str, float]] = {}
+    for m, v0 in rev0.items():
+        lv, path = v0, {}
+        for p in periods:
+            gm = _f((own_growth.get(m) or {}).get(p))
+            lv = lv * (1 + gm) if gm is not None and m in own_growth else v0 * group[p] / g0
+            path[p] = lv
+        raw[m] = path
+    scale = {p: group[p] / s if (s := sum(raw[m][p] for m in rev0)) else 1.0 for p in periods}
+    seg_rev = {m: {base_label: v0, **{p: raw[m][p] * scale[p] for p in periods}} for m, v0 in rev0.items()}
+    seg_g: dict[str, dict[str, float]] = {}
+    for m, v0 in rev0.items():
+        prev, out = v0, {}
+        for p in periods:
+            cur = seg_rev[m][p]
+            out[p] = round(cur / prev - 1, 6) if prev else 0.0
+            prev = cur
+        seg_g[m] = out
+    last = periods[-1]
+    own_sum = sum(raw[m][last] for m in rev0)
+    no_hist = [m for m in rev0 if m not in own_growth]
+    note = (
+        f"Each segment keeps its own trend and all are scaled to add up to the build: the segments' own "
+        f"trends sum to {own_sum:,.0f} in {last} against {group[last]:,.0f} from {tree.get('label')} "
+        f"({group[last] / own_sum - 1:+.1%})."
+        if own_sum
+        else ""
+    )
+    if no_hist:
+        note += f" {len(no_hist)} segment(s) without a history of their own grow at the build's rate."
+    return seg_g, seg_rev, note.strip()
+
+
+def refresh_anchor(
+    tree: dict[str, Any], revenue: dict[str, float], currents: dict[str, dict[str, Any]]
+) -> dict[str, Any]:
+    """An anchored tree whose current-year revenue (year-to-date + remaining quarters) has moved since it
+    was built (guidance accepted later, a new quarter): the implied ratio (revenue / average level) and its
+    note are recomputed from the new revenue, so the build's later years and its text match the row. A
+    ratio the analyst set ("Analyst input") is left alone. Returns the same object when nothing changed."""
+    a = tree.get("anchor") or {}
+    pattern = str(tree.get("pattern") or "")
+    if not a or pattern not in ANCHORABLE or _f(revenue.get("base")) is None:
+        return tree
+    old = {c: _f(v) for c, v in (a.get("revenue") or {}).items()}
+    if all(old.get(c) is not None and abs(float(old[c]) - v) < 0.5 for c, v in revenue.items()):  # type: ignore[arg-type]
+        return tree
+    ratio_key = ANCHORABLE[pattern][1]
+    t = copy.deepcopy(tree)
+    t["anchor"]["revenue"] = {c: round(v, 4) for c, v in revenue.items()}
+    cur = t.get("current") or {}
+    t["current"] = {**cur, "revenue": dict(t["anchor"]["revenue"])}
+    base_cur = currents.get("base") or {}
+    if base_cur.get("method"):
+        t["current"]["method"] = base_cur["method"]
+    n = next((n for n in t.get("nodes") or [] if n["key"] == ratio_key), None)
+    old_base, new_base = old.get("base"), float(revenue["base"])
+    if n is not None and str(n.get("method") or "").startswith("Implied:") and old_base:
+        ratio_old = _f(((n.get("values") or {}).get("base") or {}).get(a.get("period")))
+        if ratio_old:
+            avg1 = old_base / ratio_old
+            ratio = new_base / avg1
+            n["values"] = {
+                c: {p: round(ratio, 6) for p in vals} for c, vals in (n.get("values") or {}).items()
+            }
+            n["method"] = (
+                f"Implied: {cur.get('fy') or a.get('period')}E revenue {new_base:,.0f} "
+                f"({t['current'].get('method') or 'current year'}) / average level {avg1:,.0f}"
+            )
+    return t
 
 
 def compile_into(payload: dict[str, Any]) -> dict[str, Any]:
@@ -1307,6 +1595,14 @@ def compile_into(payload: dict[str, Any]) -> dict[str, Any]:
         return payload
     if not cases or not periods:
         return payload
+    rev_all = _f(base.get("revenue")) or 0.0
+    refreshed: dict[str, dict[str, Any]] = {}
+    for i, t in enumerate(trees):
+        share = (_f(t.get("base_revenue")) or 0.0) / rev_all if rev_all else 0.0
+        nt = refresh_anchor(t, {c: float(e["total"]) * share for c, e in currents.items()}, currents)
+        if nt is not t:
+            trees[i] = nt
+            refreshed[str(nt.get("key"))] = nt
     seg_level = [t for t in trees if t["target"] != TOTAL_TARGET]
     # a total-revenue tree only drives the model when no segment tree does
     if seg_level:
@@ -1347,6 +1643,15 @@ def compile_into(payload: dict[str, Any]) -> dict[str, Any]:
         else:
             assumptions[i] = {**assumptions[i], "values": values, "method": method, "rationale": why}
 
+    base_own: dict[
+        str, dict[str, float]
+    ] = {}  # segment -> growth its own complete tree gives in the base case
+    for t in trees:
+        if str(t["target"]).startswith(SEG_PREFIX):
+            r0 = run(t, "base", periods)
+            g0 = growth_path(r0, t.get("base_label") or "base", periods) if r0.complete else None
+            if g0 is not None:
+                base_own[str(t["target"]).removeprefix(SEG_PREFIX)] = g0
     for case in cases:
         cur = currents.get(case)
         results: dict[str, Result] = {}
@@ -1369,12 +1674,27 @@ def compile_into(payload: dict[str, Any]) -> dict[str, Any]:
             if g is None:
                 continue
             p = PATTERNS.get(t.get("pattern", ""), PATTERNS["growth"])
-            for m in segments_of(t):
-                rows[f"{SEG_PREFIX}{m}"] = (g, f"Driver tree: {p.label} ({t.get('label')})", _rationale(t))
+            members = segments_of(t)
+            # the members' mix follows their own base-case trends in every case: the case moves the group's
+            # revenue, so each segment's upside stays above its base and its downside below
+            own_g = {m: base_own[m] for m in members if m in base_own}
+            split = split_group(r, t, periods, {m: seg_rev0.get(m, 0.0) for m in members}, own_g)
+            if split is None:
+                continue
+            seg_g, seg_rev, note = split
+            for m in members:
+                rows[f"{SEG_PREFIX}{m}"] = (
+                    seg_g[m],
+                    f"Driver tree: {p.label} ({t.get('label')})"
+                    + (
+                        "; own trend, scaled to the build"
+                        if m in own_g
+                        else "; no history of its own: group rate"
+                    ),
+                    f"{_rationale(t)} {note}",
+                )
                 own = results.get(m)
-                gr = _group_result(t, r, seg_rev0.get(m, 0.0))
-                gr.margin = own.margin if own else {}
-                results[m] = gr
+                results[m] = Result(seg_rev[m], {}, [], own.margin if own else {})
         for sid in list(results):  # a segment's own tree that did not complete: no revenue
             if f"{SEG_PREFIX}{sid}" not in rows:
                 results.pop(sid)
@@ -1443,6 +1763,9 @@ def compile_into(payload: dict[str, Any]) -> dict[str, Any]:
     out["assumptions"] = assumptions
     sched_out = dict(sched)
     dts = dict(sched.get("driver_trees") or {})
+    for k, nt in refreshed.items():
+        if k in dts:
+            dts[k] = nt
     dts[COMPILED] = record
     sched_out["driver_trees"] = dts
     out["schedules"] = sched_out
