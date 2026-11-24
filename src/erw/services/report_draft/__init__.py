@@ -209,12 +209,22 @@ def _title(src: Sources, d: Any, rating: str) -> str:
     return f"{who}: research report"
 
 
+def _case_targets(valuation: dict[str, Any]) -> tuple[float, float] | None:
+    """Bear and bull price targets when Stage 5 set the target from a multiple: the range then spans the
+    same method as the headline target, not the DCF cross-check. None when there is no such target."""
+    cases = (valuation.get("price_target") or {}).get("cases") or {}
+    ends = [(cases.get(k) or {}).get("target") for k in ("downside", "upside")]
+    if all(isinstance(x, (int, float)) and not isinstance(x, bool) and x > 0 for x in ends):
+        return float(ends[0]), float(ends[1])
+    return None
+
+
 def _fields(c: sections.Ctx, template: ReportTemplate) -> dict[str, Any]:
     d = c.d
     out: dict[str, Any] = {}
     if d.target:
         out["price_target"] = round(float(d.target), 2)
-    lo, hi = d.case_value("downside"), d.case_value("upside")
+    lo, hi = _case_targets(d.valuation) or (d.case_value("downside"), d.case_value("upside"))
     if lo is not None and hi is not None:
         out["fair_value_range"] = [round(min(lo, hi), 2), round(max(lo, hi), 2)]
     if c.rating:

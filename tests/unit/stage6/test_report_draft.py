@@ -90,6 +90,23 @@ def test_sell_side_draft_follows_the_template_and_labels_every_sentence():
     assert d.rating == suggested_rating("sell_side", 43.75 / 40 - 1) == "Hold"
 
 
+def test_value_range_spans_the_targets_bear_and_bull_cases():
+    # without a multiple-based target the range is the DCF cases (the values the report leads with)
+    assert _draft(industrial()).fields["fair_value_range"] == [30.0, 55.0]
+    inh = industrial()
+    inh[StageId.VALUATION.key]["price_target"] = {
+        "method": "pe",
+        "target": 48.0,
+        "cases": {
+            c: {"multiple": m, "target": t}
+            for c, m, t in (("base", 12, 48.0), ("upside", 14, 60.0), ("downside", 9, 33.0))
+        },
+    }
+    d = _draft(inh)
+    # with one, the range is the same method's bear and bull targets, not the DCF cross-check
+    assert d.fields["price_target"] == 48.0 and d.fields["fair_value_range"] == [33.0, 60.0]
+
+
 def test_drafts_go_through_the_proposal_shape_and_merge():
     d = _draft(industrial())
     values = [s.proposal_value() for s in d.sections]
