@@ -216,7 +216,7 @@ def test_non_gaap_sheet_recalculates_to_the_app():
         "lines": [
             {"line": "sbc", "label": "SBC", "section": "operating", "method": "model_sbc", "include": True},
             {
-                "line": "amort_intangibles",
+                "line": "amortization_intangibles",
                 "label": "Amortization",
                 "section": "operating",
                 "method": "model_amortization",

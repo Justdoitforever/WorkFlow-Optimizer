@@ -31,7 +31,7 @@ from typing import Any
 LINES: list[tuple[str, str, str]] = [
     # (line id, label, section: operating | below)
     ("sbc", "Stock-based compensation", "operating"),
-    ("amort_intangibles", "Amortization of acquired intangibles", "operating"),
+    ("amortization_intangibles", "Amortization of acquired intangibles", "operating"),
     ("acquisition_costs", "Acquisition-related costs", "operating"),
     ("restructuring", "Restructuring", "operating"),
     ("impairment", "Impairments", "operating"),
@@ -114,8 +114,12 @@ def by_line(row: dict[str, Any]) -> dict[str, float]:
     """One history row's adjustments summed per line id."""
     out: dict[str, float] = {}
     for a in row.get("adjustments") or []:
-        out[a["line"]] = out.get(a["line"], 0.0) + float(a["value"])
+        line = LEGACY.get(a["line"], a["line"])
+        out[line] = out.get(line, 0.0) + float(a["value"])
     return out
+
+
+LEGACY = {"amort_intangibles": "amortization_intangibles"}  # first id used (6bcb62d)
 
 
 # ------------------------------------------------------------------ setup (agent defaults)
@@ -157,11 +161,11 @@ def setup(
                     f"The company's newest results release ({latest_release.get('filed')}) no longer "
                     "excludes stock-based compensation from its non-GAAP measures, so it is not added back."
                 )
-        elif line == "amort_intangibles" and base.get("intangibles"):
+        elif line == "amortization_intangibles" and base.get("intangibles"):
             cfg["method"] = "model_amortization"
             cfg["values"] = {p: 1.0 for p in periods}
             cfg["note"] = "Follows the model's intangibles schedule (amortisation % opening intangibles)."
-        elif line == "amort_intangibles":
+        elif line == "amortization_intangibles":
             rev = _f(base.get("revenue"))
             pct = seen.get(line, 0.0) / rev if rev else 0.0
             cfg["method"] = "pct_revenue"

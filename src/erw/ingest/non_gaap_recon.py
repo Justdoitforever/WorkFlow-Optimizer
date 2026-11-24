@@ -13,7 +13,7 @@ equals the year's GAAP figure reported in the 10-K (``anchors``, from SEC XBRL).
 match no reported year gives nothing.
 
 Adjustment labels are mapped onto shared line ids (agreed with the Stage 3 statements): ``sbc``,
-``amort_intangibles``, ``acquisition_costs``, ``restructuring``, ``impairment``, ``litigation``,
+``amortization_intangibles``, ``acquisition_costs``, ``restructuring``, ``impairment``, ``litigation``,
 ``investment_gains``, ``tax_effect`` and ``other``; the company's own label is always kept.
 """
 
@@ -30,7 +30,7 @@ CATEGORIES: list[tuple[str, str, str]] = [
     ("tax_effect", "Tax effect of adjustments", r"\btax\b"),
     ("sbc", "Stock-based compensation", r"stock[-\s]based|share[-\s]based|equity[-\s]based|deferred comp"),
     (
-        "amort_intangibles",
+        "amortization_intangibles",
         "Amortization of acquired intangibles",
         r"amorti[sz]ation of (?:acquired )?(?:\w+ )?intangib|intangible asset amorti",
     ),  # noqa: E501
@@ -45,7 +45,14 @@ CATEGORIES: list[tuple[str, str, str]] = [
     ("acquisition_costs", "Acquisition-related costs", r"acqui|merger|transaction|integration|divest"),
 ]
 LINE_LABELS = {k: lbl for k, lbl, _ in CATEGORIES} | {"other": "Other adjustments"}
-OPERATING = ("sbc", "amort_intangibles", "acquisition_costs", "restructuring", "impairment", "litigation")
+OPERATING = (
+    "sbc",
+    "amortization_intangibles",
+    "acquisition_costs",
+    "restructuring",
+    "impairment",
+    "litigation",
+)
 
 
 def category(label: str) -> str:

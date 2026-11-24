@@ -53,7 +53,7 @@ def test_adobe_reconciliation_read_and_ties() -> None:
     assert (y.gaap_operating_income, y.non_gaap_operating_income) == (8706.0, 10986.0)
     assert (y.gaap_eps, y.non_gaap_eps) == (16.70, 20.94)
     lines = {a.line: a.value for a in y.adjustments}
-    assert lines["sbc"] == 1973.0 and lines["amort_intangibles"] == 306.0
+    assert lines["sbc"] == 1973.0 and lines["amortization_intangibles"] == 306.0
     assert lines["investment_gains"] == -43.0 and lines["tax_effect"] == -426.0
     assert y.gaap_operating_income + y.total("operating_income") == y.non_gaap_operating_income
     assert y.gaap_net_income + sum(a.value for a in y.adjustments) == pytest.approx(y.non_gaap_net_income)
@@ -183,7 +183,8 @@ def test_layer_reconciles_each_year() -> None:
     cfg = adobe_cfg()
     lines = {c["line"]: c for c in cfg["lines"]}
     assert (
-        lines["sbc"]["method"] == "model_sbc" and lines["amort_intangibles"]["method"] == "model_amortization"
+        lines["sbc"]["method"] == "model_sbc"
+        and lines["amortization_intangibles"]["method"] == "model_amortization"
     )
     assert lines["acquisition_costs"]["values"] == {"FY2026E": 0.0, "FY2027E": 0.0}  # one-off: none assumed
     assert cfg["tax_rate"]["value"] == pytest.approx(426 / (1973 + 306 + 1 - 43), abs=1e-4)
@@ -197,7 +198,7 @@ def test_layer_reconciles_each_year() -> None:
 
 
 def test_sbc_not_added_back_once_the_company_stops_excluding_it() -> None:
-    cfg = adobe_cfg(latest=["amort_intangibles", "acquisition_costs"])
+    cfg = adobe_cfg(latest=["amortization_intangibles", "acquisition_costs"])
     sbc = next(c for c in cfg["lines"] if c["line"] == "sbc")
     assert sbc["include"] is False and "no longer" in sbc["note"]
     layer = ng.build(cfg, statements(["FY2025A", "FY2026E"]))
