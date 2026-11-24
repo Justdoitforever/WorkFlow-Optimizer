@@ -33,7 +33,7 @@ def test_company_and_deliverables_brief_is_approvable_with_labelled_defaults():
     assert STAGES[StageId.BRIEF].approval_issues(brief) == []
     assert brief["deliverables"] == DELIVERABLES
     assert brief["question"] == "Is NVIDIA Corporation (NVDA) attractive to own over the next 12 months?"
-    assert brief["run_type"] == "new_idea" and brief["framing"] == "buy_side"
+    assert brief["run_type"] == "new_idea" and brief["framing"] == "sell_side"
     assert brief["as_of_date"] == "2026-11-19" and brief["deadline"] == "2026-12-03"
     assert len(brief["key_questions"]) == 3 and all(2 <= q["stage"] <= 6 for q in brief["key_questions"])
     assert brief["decision_rules"] == DEFAULT_RULES
@@ -124,7 +124,7 @@ def test_form_blank_fields_become_defaults_and_note_says_so():
 def test_stage6_default_key_questions_do_not_block():
     spec = STAGES[StageId.VIEW]
     view = dict(VALID[StageId.VIEW])
-    brief = apply_defaults({"company": COMPANY}, TODAY)
+    brief = apply_defaults({"company": COMPANY, "framing": "buy_side"}, TODAY)  # VALID is a buy-side view
     assert spec.context_issues(spec.parse(view), {"brief": brief}) == []
     own = dict(brief, key_questions=[{"question": "Mine?", "stage": 3}, {"question": "Yours?", "stage": 5}])
     own["defaults_used"] = [u for u in brief["defaults_used"] if u != "key_questions"]

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from erw.db.tables import ResearchRunRow, StageOutputRow
 from erw.domain.models import Framing, ResearchRun, RunType
 from erw.services.repository import Repository
 
@@ -31,6 +33,23 @@ class RunService:
         with self.Session.begin() as s:
             Repository(s).add_run(run)
         return run
+
+    def last_framing(self) -> Framing:
+        """The framing this analyst chose in their latest brief (any run), for a new run's default;
+        sell-side when they have no brief yet."""
+        q = (
+            select(StageOutputRow.payload_json)
+            .join(ResearchRunRow, ResearchRunRow.run_id == StageOutputRow.run_id)
+            .where(StageOutputRow.stage == 1, ResearchRunRow.created_by == self.analyst)
+            .order_by(StageOutputRow.created_at.desc())
+            .limit(50)
+        )
+        with self.Session() as s:
+            for payload in s.execute(q).scalars():
+                value = (payload or {}).get("framing") if isinstance(payload, dict) else None
+                if value in {f.value for f in Framing}:
+                    return Framing(value)
+        return Framing.SELL_SIDE
 
     def get(self, run_id: str) -> ResearchRun:
         with self.Session() as s:

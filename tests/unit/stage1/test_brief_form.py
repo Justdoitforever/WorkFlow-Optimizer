@@ -68,7 +68,7 @@ def test_more_criteria_than_rows_are_not_lost():
 
 def test_bad_json_gives_empty_form_defaults():
     values = form.fields_from_payload("{not json")
-    assert values[0] == "new_idea" and values[1] == "buy_side"
+    assert values[0] == "new_idea" and values[1] == "sell_side"
 
 
 def test_checklist_marks_missing_items():
@@ -151,3 +151,24 @@ def test_suggest_fills_key_questions_and_rules_from_research_type():
     assert out["key_questions"][0]["question"] == "Mine?"  # kept
     assert len(out["key_questions"]) == 4 and {q["stage"] for q in out["key_questions"][1:]} == {3, 4, 6}
     assert out["decision_rules"][0]["metric"] == "expected_return"
+
+
+def test_framing_is_a_visible_required_choice_not_under_more_direction():
+    """Dress rehearsal 2, gap 9: framing defaulted to buy-side and sat under "more direction"."""
+    layout = form.work_area()
+    details = next(c for c in layout.children if type(c).__name__ == "Details")
+    assert "brief-framing" not in json.dumps(details.to_plotly_json(), default=str)
+    whole = json.dumps(layout.to_plotly_json(), default=str)
+    assert "brief-framing" in whole and "Who the research is for" in whole
+    framing = _find(layout, "brief-framing")
+    assert framing.value == "sell_side" and framing.options[0]["value"] == "sell_side"
+
+
+def _find(node, cid):
+    if getattr(node, "id", None) == cid:
+        return node
+    kids = getattr(node, "children", None)
+    for k in kids if isinstance(kids, list) else [kids] if kids is not None else []:
+        if hasattr(k, "to_plotly_json") and (hit := _find(k, cid)) is not None:
+            return hit
+    return None

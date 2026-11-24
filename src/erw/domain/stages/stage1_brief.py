@@ -130,7 +130,8 @@ def _rule_key(r: dict[str, Any]) -> tuple[Any, Any, Any, Any]:
 def apply_defaults(data: dict[str, Any] | None, today: date | None = None) -> dict[str, Any]:
     """Fill what the analyst left blank, so a brief with the company and deliverables can be approved.
 
-    Research type and framing default to new idea / buy-side; the research question, key questions
+    Research type and framing default to new idea / sell-side (a new run starts from the analyst's last
+    framing, ``RunService.last_framing``); the research question, key questions
     (the research type's suggestions), decision rules (DEFAULT_RULES), horizon, as-of date and
     deadline get defaults when empty. Deliverables are required and never defaulted. Every field
     filled this way is listed in ``defaults_used``; anything the analyst writes stays theirs. Default
@@ -140,7 +141,7 @@ def apply_defaults(data: dict[str, Any] | None, today: date | None = None) -> di
     out = dict(data or {})
     today = today or date.today()
     used = {str(u) for u in out.get("defaults_used") or []}
-    out["framing"] = out.get("framing") or "buy_side"
+    out["framing"] = out.get("framing") or "sell_side"
     out["run_type"] = out.get("run_type") or "new_idea"
 
     blanks = {

@@ -113,6 +113,11 @@ def test_start_run_prefills_brief(db_url, monkeypatch, client):
     assert research.runs().get(run.run_id).created_by == "test-analyst"  # who started it, as configured
     cur = research.workflow().current(run.run_id, StageId.BRIEF)
     assert cur.status == Status.DRAFT and cur.payload["company"]["ticker"] == "NVDA"
+    assert cur.payload["framing"] == "sell_side"  # no earlier brief: sell-side (dress rehearsal 2, gap 9)
+    # the analyst picks buy-side in this brief: their next run starts buy-side
+    research.workflow().update_draft(run.run_id, StageId.BRIEF, dict(cur.payload, framing="buy_side"))
+    again, _, _ = research.start_run("nvidia")
+    assert research.workflow().current(again.run_id, StageId.BRIEF).payload["framing"] == "buy_side"
 
     monkeypatch.setattr(research, "default_client", lambda: SecClient("UA", client.cache_dir, fetch=_down))
     run2, message2, found2 = research.start_run("ZZZZ", "my question")

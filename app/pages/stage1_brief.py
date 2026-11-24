@@ -52,8 +52,8 @@ RUN_TYPES = {
     RunType.EVENT: ("Event (M&A, guidance, price move)", "bi-lightning"),
 }
 FRAMINGS = {
-    Framing.BUY_SIDE: "Buy-side memo (own, size, exit)",
     Framing.SELL_SIDE: "Sell-side report (rating, price target)",
+    Framing.BUY_SIDE: "Buy-side memo (own, size, exit)",
 }
 HORIZONS = ["3 months", "6 months", "12 months", "18 months", "24 months", "3 years", "5 years"]
 DELIVERABLES = [
@@ -129,7 +129,7 @@ def fields_from_payload(payload_text: str | None) -> list[Any]:
         rule_values += [r.get("metric") or None, r.get("op") or ">=", pct, r.get("action") or "own"]
     return [
         data.get("run_type") or RunType.NEW_IDEA.value,
-        data.get("framing") or Framing.BUY_SIDE.value,
+        data.get("framing") or Framing.SELL_SIDE.value,
         data.get("question", ""),
         company.get("name", ""),
         company.get("ticker", ""),
@@ -168,7 +168,7 @@ def payload_from_fields(payload_text: str | None, values: list[Any]) -> str:
         company=company,
         as_of_date=v["as-of"] or "",
         horizon=v["horizon"] or "",
-        framing=v["framing"] or Framing.BUY_SIDE.value,
+        framing=v["framing"] or Framing.SELL_SIDE.value,
         run_type=v["run-type"] or RunType.NEW_IDEA.value,
         deliverables=[d for d in DELIVERABLES if d in (v["deliverables"] or [])] + other,
         decision_criteria=criteria,
@@ -335,8 +335,8 @@ def work_area() -> html.Div:
             html.Div(
                 [
                     html.I(className="bi bi-lightning-charge"),
-                    "Name the company and tick the expected deliverables: the rest of the brief has "
-                    "defaults, so you can approve this stage straight away. Open “Give the research more "
+                    "Name the company, tick the expected deliverables and choose who the research is "
+                    "for: the rest of the brief has defaults, so you can approve this stage straight away. Open “Give the research more "
                     "direction” to set your own.",
                 ],
                 className="erw-plan-note mb-3",
@@ -401,6 +401,28 @@ def work_area() -> html.Div:
                     ),
                 ],
             ),
+            _section(
+                "Who the research is for",
+                3,
+                [
+                    _field(
+                        "Framing",
+                        dbc.RadioItems(
+                            id=fid("framing"),
+                            options=[{"label": label, "value": f.value} for f, label in FRAMINGS.items()],
+                            value=Framing.SELL_SIDE.value,
+                            className="erw-segmented",
+                            inputClassName="btn-check",
+                            labelClassName="btn btn-outline-secondary btn-sm",
+                            labelCheckedClassName="active",
+                        ),
+                        "Picks the Stage 6 report template (rating and price target, or own / size / exit) "
+                        "and the decision criteria; the model is the same. A new run starts with the "
+                        "framing you chose last.",
+                        required=True,
+                    ),
+                ],
+            ),
             html.Details(
                 [
                     html.Summary(
@@ -415,7 +437,7 @@ def work_area() -> html.Div:
                     ),
                     _section(
                         "What is the research for?",
-                        3,
+                        4,
                         [
                             _field(
                                 "Research type",
@@ -436,21 +458,6 @@ def work_area() -> html.Div:
                                 ),
                             ),
                             _field(
-                                "Framing",
-                                dbc.RadioItems(
-                                    id=fid("framing"),
-                                    options=[
-                                        {"label": label, "value": f.value} for f, label in FRAMINGS.items()
-                                    ],
-                                    value=Framing.BUY_SIDE.value,
-                                    className="erw-segmented",
-                                    inputClassName="btn-check",
-                                    labelClassName="btn btn-outline-secondary btn-sm",
-                                    labelCheckedClassName="active",
-                                ),
-                                "Changes the Stage 6 template and decision criteria, not the model.",
-                            ),
-                            _field(
                                 "Research question",
                                 dbc.Textarea(
                                     id=fid("question"),
@@ -465,7 +472,7 @@ def work_area() -> html.Div:
                     ),
                     _section(
                         "Key questions",
-                        4,
+                        5,
                         [
                             html.Div(
                                 [
@@ -520,7 +527,7 @@ def work_area() -> html.Div:
                     ),
                     _section(
                         "Decision criteria",
-                        5,
+                        6,
                         [
                             html.Div("Checked rules (scorecard)", className="erw-label"),
                             html.Small(
@@ -589,7 +596,7 @@ def work_area() -> html.Div:
                     ),
                     _section(
                         "Timing",
-                        6,
+                        7,
                         [
                             dbc.Row(
                                 [

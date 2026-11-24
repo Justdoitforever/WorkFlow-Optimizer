@@ -263,9 +263,11 @@ def start_run(company: str, question: str = "") -> tuple[Any, str, bool]:
         return run, f"Run started without public data. {error} Fill in the brief by hand.", False
     name = tidy_name(profile.name)
     title = question.strip() or name  # the run list already shows the ticker
-    run = runs().start(title, profile.ticker)
+    framing = runs().last_framing()  # the framing the analyst chose last (sell-side at first)
+    run = runs().start(title, profile.ticker, framing=framing)
     payload = brief_from_profile(profile)
     payload["question"] = question.strip()
+    payload["framing"] = framing.value
     workflow().create_draft(
         run.run_id, StageId.BRIEF, payload, author=BriefAgent.agent_id, note=AUTOFILL_NOTE
     )
