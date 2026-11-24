@@ -38,6 +38,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+from erw.engine import basis as bs
 from erw.ingest import company_identity as ci
 from erw.ingest import doc_formats
 from erw.ingest import doc_profile as dp
@@ -876,44 +877,57 @@ def forecast_lines(
         ]
     )  # each broker's latest report that has a model (a later sector note without numbers doesn't hide it)
     lines: dict[str, dict[str, Any]] = {}
-    for rec in recs:
-        broker = rec.get("broker") or rec.get("filename", "")
-        for v in rec.get("values", []):
-            if v["role"] != "own" or v["metric"].startswith("multiple.") or v["period"].startswith("CY"):
-                continue
-            if (
-                v["metric"].endswith("_growth")
-                and v["metric"] not in KEY_GROWTH
-                and not v["metric"].startswith("kpi.")
-            ):
-                continue
-            if not _fits(v["metric"], rel):
-                continue
-            key = v["metric"] + (f"|{v['basis']}" if v["basis"] else "")
-            line = lines.setdefault(
-                key,
+    # every broker's own figures, units normalised, basis tagged and repeats merged (erw.engine.basis)
+    flat = bs.clean(
+        [
+            {**v, "doc_id": rec["doc_id"], "broker": rec.get("broker") or rec.get("filename", ""), "_rec": i}
+            for i, rec in enumerate(recs)
+            for v in rec.get("values", [])
+            if v["role"] == "own"
+        ]
+    )
+    for v in flat:
+        rec = recs[v["_rec"]]
+        broker = v["broker"]
+        if v["metric"].startswith("multiple.") or v["period"].startswith("CY"):
+            continue
+        if (
+            v["metric"].endswith("_growth")
+            and v["metric"] not in KEY_GROWTH
+            and not v["metric"].startswith("kpi.")
+        ):
+            continue
+        if not _fits(v["metric"], rel):
+            continue
+        # one line per basis where the basis changes the figure; one line otherwise (revenue, FCF)
+        sensitive = bs.is_sensitive(v["metric"])
+        key = v["metric"] + (f"|{v['basis']}" if v["basis"] and sensitive else "")
+        line = lines.setdefault(
+            key,
+            {
+                "metric": v["metric"],
+                "basis": v["basis"] if sensitive else "",
+                "basis_label": bs.label(v["basis"]) if sensitive else "",
+                "basis_note": v.get("basis_note", ""),
+                "label": v["label"],
+                "unit": v["unit"],
+                "layer": v.get("layer", ""),
+                "brokers": {},
+                "sources": [],
+            },
+        )
+        line["brokers"].setdefault(broker, {}).setdefault(v["period"], v["value"])
+        if not any(s["broker"] == broker for s in line["sources"]):
+            line["sources"].append(
                 {
-                    "metric": v["metric"],
-                    "basis": v["basis"],
-                    "label": v["label"],
-                    "unit": v["unit"],
-                    "layer": v.get("layer", ""),
-                    "brokers": {},
-                    "sources": [],
-                },
+                    "broker": broker,
+                    **_source(rec),
+                    "page": v["page"],
+                    "quote": v["quote"],
+                    "note_type": (rec.get("profile") or {}).get("note_type", ""),
+                    "weight": doc_weight(rec),
+                }
             )
-            line["brokers"].setdefault(broker, {}).setdefault(v["period"], v["value"])
-            if not any(s["broker"] == broker for s in line["sources"]):
-                line["sources"].append(
-                    {
-                        "broker": broker,
-                        **_source(rec),
-                        "page": v["page"],
-                        "quote": v["quote"],
-                        "note_type": (rec.get("profile") or {}).get("note_type", ""),
-                        "weight": doc_weight(rec),
-                    }
-                )
     keep = [
         line
         for line in lines.values()

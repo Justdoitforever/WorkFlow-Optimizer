@@ -15,6 +15,7 @@ from typing import Any
 import dash_bootstrap_components as dbc
 from dash import Input, Output, State, dcc, html
 
+from erw.engine import basis as bs
 from erw.engine import consensus as cons
 from erw.services import street
 
@@ -90,6 +91,9 @@ def _src_line(s: dict[str, Any], scale: float, unit: str) -> html.Li:
         f" {cons.fmt(s['value'], scale, unit)}",
         f" {s['period']}" if s.get("period") else "",
         html.Span(" (guidance)", className="erw-muted") if s.get("kind") == "guidance" else "",
+        html.Span(f" ({bs.label(s.get('basis'))})", className="erw-muted", title=s.get("basis_note") or None)
+        if s.get("basis_sensitive")
+        else "",
         " · ",
         s.get("date") or "no date",
         html.Span(f" ({s['age']})", className="erw-street-stale" if s.get("stale") else "erw-muted"),
@@ -118,8 +122,12 @@ def render(
     )
     icon = "bi bi-exclamation-triangle" if off else "bi bi-people"
     children: list[Any] = [html.I(className=icon), cons.headline(c, scale, unit)]
+    if (c.kind == "none" or c.median is None) and c.basis and (c.other_basis is not None or c.unknown):
+        cls = "erw-street-chip erw-street-none erw-street-basis"
+        body: list[Any] = [html.P(cons.why(c, scale, unit), className="erw-street-why")]
+        return children, cls, body
     if c.kind == "none" or c.median is None:
-        body: list[Any] = [
+        body = [
             html.P("No consensus available — upload broker reports to see Street views.", className="mb-1"),
             html.Small(
                 "Add sell-side reports in Stage 2 (kind: sell-side report); their estimates appear here.",
@@ -149,7 +157,8 @@ def render(
         )
     body.append(html.P(cons.why(c, scale, unit), className="erw-street-why"))
     body.append(html.Div("Sources", className="erw-label"))
-    body.append(html.Ul([_src_line(s, scale, unit) for s in cons.sources(c)], className="erw-street-src"))
+    srcs = [{**s, "basis_sensitive": bool(c.basis)} for s in cons.sources(c)]
+    body.append(html.Ul([_src_line(s, scale, unit) for s in srcs], className="erw-street-src"))
     body.append(
         html.Small(KIND_NOTE.get("provider" if c.provider else c.kind, ""), className="erw-muted d-block")
     )

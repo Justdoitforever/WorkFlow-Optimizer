@@ -8,7 +8,7 @@ Inputs are plain dicts in the shared broker-estimate shape (agreed with the uplo
     metric (canonical key, see METRICS), period ("FY2027"), value (percents as fractions, money in USD
     millions, per-share in USD, multiples as x), unit ("pct" | "usd_m" | "usd" | "x" | "ratio"),
     page (int | None), quote (short snippet), optional: rationale (why the broker is there),
-    n_analysts (aggregators), basis ("gaap" | "non_gaap")
+    n_analysts (aggregators), basis ("gaap" | "non_gaap" | "": see :mod:`erw.engine.basis`)
 
 ``BrokerView`` (one per report)::
 
@@ -35,6 +35,7 @@ from statistics import mean, median
 from typing import Any
 
 from erw.domain.models import ClaimType, Evidence
+from erw.engine import basis as bs
 
 STALE_DAYS = 120  # an estimate older than this is marked stale
 
@@ -147,6 +148,8 @@ class Estimate:
     rationale: str = ""
     period: str = ""
     derived: str = ""  # how it was worked out, e.g. "FY27 rev / FY26 rev - 1"
+    basis: str = ""  # "gaap" | "non_gaap" | "" (not stated)
+    basis_note: str = ""
     n_analysts: int | None = None
     lo: float | None = None  # aggregators: lowest / highest analyst
     hi: float | None = None
@@ -166,6 +169,13 @@ class Consensus:
     guidance: list[Estimate] = field(default_factory=list)  # shown as context next to broker consensus
     source_label: str = ""
     reference: list[Estimate] = field(default_factory=list)  # a data provider's consensus, as context
+    basis: str = ""  # the basis compared on ("gaap" | "non_gaap"); "" when the line is the same on both
+    other_basis: Consensus | None = None  # the same line on the other basis: context, never compared
+    unknown: list[Estimate] = field(default_factory=list)  # basis not stated: shown, flagged, not used
+
+    @property
+    def basis_label(self) -> str:
+        return bs.LABEL[self.basis] if self.basis else ""
 
     @property
     def provider(self) -> bool:
@@ -265,6 +275,8 @@ def _estimate(row: dict[str, Any], value: float, as_of: date, derived: str = "")
         rationale=str(row.get("rationale") or "")[:240],
         period=str(row.get("period") or ""),
         derived=derived,
+        basis=str(row.get("basis") or ""),
+        basis_note=str(row.get("basis_note") or ""),
         n_analysts=int(row["n_analysts"]) if _f(row.get("n_analysts")) else None,
         lo=None if derived else _f(row.get("low")),
         hi=None if derived else _f(row.get("high")),
@@ -426,13 +438,41 @@ def consensus(
     stage: int = 4,
     as_of: date | None = None,
     base_revenue: float | None = None,
+    basis: str = bs.GAAP,
 ) -> Consensus:
-    """Street view for one input key. ``periods`` are the forecast labels (``FY2026E`` ...)."""
+    """Street view for one input key. ``periods`` are the forecast labels (``FY2026E`` ...).
+
+    ``basis`` is the basis of the analyst's input (the linked model is GAAP). For a basis-sensitive line
+    (EPS, margins, tax rate ...) only rows on that basis are compared; the other basis is kept as context
+    (``other_basis``) and rows whose basis is not stated are listed (``unknown``) but never used."""
     as_of = as_of or date.today()
-    rows = [r for r in rows if not r.get("peer")]  # peer companies' rows are not this company's
+    rows = bs.clean([r for r in rows if not r.get("peer")])  # peers' rows are not this company's
     table = STAGE4 if stage == 4 else STAGE5
     if key not in table:
         return Consensus(key, key, "none")
+    metric = table[key][0]
+    if not bs.is_sensitive(metric):
+        return _consensus(key, rows, periods, stage, as_of, base_revenue)
+    c = _consensus(key, bs.for_basis(rows, basis), periods, stage, as_of, base_revenue)
+    c.basis = basis
+    alt = _consensus(key, bs.for_basis(rows, bs.other(basis)), periods, stage, as_of, base_revenue)
+    if alt.kind != "none" and alt.median is not None:
+        alt.basis = bs.other(basis)
+        c.other_basis = alt
+    unk = _consensus(key, bs.for_basis(rows, bs.UNKNOWN), periods, stage, as_of, base_revenue)
+    c.unknown = [*unk.estimates, *unk.guidance] if unk.kind != "none" else []
+    return c
+
+
+def _consensus(
+    key: str,
+    rows: list[dict[str, Any]],
+    periods: list[str] | None,
+    stage: int,
+    as_of: date,
+    base_revenue: float | None,
+) -> Consensus:
+    table = STAGE4 if stage == 4 else STAGE5
     metric, rule = table[key]
     periods = periods or []
     year: int | None = None
@@ -469,8 +509,10 @@ def all_consensus(
     stage: int = 4,
     as_of: date | None = None,
     base_revenue: float | None = None,
+    basis: str = bs.GAAP,
 ) -> dict[str, Consensus]:
-    return {k: consensus(k, rows, periods, stage, as_of, base_revenue) for k in keys}
+    rows = bs.clean([r for r in rows if not r.get("peer")])
+    return {k: consensus(k, rows, periods, stage, as_of, base_revenue, basis) for k in keys}
 
 
 # ------------------------------------------------------------------ formatting (display units)
@@ -509,16 +551,52 @@ def _age(days: int | None) -> str:
 
 
 def headline(c: Consensus, scale: float = 100.0, unit: str = "%") -> str:
-    """Chip text: "Street 10.5%" / "Guide 10.0%" / "Street -"."""
+    """Chip text: "Street 10.5%" / "Guide 10.0%" / "Street -"; a basis-sensitive line names its basis
+    ("Street 36.1% GAAP", "Street: non-GAAP only")."""
     if c.kind == "none" or c.median is None:
+        if c.basis and c.other_basis is not None:
+            return f"Street: {bs.SHORT[c.other_basis.basis]} only"
+        if c.basis and c.unknown:
+            return "Street: basis?"
         return "Street -"
     tag = {"guidance": "Guide", "aggregator": "Street" if c.provider else "Street*"}.get(c.kind, "Street")
-    return f"{tag} {fmt(c.median, scale, unit)}"
+    return f"{tag} {fmt(c.median, scale, unit)}" + (f" {bs.SHORT[c.basis]}" if c.basis else "")
+
+
+def basis_note(c: Consensus, scale: float = 100.0, unit: str = "%") -> str:
+    """What the popover says about the basis: compared like with like, the other basis as context, and
+    any figure whose basis no source states."""
+    if not c.basis:
+        return ""
+    f = lambda v: fmt(v, scale, unit)  # noqa: E731
+    parts: list[str] = []
+    if c.kind != "none" and c.median is not None:
+        parts.append(f"Compared on a {bs.label(c.basis)} basis, like the input.")
+    o = c.other_basis
+    if o is not None and o.median is not None:
+        each = ", ".join(f"{short_name(e.broker)} {f(e.value)}" for e in o.estimates[:4])
+        parts.append(
+            f"The Street's {bs.label(o.basis)} figure{'s' if o.n > 1 else ''} ({each}) "
+            f"{'are' if o.n > 1 else 'is'} on another basis and not compared with this input"
+            + (
+                ": the non-GAAP reconciliation in Stage 4 compares them with the model."
+                if o.basis == bs.NON_GAAP
+                else "."
+            )
+        )
+    if c.unknown:
+        each = ", ".join(f"{short_name(e.broker)} {f(e.value)}" for e in c.unknown[:4])
+        parts.append(f"Basis not stated, so not used: {each}.")
+    return " ".join(parts)
 
 
 def why(c: Consensus, scale: float = 100.0, unit: str = "%") -> str:
     """Short "why the Street is there", from the sources' own words (no invention)."""
     if c.kind == "none" or c.median is None:
+        if c.basis and (c.other_basis is not None or c.unknown):
+            return f"No {bs.label(c.basis)} figure for this input in the sources. " + basis_note(
+                c, scale, unit
+            )
         return "No consensus available. Upload broker reports to see Street views."
     f = lambda v: fmt(v, scale, unit)  # noqa: E731
     per = f" for {c.period}" if c.period else ""
@@ -563,6 +641,8 @@ def why(c: Consensus, scale: float = 100.0, unit: str = "%") -> str:
         lead += (
             " " + ("Brokers cite " if c.kind == "consensus" else "Source says ") + "; ".join(reasons) + "."
         )
+    if c.basis:
+        lead += " " + basis_note(c, scale, unit)
     return lead
 
 
@@ -579,6 +659,8 @@ def sources(c: Consensus) -> list[dict[str, Any]]:
             "page": e.page,
             "doc": e.doc_title,
             "derived": e.derived,
+            "basis": e.basis,
+            "basis_note": e.basis_note,
             "kind": "guidance"
             if e in c.guidance or (c.kind == "guidance" and e not in c.reference)
             else "aggregator"

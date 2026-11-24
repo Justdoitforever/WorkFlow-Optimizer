@@ -311,7 +311,7 @@ class StreetForecastAgent:
                 for b, per in fy.items()
             ]
             name = _label(line["metric"], line["label"])
-            basis = f" ({line['basis'].replace('_', '-')})" if line["basis"] else ""
+            basis = f" ({line['basis_label']})" if line.get("basis_label") else ""
             light = [
                 f"{s['broker']} ({dp_label(s.get('note_type', ''))})"
                 for s in line["sources"]
@@ -338,7 +338,8 @@ class StreetForecastAgent:
                     proposed_value={
                         "metric": line["metric"],
                         "basis": line["basis"],
-                        "label": name,
+                        "basis_label": line.get("basis_label", ""),
+                        "label": name + basis,
                         "unit": line["unit"],
                         "brokers": fy,
                         "sources": line["sources"],
@@ -349,6 +350,7 @@ class StreetForecastAgent:
                         + "."
                         + vs
                         + (f" Lower weight: {', '.join(light)}." if light else "")
+                        + (f" {line['basis_note']}" if line.get("basis_note") else "")
                     ),
                     evidence=[_evidence(s) for s in line["sources"]],
                     claim_type=ClaimType.CONSENSUS,

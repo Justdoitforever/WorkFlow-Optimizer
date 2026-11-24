@@ -147,6 +147,11 @@ def test_capital_iq_outranks_guidance_and_yahoo_and_backs_brokers():
     assert c.median == pytest.approx(28_950 / 26_590 - 1)
     assert cons.headline(c).startswith("Street ") and "Company guidance 8.0%" in cons.why(c)
     m = cons.consensus("ebit_margin", rows, periods, 4, AS_OF)
+    # the export's EPS is "Normalized" and its EBIT margin names no basis: not compared with a GAAP input
+    assert m.median is None and [e.value for e in m.unknown] == [pytest.approx(0.464)]
+    assert cons.headline(m) == "Street: basis?" and "Basis not stated" in cons.why(m)
+    rows = [{**r, "basis": "non_gaap"} if r.get("metric") == "operating_margin" else r for r in rows]
+    m = cons.consensus("ebit_margin", rows, periods, 4, AS_OF, basis="non_gaap")
     assert m.median == pytest.approx(0.464) and m.n == 1
     broker = {
         "broker": "UBS",
@@ -154,8 +159,9 @@ def test_capital_iq_outranks_guidance_and_yahoo_and_backs_brokers():
         "period": "FY2027",
         "value": 0.47,
         "report_date": "2026-09-15",
+        "basis": "non_gaap",
     }
-    b = cons.consensus("ebit_margin", [*rows, broker], periods, 4, AS_OF)
+    b = cons.consensus("ebit_margin", [*rows, broker], periods, 4, AS_OF, basis="non_gaap")
     assert b.kind == "consensus" and b.reference[0].broker == ciq.SOURCE
     assert "S&P Capital IQ consensus: 46.4%" in cons.why(b)
     assert any(s["kind"] == "aggregator" for s in cons.sources(b)) and len(b.evidence()) == 2
