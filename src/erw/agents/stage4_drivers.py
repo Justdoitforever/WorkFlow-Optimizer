@@ -747,6 +747,11 @@ class DriverTreeAgent:
                     )
                 continue
             tree = dt.build(tree, chosen, periods)
+            for n in tree["nodes"]:
+                # a driver with no series of its own (net new ARR in an ARR build): brokers' line by its name
+                if not n.get("street_metric") and n["key"] in dt.PATTERN_FOR_KIND:
+                    key_m = _canonical(n["label"], "")
+                    n["street_metric"] = key_m if key_m.startswith(("kpi.", "fin.")) else ""
             g = dt.last_growth(rev, base_fy)
             # operating KPIs the company reports but with no base-year value (e.g. only quarters after it)
             unanchored = [

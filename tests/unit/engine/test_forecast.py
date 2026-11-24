@@ -142,6 +142,7 @@ def test_agent_proposals(facts):
     assert paths == [
         "schedules.base",
         "schedules.base_rates",
+        "schedules.current_year",  # the fixture reports quarters of the first forecast year
         "assumptions[]",
         "assumptions[]",
         "assumptions[]",

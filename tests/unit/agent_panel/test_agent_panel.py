@@ -8,7 +8,7 @@ from datetime import date
 import pytest
 
 from app.components import agent_panel as ap
-from erw.agents.base import AGENTS, AgentContext
+from erw.agents.base import AGENTS, EXTRA_AGENTS, AgentContext
 from erw.agents.stage5_valuation import ValuationAgent, parse_fred_csv, parse_treasury_csv, user_price
 from erw.agents.stage6_view import ViewAgent, refs
 from erw.domain.models import (
@@ -125,6 +125,8 @@ class FakeAgent:
 
 def test_run_history_rerun_and_suppression(wf, run_id, monkeypatch):
     monkeypatch.setitem(AGENTS, StageId.BUSINESS, FakeAgent())
+    # the fake agent alone: the real Stage 2 extras (industry fit) read SEC and the local cache
+    monkeypatch.setitem(EXTRA_AGENTS, StageId.BUSINESS, [])
     approve(wf, run_id, StageId.BRIEF)
     msg, _ = ar.run_agent(wf, run_id, StageId.BUSINESS)
     assert "2 proposal(s)" in msg and "note from agent" in msg

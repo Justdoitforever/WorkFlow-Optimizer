@@ -30,10 +30,10 @@ from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html, no_updat
 from app.components import driver_rank, driver_tree, non_gaap_panel, street_chip
 from app.components.stage_panel import pid
 from erw.domain.models import StageId
+from erw.engine import case_edits, model3
 from erw.engine import consensus as cons
 from erw.engine import discount as disc
 from erw.engine import inputs_catalog as catalog
-from erw.engine import model3
 from erw.engine.forecast import (
     CASES,
     DRIVERS,
@@ -812,7 +812,10 @@ def readout(payload: dict[str, Any]) -> list[Any]:
 
 
 def warn_view(payload: dict[str, Any]) -> Any:
-    items = disc.warnings(payload)
+    items = [
+        *disc.warnings(payload),
+        *[c["message"] for c in (payload.get("schedules") or {}).get("scenario_checks") or []],
+    ]
     if not items:
         return None
     return html.Div(
@@ -989,6 +992,16 @@ def work_area() -> html.Div:
                         labelClassName="btn btn-outline-secondary btn-sm",
                         labelCheckedClassName="active",
                     ),
+                    html.Span("Edits apply to", className="erw-label ms-3"),
+                    dcc.Dropdown(
+                        id=f"{P}-scope",
+                        options=[{"label": v, "value": k} for k, v in case_edits.SCOPES.items()],
+                        value="case",
+                        clearable=False,
+                        searchable=False,
+                        className="erw-fc-scope",
+                        style={"minWidth": "320px", "display": "inline-block", "verticalAlign": "middle"},
+                    ),
                 ],
                 className="mb-2",
             ),
@@ -1151,9 +1164,10 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Input(f"{P}-basis", "value"),
         State(f"{P}-grid", "data"),
         State(f"{P}-rows-sent", "data"),
+        State(f"{P}-scope", "value"),
         prevent_initial_call=True,
     )
-    def _sync(payload_text, case, _ts, sliders, boxes, years, min_cash, basis, grid, sent):  # type: ignore[no-untyped-def]
+    def _sync(payload_text, case, _ts, sliders, boxes, years, min_cash, basis, grid, sent, scope):  # type: ignore[no-untyped-def]
         payload = _load(payload_text)
         case = case or "base"
         trig = ctx.triggered_id
@@ -1163,9 +1177,10 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             raw = boxes[i] if trig["type"] == BX else sliders[i]
             changed = apply_input(payload, case, trig["key"], raw)
             if changed is not None:
-                payload, edited = changed, True
+                payload, edited = case_edits.spread_assumptions(payload, changed, case, scope or "case"), True
         elif trig == f"{P}-grid":
-            payload, edited = apply_grid(payload, case, grid or []), True
+            changed = apply_grid(payload, case, grid or [])
+            payload, edited = case_edits.spread_assumptions(payload, changed, case, scope or "case"), True
         elif trig in (f"{P}-years", f"{P}-mincash", f"{P}-basis"):
             payload, edited = apply_settings(payload, years, min_cash, basis), True
         fresh = recalc(payload) if (payload.get("schedules") or {}).get("base") else payload
@@ -1235,5 +1250,5 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     non_gaap_panel.register_callbacks(
         app, payload_id, f"{P}-case", lambda run_id: street_chip.for_run(run_id).rows
     )
-    driver_tree.register_callbacks(app, payload_id, f"{P}-case")
+    driver_tree.register_callbacks(app, payload_id, f"{P}-case", f"{P}-scope")
     driver_rank.register_callbacks(app, payload_id)

@@ -19,6 +19,7 @@ from typing import Any
 import dash_bootstrap_components as dbc
 from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html, no_update
 
+from erw.engine import case_edits
 from erw.engine import driver_tree as dt
 
 P = "fc-dt"
@@ -107,16 +108,21 @@ def street_keys(stored: str, label: str, segment: bool = False) -> list[str]:
 
 # ------------------------------------------------------------------ grid rows (pure, tested)
 def grid(
-    tree: dict[str, Any], case: str, periods: list[str], street: dict[str, Any] | None = None
+    tree: dict[str, Any],
+    case: str,
+    periods: list[str],
+    street: dict[str, Any] | None = None,
+    current_revenue: float | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """(rows, columns) for one tree and case: inputs (editable), derived drivers, revenue, Street rows."""
+    """(rows, columns) for one tree and case: inputs (editable), derived drivers, revenue, Street rows.
+    ``current_revenue``: this tree's share of the current-year estimate (anchored trees)."""
     street = street or {}
     nodes = tree.get("nodes") or []
     hist_years = sorted(
         {y for n in nodes for y in (n.get("history") or {})}
         | set((tree.get("series") or {}).get("revenue", {}).get("values", {}))
     )[-HISTORY_YEARS:]
-    result = dt.run(tree, case, periods)
+    result = dt.run(tree, case, periods, current_revenue)
     rows: list[dict[str, Any]] = []
 
     def add_street(keys: list[str], unit: str, label: str) -> None:
@@ -170,12 +176,14 @@ def grid(
                 n.get("label") or n["key"],
             )
     rev_series = (tree.get("series") or {}).get("revenue") or {}
+    anchor = tree.get("anchor") or {}
     rev_row: dict[str, Any] = {
         "key": "revenue",
         "kind": "output",
         "label": f"Revenue: {tree.get('label')}",
         "unit": "$M",
-        "method": f"= {tree.get('formula') or ''}",
+        "method": f"= {tree.get('formula') or ''}"
+        + (f"; {anchor['period']}: year-to-date + remaining quarters" if anchor.get("period") else ""),
     }
     for y in hist_years:
         rev_row[y] = _shown((rev_series.get("values") or {}).get(y), "usd_m")
@@ -306,17 +314,36 @@ def card(
 ) -> Any:
     key = tree["key"]
     p = dt.PATTERNS.get(tree.get("pattern", ""), dt.PATTERNS["growth"])
-    rows, cols = grid(tree, case, periods, street)
-    result = dt.run(tree, case, periods)
+    cur = tree_current(payload or {}, tree, case)
+    rows, cols = grid(tree, case, periods, street, cur)
+    result = dt.run(tree, case, periods, cur)
     usable = dt.usable(tree, base)
+    targets = (
+        [f"{dt.SEG_PREFIX}{m}" for m in dt.segments_of(tree)]
+        if str(tree.get("target") or "").startswith(dt.GROUP_PREFIX)
+        else [str(tree.get("target"))]
+    )
     if not tree.get("active", True):
-        status = html.Span("Off: the plain growth driver in the grid below is used", className="erw-pill")
+        status = html.Span(
+            "Off: "
+            + (
+                "each segment's own build (or growth driver) is used"
+                if len(targets) > 1
+                else "the plain growth driver in the grid below is used"
+            ),
+            className="erw-pill",
+        )
     elif not usable:
         status = html.Span("Not used: the base year has no such segment", className="erw-pill erw-pill-wait")
-    elif payload is not None and dt.hand_edited(payload, case, str(tree.get("target"))):
+    elif payload is not None and any(dt.hand_edited(payload, case, t) for t in targets):
         status = html.Span(
             "Overridden in the assumptions grid: edit this build to make it drive the model again",
             className="erw-pill erw-pill-wait",
+        )
+    elif (group := covering_group(payload or {}, tree)) is not None:
+        status = html.Span(
+            f"Growth set by the company-wide build '{group.get('label')}'; this build's margin feeds the mix",
+            className="erw-pill",
         )
     elif result.complete:
         status = html.Span(
@@ -444,22 +471,218 @@ def card(
     )
 
 
+def covering_group(payload: dict[str, Any], tree: dict[str, Any]) -> dict[str, Any] | None:
+    """The active group build that sets this segment tree's growth, if any."""
+    target = str(tree.get("target") or "")
+    if not target.startswith(dt.SEG_PREFIX):
+        return None
+    sched = payload.get("schedules") or {}
+    base = sched.get("base") or {}
+    sid = target.removeprefix(dt.SEG_PREFIX)
+    return next(
+        (
+            t
+            for t in dt.trees_of(sched)
+            if str(t.get("target") or "").startswith(dt.GROUP_PREFIX)
+            and dt.usable(t, base)
+            and sid in dt.segments_of(t)
+        ),
+        None,
+    )
+
+
+def tree_current(payload: dict[str, Any], tree: dict[str, Any], case: str) -> float | None:
+    """The tree's share of the recalculated current-year estimate (anchored trees only), else None."""
+    if not tree.get("anchor"):
+        return None
+    est = dt.current_estimates(payload, [case]).get(case)
+    rev0 = dt._f(((payload.get("schedules") or {}).get("base") or {}).get("revenue"))
+    if not est or not rev0:
+        return None
+    return float(est["total"]) * (dt._f(tree.get("base_revenue")) or 0.0) / rev0
+
+
+def current_year_view(payload: dict[str, Any], case: str) -> Any:
+    """How the first forecast year is set: year-to-date actual + remaining quarters (with the switch)."""
+    block = (payload.get("schedules") or {}).get("current_year") or {}
+    if not block.get("fy"):
+        return None
+    from erw.engine import quarters
+
+    est = quarters.estimate(block, payload.get("guidance_track") or [], case) if block.get("apply") else None
+    if est and dt._f(est.get("total")) is not None:
+        text = [html.Strong(f"{float(est['total']):,.0f} $M. "), est["method"], "."]
+    else:
+        text = [
+            (est or {}).get("reason")
+            or block.get("reason")
+            or f"Off: {block.get('period')} is set by the annual drivers."
+        ]
+    anchored = [
+        str(t.get("label"))
+        for t in dt.trees_of(payload.get("schedules") or {})
+        if t.get("anchor") and t.get("active", True)
+    ]
+    if anchored:
+        text.append(
+            f" Builds anchored on the latest quarter ({', '.join(anchored)}) start from this year either way."
+        )
+    return html.Div(
+        [
+            html.Div(
+                [
+                    html.Span(f"Current year ({block['fy']})", className="erw-label me-2"),
+                    dbc.Switch(
+                        id=_id("cyapply", "current"),
+                        value=bool(block.get("apply")),
+                        label="Year-to-date + guidance sets it",
+                        className="mb-0",
+                        disabled=not block.get("quarters"),
+                    ),
+                ],
+                className="d-flex align-items-center",
+            ),
+            html.Div(text, className="erw-hint"),
+        ],
+        className="erw-dt-card",
+    )
+
+
+def quarters_view(payload: dict[str, Any], case: str, street: dict[str, Any]) -> Any:
+    """Next four quarters: our revenue, the accepted guidance and the brokers' consensus."""
+    q = ((payload.get("schedules") or {}).get("quarters") or {}).get(case) or {}
+    rows = q.get("rows") or []
+    if not rows:
+        return None
+    cons = street.get("revenue") or {}
+    data = []
+    for r in rows:
+        g = r.get("guidance") or {}
+        c = cons.get(r["quarter"]) or {}
+        ours = dt._f(r.get("revenue"))
+        mid, med = dt._f(g.get("mid")), dt._f(c.get("median"))
+        data.append(
+            {
+                "quarter": r["quarter"],
+                "ours": None if ours is None else round(ours, 1),
+                "guidance": (
+                    f"{float(g['low']):,.0f}-{float(g['high']):,.0f}"
+                    if dt._f(g.get("low")) is not None
+                    and dt._f(g.get("high")) is not None
+                    and abs(float(g["low"]) - float(g["high"])) > 1e-9
+                    else (f"{mid:,.0f}" if mid is not None else "")
+                ),
+                "vs_guidance": f"{ours / mid - 1:+.1%}" if ours is not None and mid else "",
+                "consensus": f"{med:,.0f} ({c.get('n')})" if med is not None else "",
+                "vs_consensus": f"{ours / med - 1:+.1%}" if ours is not None and med else "",
+                "method": r.get("method") or "",
+            }
+        )
+    cols = [
+        {"name": "Quarter", "id": "quarter"},
+        {"name": "Our revenue ($M)", "id": "ours", "type": "numeric"},
+        {"name": "Guidance", "id": "guidance"},
+        {"name": "vs guidance", "id": "vs_guidance"},
+        {"name": "Consensus (brokers)", "id": "consensus"},
+        {"name": "vs consensus", "id": "vs_consensus"},
+        {"name": "How", "id": "method"},
+    ]
+    return html.Div(
+        [
+            html.Div(f"Next {len(rows)} quarters ({case})", className="erw-dt-title"),
+            html.Div(
+                "Our quarters come from the model's annual revenue: the current year's remaining quarters "
+                "take what is left after year-to-date, later years are split by "
+                f"{q.get('seasonality') or 'the last full year'}. Guidance is what was accepted in this "
+                "stage; consensus is the median of the uploaded broker reports.",
+                className="erw-hint",
+            ),
+            dash_table.DataTable(
+                data=data,
+                columns=cols,
+                style_cell={"fontFamily": "inherit", "fontSize": "13px", "padding": "5px"},
+                style_cell_conditional=[
+                    {"if": {"column_id": "method"}, "textAlign": "left", "whiteSpace": "normal"},
+                    {"if": {"column_id": "quarter"}, "textAlign": "left"},
+                ],
+                style_header={"fontWeight": "600"},
+            ),
+        ],
+        className="erw-dt-card",
+    )
+
+
+def kpis_view(payload: dict[str, Any]) -> Any:
+    """Every KPI approved in Stage 3 and what the forecast does with it (schedules.kpis)."""
+    rows = (payload.get("schedules") or {}).get("kpis") or []
+    if not rows:
+        return None
+
+    def latest(r: dict[str, Any]) -> str:
+        from erw.engine.quarters import qkey
+
+        q = r.get("quarters") or {}
+        if q:
+            k = max(q, key=qkey)
+            v = q[k]
+        elif r.get("values"):
+            k = max(r["values"])
+            v = r["values"][k]
+        else:
+            return ""
+        x = dt._f(v)
+        if x is None:
+            return ""
+        return f"{k}: " + (f"{x:.1%}" if r.get("kind") == "ratio" and abs(x) <= 5 else f"{x:,.0f}")
+
+    return html.Details(
+        [
+            html.Summary(f"KPIs from Stage 3 ({len(rows)}) and how the forecast uses them"),
+            html.Table(
+                [
+                    html.Thead(html.Tr([html.Th("KPI"), html.Th("Latest"), html.Th("Used for")])),
+                    html.Tbody(
+                        [
+                            html.Tr([html.Td(r.get("label")), html.Td(latest(r)), html.Td(r.get("used"))])
+                            for r in rows
+                        ]
+                    ),
+                ],
+                className="erw-table erw-table-sm",
+            ),
+        ],
+        className="erw-dt-card",
+    )
+
+
 def render(payload: dict[str, Any], case: str, street: dict[str, Any] | None = None) -> Any:
     sched = payload.get("schedules") or {}
     base = sched.get("base") or {}
     trees = dt.trees_of(sched)
     if not base:
         return None
-    if not trees:
-        return html.Div(
-            "No revenue build yet. Run agent proposes one per segment (units x price, subscribers x ARPU, "
-            "ARR, "
-            "stores x sales per store, balances x yield, sum of revenue lines, or growth % when nothing "
-            "else is reported). Until then the growth drivers below set revenue.",
-            className="erw-hint",
+    head = [
+        x
+        for x in (
+            current_year_view(payload, case),
+            quarters_view(payload, case, street or {}),
+            kpis_view(payload),
         )
+        if x is not None
+    ]
+    if not trees:
+        return [
+            *head,
+            html.Div(
+                "No revenue build yet. Run agent proposes one per segment (units x price, subscribers x "
+                "ARPU, ARR, "
+                "stores x sales per store, balances x yield, sum of revenue lines, or growth % when nothing "
+                "else is reported). Until then the growth drivers below set revenue.",
+                className="erw-hint",
+            ),
+        ]
     periods = list(base.get("periods") or [])
-    return [card(t, case, periods, base, street or {}, payload) for t in trees]
+    return [*head, *[card(t, case, periods, base, street or {}, payload) for t in trees]]
 
 
 def section() -> html.Div:
@@ -484,15 +707,33 @@ def section() -> html.Div:
 def _with_tree(payload: dict[str, Any], tree: dict[str, Any]) -> dict[str, Any]:
     """Payload with ``tree`` stored; the tree's rows (and the mix margin) are released from any hand edit
     in the grid, so the edited tree drives them again."""
-    out = dt.release(payload, [str(tree.get("target")), "gross_margin", "ebit_margin"])
+    targets = [str(tree.get("target"))] + [f"{dt.SEG_PREFIX}{m}" for m in dt.segments_of(tree)]
+    out = dt.release(payload, [*targets, "gross_margin", "ebit_margin"])
     out.setdefault("schedules", {}).setdefault("driver_trees", {})[tree["key"]] = tree
     return out
 
 
+def set_current_year(payload: dict[str, Any], on: Any) -> dict[str, Any] | None:
+    """Payload with the current-year estimate switched on or off; None when nothing changes."""
+    block = (payload.get("schedules") or {}).get("current_year")
+    if not block or bool(on) == bool(block.get("apply")) or (on and not block.get("quarters")):
+        return None
+    out = json.loads(json.dumps(payload))
+    out["schedules"]["current_year"]["apply"] = bool(on)
+    return out
+
+
 def edit(
-    payload: dict[str, Any], case: str, kind: str, key: str, value: Any, extra: Any = None
+    payload: dict[str, Any],
+    case: str,
+    kind: str,
+    key: str,
+    value: Any,
+    extra: Any = None,
+    scope: str = "case",
 ) -> tuple[dict[str, Any] | None, str]:
-    """Apply one UI action to the tree ``key``; (new payload or None, message). Pure, tested."""
+    """Apply one UI action to the tree ``key``; (new payload or None, message). Grid edits reach the other
+    cases per ``scope`` (erw.engine.case_edits). Pure, tested."""
     sched = payload.get("schedules") or {}
     base = sched.get("base") or {}
     periods = list(base.get("periods") or [])
@@ -532,14 +773,28 @@ def edit(
             payload, new
         ), f"Added driver '{k}': use it in a custom formula and enter its values."
     if kind == "grid":
-        new = apply_grid(tree, case, periods, value or [])
+        new = case_edits.spread_tree(
+            tree, apply_grid(tree, case, periods, value or []), case, scope or "case"
+        )
         if json.dumps(new, sort_keys=True) == json.dumps(tree, sort_keys=True):
             return None, ""
         return _with_tree(payload, new), ""
     return None, ""
 
 
-def register_callbacks(app, payload_id: Any, case_id: str) -> None:  # type: ignore[no-untyped-def]
+def register_callbacks(app, payload_id: Any, case_id: str, scope_id: str | None = None) -> None:  # type: ignore[no-untyped-def]
+    @app.callback(
+        Output(payload_id, "value", allow_duplicate=True),
+        Input({"type": f"{P}-cyapply", "key": ALL}, "value"),
+        State(payload_id, "value"),
+        prevent_initial_call=True,
+    )
+    def _current_year(values, payload_text):  # type: ignore[no-untyped-def]
+        if not values or not ctx.triggered or ctx.triggered[0].get("value") is None:
+            return no_update
+        new = set_current_year(_load(payload_text), values[0])
+        return no_update if new is None else json.dumps(new, indent=2, default=str)
+
     @app.callback(
         Output(f"{P}-body", "children"),
         Input(payload_id, "value"),
@@ -566,9 +821,10 @@ def register_callbacks(app, payload_id: Any, case_id: str) -> None:  # type: ign
         State({"type": f"{P}-newname", "key": ALL}, "value"),
         State(payload_id, "value"),
         State(case_id, "value"),
+        *([State(scope_id, "value")] if scope_id else []),
         prevent_initial_call=True,
     )
-    def _edit(_patterns, _active, _formulas, _adds, _ts, grids, names, payload_text, case):  # type: ignore[no-untyped-def]
+    def _edit(_patterns, _active, _formulas, _adds, _ts, grids, names, payload_text, case, scope="case"):  # type: ignore[no-untyped-def]
         trig = ctx.triggered_id
         if not isinstance(trig, dict) or not ctx.triggered or ctx.triggered[0].get("value") is None:
             return no_update, no_update
@@ -592,7 +848,7 @@ def register_callbacks(app, payload_id: Any, case_id: str) -> None:  # type: ign
             "grid": pick(grids, 5),
         }.get(kind)
         extra = pick(names, 6) if kind == "add" else None
-        new, msg = edit(payload, case or "base", kind, key, value, extra)
+        new, msg = edit(payload, case or "base", kind, key, value, extra, scope or "case")
         if new is None:
             return no_update, msg or no_update
         return json.dumps(new, indent=2, default=str), msg

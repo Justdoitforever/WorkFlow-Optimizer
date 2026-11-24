@@ -98,10 +98,12 @@ def _clip(v: float, lo: float, hi: float) -> float:
 # driver -> (fallback, lo, hi, history key: avg3 | last)
 DEFAULTS: dict[str, tuple[float, float, float, str]] = {
     "gross_margin": (0.40, 0.0, 0.95, "avg3"),
-    "opex_pct": (0.20, 0.0, 0.9, "avg3"),
-    "rd_pct": (0.10, 0.0, 0.6, "avg3"),
-    "sga_pct": (0.10, 0.0, 0.6, "avg3"),
-    "other_opex_pct": (0.0, -0.2, 0.5, "avg3"),
+    # operating costs / revenue: the last year is the run-rate a broker starts from (operating leverage
+    # moves these steadily; a 3-year average puts back costs the company has already grown out of)
+    "opex_pct": (0.20, 0.0, 0.9, "last"),
+    "rd_pct": (0.10, 0.0, 0.6, "last"),
+    "sga_pct": (0.10, 0.0, 0.6, "last"),
+    "other_opex_pct": (0.0, -0.2, 0.5, "last"),
     "ebit_margin": (0.10, -0.5, 0.8, "avg3"),
     "sbc_pct": (0.0, 0.0, 0.4, "avg3"),
     "tax_rate": (0.21, 0.0, 0.35, "avg3"),
