@@ -333,6 +333,10 @@ def view(payload: dict[str, Any], case: str) -> html.Div:
                 className="erw-hint d-block",
             ),
         ]
+    else:
+        # a company with no adjustments (GAAP only) still gets the grid, hidden: the edit callback takes the
+        # switch, the tax box and the grid together, and Dash raises when only some of them are on the page
+        parts.append(html.Div(dash_table.DataTable(id=GRID, data=[], columns=[]), style={"display": "none"}))
     parts.append(html.Div(id=STREET, className="mt-3"))
     hv = history_view(cfg)
     if hv:

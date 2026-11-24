@@ -306,3 +306,27 @@ def test_tab_renders_and_edits() -> None:
     assert "EPS ($), non-GAAP" in cmp and "Street 24.46" in cmp and "Street 18.34" in cmp
     assert "1 Street figure(s) do not say" in cmp
     assert "No non-GAAP reconciliation yet" in str(panel.view({"schedules": {}}, "base"))
+
+
+def _ids(component) -> set[str]:  # type: ignore[no-untyped-def]
+    out = {component.id} if isinstance(getattr(component, "id", None), str) else set()
+    kids = getattr(component, "children", None)
+    for c in kids if isinstance(kids, list) else [kids] if kids is not None else []:
+        out |= _ids(c)
+    return out
+
+
+def test_gaap_only_company_still_renders_every_input_of_the_edit_callback() -> None:
+    """Dress rehearsal 2 (JPM, GAAP only): the tab showed the switch and the tax box but no grid, and Dash
+    raised "A nonexistent object was used in an Input" (fc-ng-grid) on every page of the run."""
+    from app.components import non_gaap_panel as panel
+
+    gaap_only = {
+        "status": "none",
+        "use": False,
+        "street": {"basis": "gaap"},
+        "note": "GAAP only.",
+        "lines": [],
+    }
+    ids = _ids(panel.view({"schedules": {"base": {"periods": ["FY2026E"]}, "non_gaap": gaap_only}}, "base"))
+    assert {panel.GRID, panel.USE, panel.TAX} <= ids
