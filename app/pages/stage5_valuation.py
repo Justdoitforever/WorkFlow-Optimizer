@@ -42,6 +42,7 @@ from erw.engine import consensus as cons
 from erw.engine import discount as disc
 from erw.engine import methods as mt
 from erw.engine import valuation as val
+from erw.services.scorecard import dcf_used, target_case_value
 
 STAGE = StageId.VALUATION
 P = "val"
@@ -808,6 +809,47 @@ def wacc_table(payload: dict[str, Any]) -> Any:
     )
 
 
+# Rate inputs that feed only the DCF (the WACC and the exit value): hidden when the method choice leaves the
+# DCF out, as for a bank valued on book and the cost of equity (dress rehearsal 2, gap 9).
+DCF_ONLY_RATES = ("cost_of_debt", "tax_rate", "target_debt_weight", "exit_multiple")
+DCF_ONLY_SENS = ("wacc_x_terminal_growth", "exit_multiple_x_wacc")
+
+
+def method_choice(payload: dict[str, Any]) -> dict[str, Any]:
+    """The method choice in use: the calculated one, else the one in the inputs."""
+    return payload.get("method_choice") or (payload.get("inputs") or {}).get("method") or {}
+
+
+def dcf_applies(payload: dict[str, Any]) -> bool:
+    return dcf_used({"method_choice": method_choice(payload)})
+
+
+def dcf_note(payload: dict[str, Any]) -> Any:
+    """Why the DCF controls are hidden and what values the shares instead; None when the DCF applies."""
+    if dcf_applies(payload):
+        return None
+    choice = method_choice(payload)
+    why = next(
+        (str(e.get("reason") or "") for e in choice.get("excluded") or [] if e.get("method") == "dcf"), ""
+    )
+    used = [str(choice.get("label") or "")] + [
+        f"{c.get('label')} (cross-check)" for c in choice.get("cross_checks") or [] if c.get("label")
+    ]
+    return html.Div(
+        [
+            html.I(className="bi bi-info-circle"),
+            html.Span(
+                f"The method choice leaves the DCF out{': ' + why.rstrip('.') if why else ''}. "
+                "The cost of debt, its tax shield, the target debt weight and the exit multiple feed no "
+                "method used, so they are hidden, with the WACC, the DCF detail and the reverse DCF. "
+                f"What values the shares: {', '.join(u for u in used if u) or 'the chosen method'}; the "
+                "cost of equity (risk-free rate, equity risk premium, beta) and terminal growth set it."
+            ),
+        ],
+        className="erw-plan-note mb-2",
+    )
+
+
 def results(payload: dict[str, Any], case: str = "base") -> Any:
     res = payload.get("results") or {}
     if not res:
@@ -827,6 +869,18 @@ def results(payload: dict[str, Any], case: str = "base") -> Any:
     cases = res.get("cases") or {}
     wb = payload.get("wacc_build") or {}
     pt = payload.get("price_target") or {}
+    dcf = dcf_applies(payload)
+    # without a DCF the cases are the target's bull and bear values, not DCF blends
+    case_tiles = [
+        _tile(
+            f"{c.capitalize()} case",
+            _money(v),
+            _pct(v / price - 1) if price and v else "",
+            v / price - 1 if price and v else None,
+        )
+        for c in CASES
+        if c in cases and (v := target_case_value(payload, c)) is not None
+    ]
     pt_tile = (
         [
             _tile(
@@ -847,7 +901,10 @@ def results(payload: dict[str, Any], case: str = "base") -> Any:
                 _money(weighted),
                 f"{_pct(res.get('upside'))} vs price {_money(price)}" if price else "no share price",
                 res.get("upside"),
-            ),
+            )
+            if dcf
+            else None,
+            *(case_tiles if not dcf else []),
             *[
                 _tile(
                     f"{c.capitalize()} case",
@@ -860,9 +917,15 @@ def results(payload: dict[str, Any], case: str = "base") -> Any:
                     else None,
                 )
                 for c in CASES
-                if c in cases
+                if c in cases and dcf
             ],
-            _tile("WACC", f"{wb.get('wacc', 0):.1%}", f"terminal {wb.get('terminal_wacc', 0):.1%}"),
+            _tile("WACC", f"{wb.get('wacc', 0):.1%}", f"terminal {wb.get('terminal_wacc', 0):.1%}")
+            if dcf
+            else _tile(
+                "Cost of equity",
+                f"{wb.get('cost_of_equity', 0):.1%}",
+                f"terminal {wb.get('terminal_cost_of_equity', wb.get('cost_of_equity', 0)):.1%}",
+            ),
         ],
         className="erw-stats",
     )
@@ -933,9 +996,9 @@ def results(payload: dict[str, Any], case: str = "base") -> Any:
                     tab_id=k,
                 )
                 for k, s in sens.items()
-                if s.get("grid")
+                if s.get("grid") and (dcf or k not in DCF_ONLY_SENS)
             ],
-            active_tab=next(iter(sens), None),
+            active_tab=next((k for k in sens if dcf or k not in DCF_ONLY_SENS), None),
         )
         if sens
         else html.P("No sensitivities.", className="erw-muted")
@@ -1009,6 +1072,7 @@ def results(payload: dict[str, Any], case: str = "base") -> Any:
                 "Dot = base case, whisker = downside to upside; dashed line = share price.",
             ),
             _section("Value by method and case", "bi-table", [_methods_table(payload), _comps_view(payload)]),
+            dcf_note(payload),
             _section(
                 "DCF detail",
                 "bi-calculator",
@@ -1024,7 +1088,9 @@ def results(payload: dict[str, Any], case: str = "base") -> Any:
                     ),
                     html.Div(dcf_table(payload, case), id=f"{P}-dcf"),
                 ],
-            ),
+            )
+            if dcf
+            else None,
             _section(
                 "Sensitivities",
                 "bi-grid-3x3",
@@ -1037,8 +1103,12 @@ def results(payload: dict[str, Any], case: str = "base") -> Any:
                 "bi-percent",
                 [wacc_table(payload)],
                 "Each input with its type and source; derived rates below.",
-            ),
-            _section("Reverse DCF: what the price implies", "bi-arrow-left-right", [rev_view]),
+            )
+            if dcf
+            else None,
+            _section("Reverse DCF: what the price implies", "bi-arrow-left-right", [rev_view])
+            if dcf
+            else None,
             _section("Value bridge vs the previous valuation", "bi-signpost-split", [bridge_view]),
             _section(
                 "Checks",
@@ -1578,6 +1648,7 @@ def work_area() -> html.Div:
                             dbc.Col(
                                 [html.Label("DCF, perpetuity", className="erw-label"), _num_input("w-perp")],
                                 md=3,
+                                id=f"{P}-w-perp-col",
                             ),
                             dbc.Col(
                                 [
@@ -1585,6 +1656,7 @@ def work_area() -> html.Div:
                                     _num_input("w-exit"),
                                 ],
                                 md=3,
+                                id=f"{P}-w-exit-col",
                             ),
                             dbc.Col(
                                 [
@@ -2164,8 +2236,15 @@ def _rate_row(spec: disc.InputSpec) -> html.Div:
                 className="erw-in-controls",
             ),
         ],
+        id={"type": f"{P}-rate-row", "key": spec.key},
         className="erw-in-row",
     )
+
+
+def rate_row_styles(payload: dict[str, Any], keys: list[str]) -> list[dict[str, str] | None]:
+    """Each rate row's style, in ``keys`` order: the DCF-only inputs hidden when the DCF does not apply."""
+    hide = not dcf_applies(payload)
+    return [{"display": "none"} if hide and k in DCF_ONLY_RATES else None for k in keys]
 
 
 def rates_panel() -> html.Div:
@@ -2198,6 +2277,7 @@ def rates_panel() -> html.Div:
                 [html.Span("Street WACC", className="erw-label me-2"), street_chip.chip(P, "wacc")],
                 className="erw-in-head mb-1",
             ),
+            html.Div(id=f"{P}-dcf-note"),
             html.Div(id=f"{P}-rate-readout", className="erw-in-readout"),
             html.Div(groups, className="erw-in-groups"),
         ],
@@ -2233,11 +2313,29 @@ def _rate_inputs(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return inputs
 
 
-def rate_readout(rows: list[dict[str, Any]]) -> list[Any]:
-    """Cost of equity, after-tax cost of debt, WACC and terminal WACC from the table rows."""
+def rate_readout(rows: list[dict[str, Any]], dcf: bool = True) -> list[Any]:
+    """Cost of equity, after-tax cost of debt, WACC and terminal WACC from the table rows. ``dcf``: False
+    when the method choice leaves the DCF out; then only the cost of equity and terminal growth."""
     inputs = _rate_inputs(rows)
     rates = disc.rates(inputs)
     g, tw = rates.get("terminal_growth"), rates.get("terminal_wacc")
+    if not dcf:
+        ke = rates["cost_of_equity"]
+        tiles_ke = [
+            ("Cost of equity", ke, "risk-free + beta x ERP + premium"),
+            ("Terminal growth", g, "must stay below the cost of equity"),
+        ]
+        return [
+            html.Div(
+                [
+                    html.Div(t, className="erw-label"),
+                    html.Div("-" if v is None else f"{v:.2%}", className="erw-stat-value"),
+                    html.Div(n, className="erw-stat-sub"),
+                ],
+                className="erw-stat",
+            )
+            for t, v, n in tiles_ke
+        ]
     weight = (inputs.get("target_debt_weight") or {}).get("value")
     if weight is not None:
         weight_note = f"debt weight {weight:.0%} (target)"
@@ -2609,6 +2707,10 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Output(f"{P}-industry-wrap", "style"),
         Output(f"{P}-sotp-wrap", "style"),
         Output(f"{P}-dilution", "children"),
+        Output({"type": f"{P}-rate-row", "key": ALL}, "style"),
+        Output(f"{P}-dcf-note", "children"),
+        Output(f"{P}-w-perp-col", "style"),
+        Output(f"{P}-w-exit-col", "style"),
         Input(payload_id, "value"),
     )
     def _method(payload_text):  # type: ignore[no-untyped-def]
@@ -2616,12 +2718,18 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         choice = (payload.get("inputs") or {}).get("method") or {}
         hide = {"display": "none"}
         sotp = any(c.get("method") == "sotp" for c in choice.get("cross_checks") or [])
+        keys = [o["id"]["key"] for o in ctx.outputs_list[5]]
+        no_dcf = hide if not dcf_applies(payload) else None
         return (
             method_view(choice),
             target_evidence(payload),
             None if choice.get("industry_inputs") else hide,
             None if sotp else hide,
             dilution_view(payload.get("inputs") or {}),
+            rate_row_styles(payload, keys),
+            dcf_note(payload),
+            no_dcf,
+            no_dcf,
         )
 
     @app.callback(
@@ -2758,9 +2866,10 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Input({"type": SL, "key": ALL}, "value"),
         Input({"type": BX, "key": ALL}, "value"),
         Input(f"{P}-rates", "data"),
+        State(payload_id, "value"),
         prevent_initial_call=True,
     )
-    def _rates_sync(sliders, boxes, rows):  # type: ignore[no-untyped-def]
+    def _rates_sync(sliders, boxes, rows, payload_text):  # type: ignore[no-untyped-def]
         """Sliders, boxes and the rates table stay equal; whichever changed wins."""
         trig = ctx.triggered_id
         if isinstance(trig, dict) and trig.get("key") in RATE_KEYS:
@@ -2772,7 +2881,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
                 return no_update, no_update, no_update, no_update
             rows = set_rate(rows, key, shown)
         values = rate_values(rows)
-        return values, values, rows, rate_readout(rows)
+        return values, values, rows, rate_readout(rows, dcf_applies(load(payload_text)))
 
     @app.callback(
         Output({"type": f"{P}-street", "key": ALL}, "children"),

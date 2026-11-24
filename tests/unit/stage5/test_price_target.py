@@ -257,3 +257,38 @@ def test_scenarios_name_the_drivers_and_weight_the_targets():
     from app.pages import stage5_valuation as page
 
     assert "Bull" in str(page.scenarios_view(out))
+
+
+def test_bank_page_hides_dcf_controls_and_says_what_applies():
+    """Dress rehearsal 2, gap 9: Stage 5 showed the WACC, cost-of-debt and exit-multiple controls, the DCF
+    detail and the reverse DCF for a bank whose method choice leaves the DCF out."""
+    import json
+
+    from app.pages import stage5_valuation as page
+
+    def dump(c):
+        return json.dumps(c, default=lambda o: o.to_plotly_json() if hasattr(o, "to_plotly_json") else str(o))
+
+    fcst = forecast()
+    choice = mt.choose(mt.Facts(sic="6021", net_income=110.0, revenue=1000.0)).as_dict()
+    bank = {
+        "inputs": {"method": choice},
+        **v.compute(fcst, {**INPUTS, "method": choice, "target": {"multiple": 1.5}}),
+    }
+    assert not page.dcf_applies(bank)
+    keys = page.RATE_KEYS
+    styles = dict(zip(keys, page.rate_row_styles(bank, keys), strict=True))
+    assert styles["cost_of_debt"] == {"display": "none"} and styles["exit_multiple"] == {"display": "none"}
+    assert styles["beta"] is None and styles["terminal_growth"] is None  # the cost of equity still applies
+    note = dump(page.dcf_note(bank))
+    assert "leaves the DCF out" in note and "cost of equity" in note and choice["label"] in note
+    shown = dump(page.results(bank))
+    for title in ("DCF detail", "Discount rate (WACC build)", "Reverse DCF: what the price implies"):
+        assert f'"{title}"' not in shown  # section titles
+    assert "Cost of equity" in shown and "DCF probability-weighted" not in shown
+    assert "WACC" not in dump(page.rate_readout([], dcf=False))
+    # a business valued with a DCF keeps all of it
+    plain = v.compute(fcst, {**INPUTS, "method": mt.choose(mt.Facts(sic="5331")).as_dict()})
+    assert page.dcf_applies(plain) and page.dcf_note(plain) is None
+    assert set(page.rate_row_styles(plain, keys)) == {None}
+    assert '"DCF detail"' in dump(page.results(plain))
