@@ -275,3 +275,18 @@ def test_expected_return_is_measured_to_the_price_target_when_one_is_set():
         scorecard.weighted_value(old, fcst) / scorecard.share_price(old) - 1
     )
     assert scorecard.expected_basis(old) == "probability-weighted value"
+
+
+def test_stage5_summary_for_a_bank_quotes_the_targets_cases_not_the_dcf():
+    """Dress rehearsal 2 (JPM): the Stage 5 key-question answer said "DCF cross-check: probability-weighted
+    value $530.78" for a bank whose method choice leaves the DCF out."""
+    from erw.agents.stage6_view import stage_summary
+
+    fcst = forecast()
+    bank = mt.choose(mt.Facts(sic="6021", net_income=110.0, revenue=1000.0)).as_dict()
+    val = v.compute(fcst, {**INPUTS, "method": bank, "target": {"multiple": 1.5, "up": 1.8, "down": 1.2}})
+    text, _ = stage_summary(5, {"valuation": val, "forecast": fcst})
+    assert "DCF" not in text and text.startswith("Price target") and "Cases on the same method" in text
+    plain = mt.choose(mt.Facts(sic="3674", net_income=110.0, revenue=1000.0)).as_dict()
+    val = v.compute(fcst, {**INPUTS, "method": plain, "target": {"multiple": 20.0}})
+    assert "DCF cross-check" in stage_summary(5, {"valuation": val, "forecast": fcst})[0]

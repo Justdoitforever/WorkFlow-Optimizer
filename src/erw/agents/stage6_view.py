@@ -87,13 +87,20 @@ def stage_summary(stage: int, inh: dict[str, Any]) -> tuple[str, ClaimType]:
             f"Probability-weighted value {_money(v['weighted'])} per share vs a {_money(v['price'])} price "
             f"({_pct(v['upside'])}); cases: {cases or 'n/a'}."
         )
+        val = inh.get(StageId.VALUATION.key) or {}
+        dcf = sc.dcf_used(val)
         if v["target"] is not None:
-            text = (
+            head = (
                 f"Price target {_money(v['target'])} ({v['target_label'] or 'primary method'}) vs a "
-                f"{_money(v['price'])} price ({_pct(v['target_upside'])}). DCF cross-check: "
-                + text[0].lower()
-            ) + text[1:]
-        if v["rdcf_growth"] is not None:
+                f"{_money(v['price'])} price ({_pct(v['target_upside'])})."
+            )
+            if dcf:
+                text = f"{head} DCF cross-check: " + text[0].lower() + text[1:]
+            else:  # the DCF was left out (a bank): the target's own cases, not DCF values
+                tc = {c: sc.target_case_value(val, c) for c in ("base", "upside", "downside")}
+                cases = ", ".join(f"{c} {_money(x)}" for c, x in tc.items() if x is not None)
+                text = f"{head} Cases on the same method: {cases or 'n/a'}."
+        if v["rdcf_growth"] is not None and dcf:
             text += f" The reverse DCF implies first-year growth of {v['rdcf_growth']:.1%}."
         return text, ClaimType.ANALYST_ASSUMPTION
     if stage == 4:
