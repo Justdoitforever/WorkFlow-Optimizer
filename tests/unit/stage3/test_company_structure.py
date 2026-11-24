@@ -449,3 +449,13 @@ def test_verify_skips_dimensional_lines_but_checks_filed_kpis():
         ),
     }
     assert not check_fact(rpo, COMPANYFACTS).detail.startswith("segment figure")
+
+
+def test_footing_leaves_totals_the_filing_defines_to_the_subtotal_checks():
+    def fact(item, v):
+        return {"line_item": item, "period": "FY 2025-01-01..2025-12-31", "value": v, "status": "approved"}
+
+    rows = [fact("pretax_income", 110.0), fact("income_tax", 20.0), fact("net_income", 80.0)]
+    assert [g.check for g in gaps.footing(rows, [])] == ["net_income"]
+    filed = [{"line_id": "income_tax", "calc_parent": "net_income", "weight": -1.0}]
+    assert gaps.footing(rows, filed) == []  # subtotal_gaps raises it once, with the filing's lines

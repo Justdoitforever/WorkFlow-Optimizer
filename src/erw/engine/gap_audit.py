@@ -164,9 +164,21 @@ def footing(
     rows: list[dict[str, Any]], lines: list[dict[str, Any]] | None = None, tolerance: float = 0.005
 ) -> list[FootingGap]:
     """Income-statement checks per fiscal year on the run's facts ($ millions). ``lines``: the run's line
-    edits; interest expense placed under other income is part of it, not counted again."""
+    edits; interest expense placed under other income is part of it, not counted again. A total the
+    company's calculation linkbase defines (a line has it as ``calc_parent``) is checked by
+    ``subtotal_gaps`` with the filing's own lines, so it is not raised here a second time."""
     years = _annual(rows)
     gaps: list[FootingGap] = []
+    by_filing = {
+        str(p)
+        for ln in lines or []
+        if ln.get("status", "approved") != "rejected"
+        for p in [
+            ln.get("calc_parent"),
+            *[a.get("parent") for a in ln.get("calc_alt") or [] if isinstance(a, dict)],
+        ]
+        if p
+    }
     inside = any(
         ln.get("line_id") == "interest_expense"
         and "other_income" in (ln.get("parent"), ln.get("calc_parent"))
@@ -257,7 +269,8 @@ def footing(
                 years=[_year(p) for p in bad],
             )
         )
-    return gaps
+    total_of = {"gross_profit": "gross_profit", "pretax": "pretax_income", "net_income": "net_income"}
+    return [g for g in gaps if total_of[g.check] not in by_filing]
 
 
 # ------------------------------------------------------------------ coverage
