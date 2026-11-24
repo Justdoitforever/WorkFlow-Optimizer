@@ -1059,13 +1059,15 @@ def _x(v: Any, unit: str = "x") -> str:
 def scenarios_view(payload: dict[str, Any]) -> Any:
     sc = payload.get("scenarios") or {}
     cases = sc.get("cases") or {}
+    # no DCF column when the method choice leaves the DCF out (a bank): the engine then stores none
+    dcf_col = any(c.get("dcf") is not None for c in cases.values())
     head = html.Thead(
         html.Tr(
             [
                 html.Th("Case"),
                 html.Th("Probability", className="erw-num"),
                 html.Th("Price target", className="erw-num"),
-                html.Th("DCF", className="erw-num"),
+                html.Th("DCF", className="erw-num") if dcf_col else None,
                 html.Th("vs price", className="erw-num"),
                 html.Th("What drives it"),
             ]
@@ -1077,7 +1079,7 @@ def scenarios_view(payload: dict[str, Any]) -> Any:
                 html.Td(c["name"]),
                 html.Td(f"{c['probability']:.0%}", className="erw-num"),
                 html.Td(_money(c.get("target")), className="erw-num"),
-                html.Td(_money(c.get("dcf")), className="erw-num"),
+                html.Td(_money(c.get("dcf")), className="erw-num") if dcf_col else None,
                 html.Td(_pct(c.get("vs_price")), className="erw-num"),
                 html.Td(c.get("summary", "")),
             ]
@@ -1090,7 +1092,7 @@ def scenarios_view(payload: dict[str, Any]) -> Any:
                 html.Td("Probability-weighted"),
                 html.Td(f"{sc.get('probabilities_sum') or 0:.0%}", className="erw-num"),
                 html.Td(_money(sc.get("expected_target")), className="erw-num"),
-                html.Td(_money(sc.get("expected_dcf")), className="erw-num"),
+                html.Td(_money(sc.get("expected_dcf")), className="erw-num") if dcf_col else None,
                 html.Td(),
                 html.Td(
                     f"Skew: bull upside is {sc['skew']:.1f}x the bear downside."

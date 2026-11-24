@@ -51,6 +51,7 @@ MULTIPLES = {
     "pe": ("P / E", "net_income"),
 }
 WACC_KEYS = ("risk_free", "erp", "beta", "terminal_beta", "cost_of_debt", "tax_rate")
+EQUITY_KEYS = ("risk_free", "erp", "beta", "terminal_beta")  # the cost of equity, with or without a DCF
 OPTIONAL_RATE_KEYS = ("size_premium", "target_debt_weight")
 # discount-rate and terminal inputs. Stage 5 owns them; older Stage 4 forecasts may still carry them in
 # ``discount_inputs``, which ``merge_inputs`` layers under Stage 5's own inputs
@@ -802,13 +803,17 @@ def forecast_driver(forecast: dict[str, Any], driver: str, case: str = "base") -
 
 
 def consistency_checks(
-    inp: dict[str, Any], forecast: dict[str, Any], ov: dict[str, str]
+    inp: dict[str, Any], forecast: dict[str, Any], ov: dict[str, str], dcf_applies: bool = True
 ) -> list[dict[str, Any]]:
-    """Valuation inputs against the forecast they value (skipped for hand-built forecasts)."""
+    """Valuation inputs against the forecast they value (skipped for hand-built forecasts).
+
+    The cost of debt only feeds the WACC, so it is not checked when the method choice excludes an
+    unlevered DCF (a bank: deposits and debt are its raw material, valued on book and the cost of equity).
+    """
     out = []
     debt_rate = forecast_driver(forecast, "debt_rate")
     kd = _num(inp.get("cost_of_debt"))
-    if debt_rate and kd is not None:
+    if debt_rate and kd is not None and dcf_applies:
         gap = abs(kd - debt_rate[0])
         out.append(
             _check(
@@ -947,7 +952,7 @@ def checks(result: dict[str, Any], inp: dict[str, Any], forecast: dict[str, Any]
             ov,
         )
     )
-    out += consistency_checks(inp, forecast, ov)
+    out += consistency_checks(inp, forecast, ov, dcf_applies)
     total = sum(_num(v) or 0.0 for v in (inp.get("method_weights") or {}).values())
     out.append(
         _check("Method weights sum to 100%", abs(total - 1) < 1e-6, f"Weights sum to {total:.0%}.", ov)
@@ -977,9 +982,14 @@ def checks(result: dict[str, Any], inp: dict[str, Any], forecast: dict[str, Any]
             ov,
         )
     )
+    # without a DCF only the cost of equity and terminal growth value the shares (justified P/B, residual
+    # income): the cost of debt, the debt shield's tax rate and the exit multiple feed nothing
+    needed = (
+        (*WACC_KEYS, "terminal_growth", "exit_multiple") if dcf_applies else (*EQUITY_KEYS, "terminal_growth")
+    )
     unsourced = [
         k
-        for k in (*WACC_KEYS, "terminal_growth", "exit_multiple")
+        for k in needed
         if not str((inp.get(k) or {}).get("source", "")).strip()
         or str((inp.get(k) or {}).get("source", "")).startswith(DEFAULT_SOURCE_PREFIX)
     ]
@@ -1441,7 +1451,14 @@ def compute(
         payload["football_field"] += method_rows(pt)
     if inp.get("method"):
         payload["method_choice"] = inp["method"]
-    scen = sc.build(forecast, result["cases"], result["case_weights"], pt or None, price)
+    scen = sc.build(
+        forecast,
+        result["cases"],
+        result["case_weights"],
+        pt or None,
+        price,
+        mt.applies(inp.get("method"), "dcf"),
+    )
     if scen:
         payload["scenarios"] = scen
     if result["cases"].get("base"):

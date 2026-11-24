@@ -153,6 +153,37 @@ def test_bank_excludes_dcf_checks_and_values_on_book():
     assert ri["value"] and ri["value"] > 0
 
 
+def test_bank_gate_ignores_inputs_only_a_dcf_uses():
+    """Dress rehearsal 2 (JPM): a bank valued on P/B was blocked by the cost-of-debt check and by the exit
+    multiple and debt-shield tax rate still on defaults, though no method it uses reads them."""
+    fcst = forecast()
+    choice = mt.choose(mt.Facts(sic="6021", net_income=110.0, revenue=1000.0)).as_dict()
+    unsourced = {
+        k: {"value": INPUTS[k]["value"], "source": "Default: x"} for k in ("tax_rate", "exit_multiple")
+    }
+    far = {"cost_of_debt": {"value": 0.30, "source": "Default: x"}}  # far from the forecast's debt rate
+    bank = v.compute(fcst, {**INPUTS, **unsourced, **far, "method": choice, "target": {"multiple": 1.5}})
+    by = {c["name"]: c["status"] for c in bank["checks"]}
+    assert by["Every discount-rate and terminal input has its own source"] == "pass"
+    assert not any(n.startswith("Cost of debt within") for n in by)
+    # and the scenario table shows no DCF value for it
+    scen = bank["scenarios"]
+    assert all(c["dcf"] is None for c in scen["cases"].values()) and scen["expected_dcf"] is None
+    assert all(c["target"] for c in scen["cases"].values())
+    # the cost of equity still needs its sources: it sets the justified P/B
+    beta = {"beta": {"value": 1.2, "source": "Default: x"}}
+    bank = v.compute(fcst, {**INPUTS, **beta, "method": choice, "target": {"multiple": 1.5}})
+    assert {c["name"]: c["status"] for c in bank["checks"]}[
+        "Every discount-rate and terminal input has its own source"
+    ] == "fail"
+    # a business valued with a DCF keeps both checks
+    plain = {c["name"]: c["status"] for c in v.compute(fcst, {**INPUTS, **unsourced, **far})["checks"]}
+    assert plain["Every discount-rate and terminal input has its own source"] == "fail"
+    assert any(n.startswith("Cost of debt within") for n in plain)
+    with_dcf = v.compute(fcst, {**INPUTS, "method": mt.choose(mt.Facts(sic="5331")).as_dict()})
+    assert all(c["dcf"] for c in with_dcf["scenarios"]["cases"].values())
+
+
 def test_old_payload_without_method_is_unchanged():
     fcst = forecast()
     out = v.compute(fcst, copy.deepcopy(INPUTS))

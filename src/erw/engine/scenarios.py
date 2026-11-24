@@ -141,9 +141,11 @@ def build(
     case_weights: dict[str, float],
     price_target: dict[str, Any] | None,
     price: float | None,
+    dcf_applies: bool = True,
 ) -> dict[str, Any]:
     """{cases: {case: {name, probability, target, dcf, drivers, summary}}, expected_target, expected_dcf,
-    skew}. Empty without at least two cases."""
+    skew}. Empty without at least two cases. ``dcf`` is None for every case when the method choice excludes
+    an unlevered DCF (a bank): the engine still computes one, but it values nothing the business has."""
     if len(cases) < 2:
         return {}
     pt_cases = (price_target or {}).get("cases") or {}
@@ -153,7 +155,7 @@ def build(
     ]:
         drivers = [] if case == "base" else named_drivers(forecast, case)
         target = (pt_cases.get(case) or {}).get("target")
-        dcf = (cases.get(case) or {}).get("blended")
+        dcf = (cases.get(case) or {}).get("blended") if dcf_applies else None
         val = target if target is not None else dcf
         out_cases[case] = {
             "name": CASE_NAMES.get(case, case.capitalize()),
