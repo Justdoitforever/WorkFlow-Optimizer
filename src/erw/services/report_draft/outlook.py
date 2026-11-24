@@ -25,6 +25,7 @@ from erw.services.report_draft.writer import (
     CONSENSUS,
     FACT,
     GUIDANCE,
+    SOURCE,
     Writer,
     join_names,
     money,
@@ -223,7 +224,7 @@ def kpi_table(c: Ctx, w: Writer) -> bool:
         rows,
         "KPI values are those the company reported, approved in Stage 3; forecasts are the approved Stage 4 "
         "base case of the build each KPI drives",
-        FACT,
+        SOURCE,
         c.r(3, 4),
     )
     return True
@@ -351,7 +352,7 @@ def _quarters(c: Ctx, w: Writer) -> None:
         "Our quarters split the approved Stage 4 base-case revenue by "
         f"{sp(qt.seasonality) or 'the last full year'}; guidance is what Stage 4 accepted; the Street is the "
         "median of each broker's latest uploaded note",
-        ASSUMPTION,
+        SOURCE,
         c.r(4),
     )
     nxt = qt.rows[0] if qt.rows else None

@@ -41,6 +41,7 @@ from erw.services.report_draft.writer import (
     FACT,
     GUIDANCE,
     JUDGMENT,
+    SOURCE,
     Writer,
     fragment_url,
     join_names,
@@ -909,7 +910,7 @@ def estimates(c: Ctx, full: bool = False) -> Writer:
             rows,
             "History is from the approved Stage 3 (company filings); estimates are the approved Stage 4 "
             "base case",
-            FACT,
+            SOURCE,
             c.r(3, 4),
         )
     cg, span = f.cagr("revenue")
@@ -995,7 +996,7 @@ def estimates(c: Ctx, full: bool = False) -> Writer:
             kp,
             "KPI values are those the company reported in the uploaded documents and filings (approved in "
             "Stage 3)",
-            FACT,
+            SOURCE,
             c.r(2, 3),
         )
     outlook.near_term(c, w)

@@ -274,7 +274,7 @@ def test_near_term_outlook_year_to_date_guidance_and_street():
     )
     g = _claims(est, "Company guidance of $400m to $420m for Q4 FY26")[0]
     assert g["claim_type"] == GUIDANCE and "$1,600m to $1,620m" in g["text"] and "within" in g["text"]
-    assert "| Q4 FY26 | 410 | 400 to 420 | +0.0% | 410 (2) | +0.0% |" in est.body
+    assert "| Q4 FY26E | 410 | 400 to 420 | 0.0% | 410 (2) | 0.0% |" in est.body
     # EPS by basis: never pooled; a figure with no stated basis is labelled so
     head = next(line for line in est.body.splitlines() if line.startswith("| Quarter"))
     assert "Street EPS, GAAP ($)" in head and "Street EPS, non-GAAP ($)" in head
@@ -296,7 +296,7 @@ def test_kpi_and_quarterly_exhibits_for_the_software_company():
     assert not k.missing and list(k.fig.data[0].x) == ["Q2 FY26", "Q3 FY26", "FY26E", "FY27E", "FY28E"]
     assert list(k.fig.data[0].y) == [1600.0, 1650.0, 1700.0, 1800.0, 1900.0]
     q = catalog.build("quarterly_estimates", data)
-    assert not q.missing and q.table[1][:2] == ["Q4 FY26", "410"]
+    assert not q.missing and q.table[1][:2] == ["Q4 FY26E", "410"]
     assert "in line with" in q.takeaway
 
 

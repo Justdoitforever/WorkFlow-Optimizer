@@ -409,3 +409,19 @@ def test_thesis_breaks_skip_a_year_that_is_mostly_reported():
     breaks = _draft(inh).fields["thesis_breaks"]
     assert not any("FY26E" in t for t in breaks)
     assert any("FY27E revenue growth" in t for t in breaks)
+
+
+def test_no_negative_zero_and_source_lines_are_not_labelled_facts():
+    """Dress rehearsal 2 scores table: "-0.0%" against the brokers, and sentences about where a table's
+    figures come from were labelled reported fact."""
+    from erw.exhibits.outlook import signed_pct
+    from erw.services.report_draft.writer import SOURCE, pct, pts
+
+    assert pct(-0.0001, 1, sign=True) == "+0.0%" and pct(-0.0001) == "0.0%" and pts(-0.0002) == "+0.0 pts"
+    assert pct(-0.016, 1, sign=True) == "-1.6%" and signed_pct(-0.00004) == "0.0%"
+    assert signed_pct(0.012) == "+1.2%"
+    w = Writer().table([["a", "b"], ["1", "2"]], "History is from the approved Stage 3", SOURCE, ["stage3:x"])
+    assert w.claims == [] and "_Source: History is from the approved Stage 3._" in w.body()
+    d = _draft(industrial())
+    for s in d.sections:
+        assert not [c for c in s.claims if c["text"].startswith(("History is from", "KPI values are"))]

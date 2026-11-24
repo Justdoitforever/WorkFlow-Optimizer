@@ -1576,7 +1576,7 @@ def _cons_build(d: ReportData, o: dict[str, Any]) -> Built:
                 f"{eps['median']:,.2f}",
                 f"{eps['low']:,.2f}-{eps['high']:,.2f}",
                 str(eps["n"]),
-                f"{gap * 100:+.1f}%" if gap is not None else "-",
+                _signed_pct(gap) if gap is not None else "-",
                 "Uploaded broker reports",
             ]
         )
@@ -2634,3 +2634,9 @@ def build(key: str, d: ReportData, options: dict[str, Any] | None = None) -> Bui
         return c.build(d, options or {})
     except Exception as e:  # noqa: BLE001
         return Built(missing=f"Could not build this exhibit: {type(e).__name__}: {e}")
+
+
+def _signed_pct(v: float) -> str:
+    from erw.exhibits import outlook as ol  # late, as in the quarter exhibit
+
+    return ol.signed_pct(v)

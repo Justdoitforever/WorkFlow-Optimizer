@@ -28,6 +28,10 @@ CONSENSUS = ClaimType.CONSENSUS.value
 GUIDANCE = ClaimType.GUIDANCE.value
 ASSUMPTION = ClaimType.ANALYST_ASSUMPTION.value
 JUDGMENT = ClaimType.ANALYST_JUDGMENT.value
+# A table caption that says where its figures come from ("History is from the approved Stage 3 ..."): not a
+# claim about the company, so it is shown as a source line and carries no label (dress rehearsal 2: such
+# sentences were labelled reported fact).
+SOURCE = "source"
 
 
 @dataclass
@@ -105,7 +109,11 @@ class Writer:
         lines = ["| " + " | ".join(rows[0]) + " |", "|" + "---|" * width]
         lines += ["| " + " | ".join((r + [""] * width)[:width]) + " |" for r in rows[1:]]
         self.blocks.append("\n".join(lines))
-        if caption:
+        if caption and kind == SOURCE:
+            text = clean(caption)
+            if text:
+                self.blocks.append(f"_Source: {_stop(text)}_")
+        elif caption:
             self.say(caption, kind, refs, urls, docs)
             self.end()
         return self
@@ -197,15 +205,21 @@ def musd(v: float | None) -> str:
     return f"${v:,.0f}m"
 
 
+def _no_negative_zero(v: float, dp: int) -> float:
+    """0.0 for a value that rounds to zero, so a tiny negative does not print as "-0.0%"."""
+    return 0.0 if round(v, dp) == 0 else v
+
+
 def pct(v: float | None, dp: int = 1, sign: bool = False) -> str:
     if not isinstance(v, (int, float)):
         return "n/a"
-    return f"{v * 100:+.{dp}f}%" if sign else f"{v * 100:.{dp}f}%"
+    x = _no_negative_zero(v * 100, dp)
+    return f"{x:+.{dp}f}%" if sign else f"{x:.{dp}f}%"
 
 
 def pts(v: float | None, dp: int = 1) -> str:
     """A difference of two percentages, in percentage points."""
-    return f"{v * 100:+.{dp}f} pts" if isinstance(v, (int, float)) else "n/a"
+    return f"{_no_negative_zero(v * 100, dp):+.{dp}f} pts" if isinstance(v, (int, float)) else "n/a"
 
 
 def times(v: float | None, dp: int = 1) -> str:

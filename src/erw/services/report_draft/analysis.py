@@ -24,7 +24,7 @@ from erw.engine import non_gaap as ng
 from erw.services import scorecard as sc
 from erw.services.report_draft import text as tx
 from erw.services.report_draft.sources import Sources
-from erw.services.report_draft.writer import join_names, musd, pct, short_quote
+from erw.services.report_draft.writer import join_names, musd, pct, pts, short_quote
 
 
 def _num(v: Any) -> float | None:
@@ -339,8 +339,8 @@ class Difference:
 
     def gap_text(self) -> str:
         if self.unit == "pct":
-            return f"{self.gap * 100:+.1f} pts"
-        return f"{self.gap:+.1%}"
+            return pts(self.gap)
+        return pct(self.gap, 1, sign=True)
 
 
 def _fmt(v: float, unit: str) -> str:

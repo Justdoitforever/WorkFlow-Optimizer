@@ -358,6 +358,12 @@ def in_range(v: float, g: dict[str, Any]) -> str:
     return "within"
 
 
+def signed_pct(v: float) -> str:
+    """+1.2% / -0.8%; a gap that rounds to zero is "0.0%", never "-0.0%"."""
+    x = round(v * 100, 1)
+    return "0.0%" if x == 0 else f"{x:+.1f}%"
+
+
 def quarter_rows(qt: Quarters) -> list[list[str]]:
     """The quarterly table (shared with the ``quarterly_estimates`` exhibit): our revenue, guidance and the
     Street's revenue, and the Street's EPS by basis."""
@@ -377,19 +383,20 @@ def quarter_rows(qt: Quarters) -> list[list[str]]:
     rows = [head]
     for r in qt.rows:
         ours = r.revenue
-        row = [short_period(r.quarter), f"{ours:,.0f}" if ours is not None else "-"]
+        # every row is our estimate: marked E, as the annual columns are (FY26E)
+        row = [short_period(r.quarter) + "E", f"{ours:,.0f}" if ours is not None else "-"]
         if has_g:
             g = r.guidance
             mid = _f(g.get("mid")) if g else None
             row += [
                 guidance_text(g, lambda v: f"{v:,.0f}") if g else "-",
-                f"{ours / mid - 1:+.1%}" if g and mid and ours is not None else "-",
+                signed_pct(ours / mid - 1) if g and mid and ours is not None else "-",
             ]
         if has_s:
             s = r.street_revenue
             row += [
                 f"{s.median:,.0f} ({s.n})" if s else "-",
-                f"{ours / s.median - 1:+.1%}" if s and ours is not None and s.median else "-",
+                signed_pct(ours / s.median - 1) if s and ours is not None and s.median else "-",
             ]
         eps = {e.basis: e for e in r.street_eps}
         row += [f"{eps[b].median:,.2f} ({eps[b].n})" if b in eps else "-" for b in eps_bases]
