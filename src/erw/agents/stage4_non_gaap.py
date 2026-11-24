@@ -138,7 +138,7 @@ def _rationale(cfg: dict[str, Any]) -> str:
     if hist:
         last = hist[-1]
         adds = ", ".join(
-            f"{a['label']} {a['value']:,.0f}" for a in last["adjustments"] if a["line"] != "tax_effect"
+            f"{a['label']} {a['value']:,.0f}" for a in last["adjustments"] if a.get("section") == "operating"
         )
         out += (
             f" {last['period']}: GAAP operating income {last.get('gaap_operating_income') or 0:,.0f}"

@@ -913,6 +913,13 @@ def _non_gaap_sheet(
         if m == "model_sbc":
             continue
         vals = [float((c.get("values") or {}).get(p) or 0.0) for p in bk.periods]
+        if m == "model_amortization":
+            # a blank share is scaled in the app (erw.engine.non_gaap): write the share it used
+            amort = ((st.get("schedules") or {}).get("intangibles") or {}).get("amortization") or []
+            used: list[Any] = next((ln["values"] for ln in layer["lines"] if ln["line"] == line), [])
+            for i, p in enumerate(bk.periods):
+                if (c.get("values") or {}).get(p) is None and i + 1 < len(amort) and amort[i + 1]:
+                    vals[i] = float((used[i + 1] if i + 1 < len(used) else 0.0) or 0.0) / float(amort[i + 1])
         unit = {"pct_revenue": " (% revenue)", "model_amortization": " (share of amortisation)"}.get(
             m, " ($M)"
         )

@@ -191,8 +191,11 @@ def test_layer_reconciles_each_year() -> None:
     layer = ng.build(cfg, statements(["FY2025A", "FY2026E", "FY2027E"]))
     assert layer is not None
     assert layer["operating_income"][0] == 10986.0 and layer["eps"][0] == 20.94  # company's own base year
-    assert layer["operating_income"][1] == pytest.approx(9600 + 2100 + 250)
-    pre = 2100 + 250
+    assert layer["operating_income"][1] == pytest.approx(
+        9600 + 2100 + 306
+    )  # amortisation starts at the reported 306
+    pre = 2100 + 306
+    assert layer["lines"][1]["values"][2] == pytest.approx(306 * 200 / 250)  # then the schedule run-off
     assert layer["net_income"][1] == pytest.approx(7700 + pre - cfg["tax_rate"]["value"] * pre, abs=0.01)
     assert layer["eps"][1] == pytest.approx(layer["net_income"][1] / 405, abs=0.01)
 
@@ -202,7 +205,7 @@ def test_sbc_not_added_back_once_the_company_stops_excluding_it() -> None:
     sbc = next(c for c in cfg["lines"] if c["line"] == "sbc")
     assert sbc["include"] is False and "no longer" in sbc["note"]
     layer = ng.build(cfg, statements(["FY2025A", "FY2026E"]))
-    assert layer is not None and layer["operating_income"][1] == pytest.approx(9600 + 250)
+    assert layer is not None and layer["operating_income"][1] == pytest.approx(9600 + 306)
 
 
 def test_layer_off_for_a_gaap_only_company() -> None:

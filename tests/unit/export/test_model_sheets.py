@@ -211,7 +211,13 @@ def test_non_gaap_sheet_recalculates_to_the_app():
     payload["schedules"]["non_gaap"] = {
         "status": "company",
         "use": True,
-        "history": [],
+        # the company's own base-year add-back: a blank amortisation share is scaled to it
+        "history": [
+            {
+                "period": "FY2026",
+                "adjustments": [{"line": "amortization_intangibles", "value": 30.0, "section": "operating"}],
+            }
+        ],
         "tax_rate": {"value": 0.18},
         "lines": [
             {"line": "sbc", "label": "SBC", "section": "operating", "method": "model_sbc", "include": True},
@@ -221,7 +227,7 @@ def test_non_gaap_sheet_recalculates_to_the_app():
                 "section": "operating",
                 "method": "model_amortization",
                 "include": True,
-                "values": {p: 0.8 for p in periods},
+                "values": {},
             },
             {
                 "line": "restructuring",

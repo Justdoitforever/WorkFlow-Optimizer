@@ -163,15 +163,18 @@ def setup(
                 )
         elif line == "amortization_intangibles" and base.get("intangibles"):
             cfg["method"] = "model_amortization"
-            cfg["values"] = {p: 1.0 for p in periods}
-            cfg["note"] = "Follows the model's intangibles schedule (amortisation % opening intangibles)."
+            cfg["values"] = {}  # blank = scaled to the company's last reported year (see build)
+            cfg["note"] = (
+                "Follows the run-off of the model's intangibles schedule, scaled so the first forecast "
+                "year starts at the company's last reported figure. Enter a share to override."
+            )
         elif line == "amortization_intangibles":
             rev = _f(base.get("revenue"))
             pct = seen.get(line, 0.0) / rev if rev else 0.0
             cfg["method"] = "pct_revenue"
             cfg["values"] = {p: round(pct, 4) for p in periods}
             cfg["note"] = "Held at the last reported year's % of revenue (no intangibles schedule)."
-        elif _recurring(history, line):
+        elif section == "operating" and _recurring(history, line):
             cfg["method"] = "amount"
             cfg["values"] = {p: round(seen.get(line, 0.0), 2) for p in periods}
             cfg["note"] = (
@@ -280,7 +283,8 @@ def build(cfg: dict[str, Any] | None, st: dict[str, Any]) -> dict[str, Any] | No
             if m == "model_sbc":
                 vals[i] = _f(sbc[i]) if i < len(sbc) else 0.0
             elif m == "model_amortization":
-                vals[i] = (_f(amort[i]) or 0.0) * (1.0 if v is None else v) if i < len(amort) else 0.0
+                share = v if v is not None else _amort_share(base_hist, c["line"], amort)
+                vals[i] = (_f(amort[i]) or 0.0) * share if i < len(amort) else 0.0
             elif m == "pct_revenue":
                 vals[i] = r * (v or 0.0)
             else:
@@ -350,6 +354,16 @@ def build(cfg: dict[str, Any] | None, st: dict[str, Any]) -> dict[str, Any] | No
         "diluted_shares": [_r(v) for v in shares],
         "base_source": (base_hist or {}).get("source") or {},
     }
+
+
+def _amort_share(base_hist: dict[str, Any] | None, line: str, amort: list[Any]) -> float:
+    """Share of the model's amortisation that is the company's acquired-intangibles add-back: the last
+    reported add-back / the model's first forecast year (1.0 when either is missing)."""
+    reported = by_line(base_hist).get(line) if base_hist else None
+    first = _f(amort[1]) if len(amort) > 1 else None
+    if reported and first:
+        return reported / first
+    return 1.0
 
 
 def _r(v: Any) -> float | None:
