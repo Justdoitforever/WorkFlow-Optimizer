@@ -683,12 +683,24 @@ def _fits(metric: str, rel: dict[str, kv.Decision] | None) -> bool:
 def excluded_measures(
     run_id: str | None, industry: str = "", base: Path | None = None, reported: set[str] | None = None
 ) -> list[dict[str, str]]:
-    """Measures found in the documents but left out, with the reason (shown in the agent's notes)."""
-    return [
-        {"metric": m, "reason": d.reason}
-        for m, d in sorted(relevance(run_id, industry, base, reported).items())
-        if not d.applies
-    ]
+    """Measures found in the documents but left out, with the reason (shown in the agent's notes) and
+    the name the document gave the measure (``label``), so the analyst never reads an internal key such as
+    ``fin.crowdstrike_holdings_inc_ow`` (dress rehearsal 2)."""
+    left = [(m, d) for m, d in sorted(relevance(run_id, industry, base, reported).items()) if not d.applies]
+    if not left:
+        return []
+    names: dict[str, str] = {}
+    for rec in own_documents(run_id, base, with_text=False):
+        for row in [*(rec.get("statements") or []), *(rec.get("values") or [])]:
+            if isinstance(row, dict) and row.get("metric") and str(row.get("label") or "").strip():
+                names.setdefault(str(row["metric"]), " ".join(str(row["label"]).split()))
+    return [{"metric": m, "label": names.get(m) or measure_name(m), "reason": d.reason} for m, d in left]
+
+
+def measure_name(key: str) -> str:
+    """A readable name for a measure key when no document names it: ``kpi.net_new_arr`` -> "Net new arr"."""
+    text = key.split(".", 1)[-1].replace("_", " ").strip()
+    return text[:1].upper() + text[1:] if text else key
 
 
 def reported_kpis(

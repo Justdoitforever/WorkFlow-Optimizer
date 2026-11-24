@@ -211,4 +211,8 @@ def test_broker_table_lines_for_any_industry_and_fit(store):
     assert "kpi.arr" not in lines  # a software measure in a retailer's table: left out
     out = {m["metric"]: m["reason"] for m in docs.excluded_measures("r", "retail")}
     assert "Software" in out["kpi.arr"]
+    # shown to the analyst by the name the document uses, never the internal key (dress rehearsal 2)
+    label = next(m["label"] for m in docs.excluded_measures("r", "retail") if m["metric"] == "kpi.arr")
+    assert label and "kpi." not in label and "_" not in label
+    assert docs.measure_name("fin.crowdstrike_holdings_inc_ow") == "Crowdstrike holdings inc ow"
     assert "kpi.arr" in {line["metric"] for line in docs.forecast_lines("r")}  # no industry: no filter

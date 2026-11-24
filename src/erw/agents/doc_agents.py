@@ -105,7 +105,7 @@ def _doc_notes(ctx: AgentContext, industry: str, reported: set[str] | None = Non
             what = "context only" if state == "related" else "not used"
             ctx.notes.append(f"Upload {rec.get('filename', '')}: {what} ({why}).")
     for m in docs.excluded_measures(ctx.run_id, industry, reported=reported)[:12]:
-        ctx.notes.append(f"Left out {m['metric']}: {m['reason']}.")
+        ctx.notes.append(f"Left out {m.get('label') or m['metric']}: {m['reason']}.")
 
 
 def _read_filing_kpis(ctx: AgentContext) -> None:
