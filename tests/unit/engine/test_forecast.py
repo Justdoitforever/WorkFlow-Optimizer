@@ -167,3 +167,52 @@ def test_grid_round_trip(model):
     assert out["statements"]["base"]["income_statement"]["revenue"][1] == pytest.approx(
         215_938 * 1.4, abs=0.1
     )
+
+
+def test_buyback_price_starts_at_the_share_price_and_grows_with_revenue(facts, tmp_path, monkeypatch):
+    """Dress rehearsal 2, gap 10: the buyback price defaulted to 30x EPS ($501 for a $245 share)."""
+    from datetime import UTC, datetime
+
+    from erw.agents.base import AgentContext
+    from erw.domain.models import StageInput, UserInput
+
+    monkeypatch.setenv("ERW_CACHE_DIR", str(tmp_path))  # the price cache goes to a fresh folder
+    stamp = int(datetime(2026, 11, 20, tzinfo=UTC).timestamp())
+    chart = {"chart": {"result": [{"timestamp": [stamp], "indicators": {"quote": [{"close": [180.5]}]}}]}}
+    inherited = {"history": {"facts": facts}, "brief": {"company": {"ticker": "NVDA"}}}
+
+    def buyback(props, case="base"):
+        rows = next(
+            p.proposed_value
+            for p in props
+            if p.target_path == "assumptions[]" and p.proposed_value[0]["case"] == case
+        )
+        return next(r for r in rows if r["driver"] == "buyback_price")
+
+    ctx = AgentContext("r", StageId.FORECAST, StageInput(inherited=inherited), {})
+    props = ForecastAgent(price_fetch=lambda t: chart).propose(ctx)
+    base, up = buyback(props), buyback(props, "upside")
+    vals = list(base["values"].values())
+    growth = next(
+        r
+        for r in next(p.proposed_value for p in props if p.target_path == "assumptions[]")
+        if r["driver"] == "revenue_growth"
+    )["values"]
+    assert vals[0] == pytest.approx(180.5 * (1 + list(growth.values())[0]), abs=0.01)
+    assert all(b > a for a, b in zip(vals, vals[1:], strict=False))  # grows with revenue
+    assert list(up["values"].values())[-1] > vals[-1]  # the upside case grows faster
+    assert "$180.50" in base["method"] and "Yahoo Finance" in base["method"]
+
+    # a price typed under Add inputs wins
+    typed = StageInput(
+        inherited=inherited, user_inputs=[UserInput(kind="chat", content="share price 175.00 on 2026-11-21")]
+    )
+    props = ForecastAgent(price_fetch=lambda t: chart).propose(AgentContext("r", StageId.FORECAST, typed, {}))
+    assert "$175.00" in buyback(props)["method"]
+
+    # no price readable: a labelled placeholder and a note naming the source, never presented as the price
+    monkeypatch.setenv("ERW_CACHE_DIR", str(tmp_path / "empty"))  # nothing cached either
+    ctx = AgentContext("r", StageId.FORECAST, StageInput(inherited=inherited), {})
+    props = ForecastAgent(price_fetch=lambda t: None).propose(ctx)
+    assert "No share price could be read" in buyback(props)["method"]
+    assert any("no share price could be read for NVDA" in n for n in ctx.notes)

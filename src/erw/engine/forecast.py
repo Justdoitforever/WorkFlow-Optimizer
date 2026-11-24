@@ -141,7 +141,10 @@ def default_value(driver: str, base: dict[str, Any], rates: dict[str, Any]) -> t
         if not eps and base.get("net_income") and base.get("diluted_shares"):
             eps = base["net_income"] / base["diluted_shares"]
         if eps and eps > 0:
-            return round(eps * 30, 2), "Placeholder 30x last diluted EPS: replace with the share price"
+            return round(eps * 30, 2), (
+                "No share price could be read: placeholder 30x last diluted EPS. Add the share price under "
+                "Add inputs (e.g. “share price 245.10 on 2026-11-20”) and run the agent again"
+            )
         eq, sh = base.get("equity"), base.get("diluted_shares")
         if eq and sh:
             return round(max(eq / sh, 0.01) * 3, 2), "Placeholder 3x book value per share: replace"
@@ -201,10 +204,26 @@ def revenue_spread(rates: dict[str, Any]) -> dict[str, Any]:
     return driver_tree.spread_of([("revenue growth", by_year, True)])
 
 
-def default_cases(base: dict[str, Any], rates: dict[str, Any]) -> list[dict[str, Any]]:
+def buyback_prices(price: float, growth: list[float]) -> list[float]:
+    """The price shares are bought back at each forecast year: today's share price grown with the case's
+    revenue (a constant price-to-sales multiple), so a growing company does not buy back at today's price
+    for five years, nor at a multiple of earnings nobody pays (dress rehearsal 2: 30x EPS gave $501 for a
+    $245 share)."""
+    out, p = [], price
+    for g in growth:
+        p *= 1 + max(g, -0.5)
+        out.append(round(p, 2))
+    return out
+
+
+def default_cases(
+    base: dict[str, Any], rates: dict[str, Any], price: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
     """Base, upside and downside assumption sets anchored on history. Starting points, not views:
     growth fades from the last reported year to 3% by the final year; ratios use the 3-year average (or
-    last year where noted), each with the method shown."""
+    last year where noted), each with the method shown. ``price``: the current share price
+    ({value, date, source}) for the buyback price; without one the buyback price is a labelled
+    placeholder."""
     periods: list[str] = base["periods"]
     n = len(periods)
     g0 = _clip(rates["revenue_growth"]["last"], -0.20, 0.50) if rates.get("revenue_growth") else 0.05
@@ -237,6 +256,15 @@ def default_cases(base: dict[str, Any], rates: dict[str, Any]) -> list[dict[str,
                 why = (
                     f"Last reported growth {g0:.1%} fading to {TERMINAL_GROWTH:.0%} by {periods[-1]}. "
                     "Replace with guidance and your driver build (units x price, subscribers x ARPU, ...)."
+                )
+            elif driver == "buyback_price" and price and (price.get("value") or 0) > 0:
+                p0 = float(price["value"])
+                vals = buyback_prices(p0, [g + s for g, s in zip(growth, g_shift, strict=True)])
+                when = f"{price.get('date') or 'latest'}, {price.get('source') or 'source'}"
+                method = f"Share price ${p0:,.2f} ({when}) grown with the case's revenue"
+                why = (
+                    "Buybacks at today's share price, rising each year with revenue (a constant "
+                    "price-to-sales multiple). Replace with your own view of the price."
                 )
             elif driver.startswith(model3.SEG_PREFIX):
                 own = seg_g.get(driver.removeprefix(model3.SEG_PREFIX))

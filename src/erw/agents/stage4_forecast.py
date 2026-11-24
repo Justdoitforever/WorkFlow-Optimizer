@@ -20,13 +20,45 @@ from typing import Any
 from erw.agents.base import AgentContext, register
 from erw.domain.models import ClaimType, Evidence, Proposal, StageId
 from erw.engine import quarters
-from erw.engine.forecast import CASES, DRIVERS, default_cases
+from erw.engine.forecast import CASES, DRIVERS, default_cases, required_drivers
 from erw.engine.history import HistoryTable, base_rates, base_year, history_table
 
 
 class ForecastAgent:
     agent_id = "engine-forecast-defaults"
     stage = StageId.FORECAST
+
+    def __init__(self, price_fetch: Any = None) -> None:
+        self.price_fetch = price_fetch  # a stub for prices_yahoo.fetch_raw (tests)
+
+    def share_price(self, ctx: AgentContext) -> dict[str, Any] | None:
+        """The current share price for the buyback default: the one typed under Add inputs, else the last
+        close from the price source. None, with a note naming the source, when neither can be read."""
+        from erw.agents.stage5_valuation import user_price
+
+        typed = user_price(ctx)
+        if typed:
+            return {"value": typed[0], "date": typed[1], "source": "your input"}
+        brief = ctx.input.inherited.get(StageId.BRIEF.key) or {}
+        ticker = str((brief.get("company") or {}).get("ticker") or "").strip().upper()
+        if ticker:
+            from erw.config import settings
+            from erw.ingest import prices_yahoo
+
+            try:
+                prices = prices_yahoo.load(ticker, settings().cache_dir, fetch=self.price_fetch)
+            except Exception:  # noqa: BLE001 - a price source problem must not block the forecast
+                prices = []
+            if prices:
+                day, close = prices[-1]
+                return {"value": close, "date": day, "source": prices_yahoo.SOURCE}
+        ctx.notes.append(
+            "Buyback price: no share price could be read"
+            + (f" for {ticker} from Yahoo Finance (unofficial)" if ticker else " (no ticker in the brief)")
+            + ", so the default is a labelled placeholder. Add the price under Add inputs and run the agent "
+            "again."
+        )
+        return None
 
     def propose(self, ctx: AgentContext) -> list[Proposal]:
         history = ctx.input.effective().get("history", {})
@@ -71,7 +103,10 @@ class ForecastAgent:
             ),
         ]
         proposals += _current_year(table, history.get("facts", []), base, current, evidence, ctx.notes)
-        defaults = default_cases(base, rates)
+        needs_price = "buyback_price" in required_drivers(base) and not any(
+            d == "buyback_price" for _, d in have
+        )
+        defaults = default_cases(base, rates, self.share_price(ctx) if needs_price else None)
         for case in CASES:
             rows = [a for a in defaults if a["case"] == case and (case, a["driver"]) not in have]
             if not rows:
