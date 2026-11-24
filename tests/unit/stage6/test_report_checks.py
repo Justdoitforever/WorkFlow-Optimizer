@@ -405,3 +405,37 @@ def test_period_label_and_suffix_warnings() -> None:
     ids = codes(rep, rc.WARNING)
     assert "consistency.period_suffix" in ids and "consistency.period_labels" in ids
     assert rep.errors == []
+
+
+def test_non_gaap_eps_is_checked_against_the_non_gaap_line_never_gaap() -> None:
+    """Gap 2: a non-GAAP EPS in the text is not a mismatch with GAAP EPS."""
+    inh = inherited()
+    st = inh[StageId.FORECAST.key]["statements"]["base"]
+    periods = st["periods"]
+    year = int(str(periods[1])[2:6])
+    gaap = st["income_statement"]["eps_diluted"][1]
+    ng_eps = round(gaap * 1.3, 2)
+    text = f"We forecast non-GAAP EPS of ${ng_eps:.2f} in FY{year}."
+    # no non-GAAP layer: not checked, and not compared with GAAP EPS
+    (f,) = [x for x in rn.scan(text, rn.references(inh)) if x.text.endswith(f"{ng_eps:.2f}")]
+    assert f.status == rn.UNVERIFIED and "non-gaap" in f.reason.lower()
+    rep = rc.run({"sections": [{"id": "s1", "title": "Estimates", "body": text}]}, inh)
+    assert rep.errors == [], [i.text for i in rep.errors]
+    # with the layer: matched to it, and a wrong non-GAAP figure is an error against the non-GAAP line
+    st["non_gaap"] = {
+        "periods": periods,
+        "eps": [None, ng_eps, *[None] * (len(periods) - 2)],
+        "operating_income": [None] * len(periods),
+        "operating_margin": [None] * len(periods),
+        "net_income": [None] * len(periods),
+    }
+    refs = rn.references(inh)
+    (f,) = [x for x in rn.scan(text, refs) if x.text.endswith(f"{ng_eps:.2f}")]
+    assert f.status == rn.MATCH and f.metric == "eps_non_gaap"
+    wrong = f"On a non-GAAP basis, EPS is ${ng_eps + 3:.2f} in FY{year}."
+    (f,) = [x for x in rn.scan(wrong, refs) if x.text.startswith("$")]
+    assert f.status == rn.MISMATCH and f.metric == "eps_non_gaap"
+    # GAAP EPS named as GAAP in the same sentence is still checked against GAAP
+    both = f"GAAP EPS of ${gaap:.2f} and non-GAAP EPS of ${ng_eps:.2f} in FY{year}."
+    found = {x.metric: x.status for x in rn.scan(both, refs) if x.text.startswith("$")}
+    assert found == {"eps_diluted": rn.MATCH, "eps_non_gaap": rn.MATCH}

@@ -1211,9 +1211,11 @@ def price_target_block(
                 row["peer_median"] = _num(pm.get("median"))
             if x is not None:
                 row["multiple"] = x
-                row["value"] = tg.price_target(forecast, inp, m, x, "base", vd, horizon, add_div).get(
-                    "target"
-                )
+                pt = tg.price_target(forecast, inp, m, x, "base", vd, horizon, add_div)
+                row["value"] = pt.get("target")
+                if pt.get("earnings_basis"):
+                    row["earnings_basis"] = pt["earnings_basis"]
+                    row["label"] = pt.get("label") or row.get("label")
             else:
                 row["note"] = (
                     f"Enter a multiple for this cross-check (the peer median {row['peer_median']:.1f}x is on "

@@ -50,6 +50,7 @@ def _m(key: str, label: str, kind: str, *aliases: str, strict: bool = True, near
 
 
 _NOT_CASE = r"(?!\s+(?:case|scenario|risks?|to (?:consensus|estimates|numbers)))"
+_NG = r"(?:non-?GAAP|adjusted|adj\.)"
 VOCAB: tuple[Metric, ...] = (
     _m(
         "revenue",
@@ -177,7 +178,53 @@ VOCAB: tuple[Metric, ...] = (
     _m("ev_fcf", "EV/FCF", MULTIPLE, r"EV/FCF", strict=False),
     _m("p_ffo", "P/FFO", MULTIPLE, r"P/FFO", strict=False),
     _m("multiple", "Multiple", MULTIPLE, r"(?:exit |target |forward )?multiple", strict=False),
+    # non-GAAP (adjusted) lines: the Stage 4 non-GAAP layer and the company's own reconciliation
+    _m(
+        "eps_non_gaap",
+        "Non-GAAP EPS",
+        PER_SHARE,
+        rf"{_NG} (?:diluted )?(?:EPS|earnings per share)",
+        rf"(?:diluted )?EPS \({_NG}\)",
+    ),
+    _m(
+        "operating_income_non_gaap",
+        "Non-GAAP operating income",
+        MONEY,
+        rf"{_NG} (?:operating (?:income|profit)|EBIT)(?! margin)",
+    ),
+    _m(
+        "operating_margin_non_gaap",
+        "Non-GAAP operating margin",
+        PCT,
+        rf"{_NG} (?:operating (?:profit )?|EBIT )margins?",
+    ),
+    _m(
+        "net_income_non_gaap",
+        "Non-GAAP net income",
+        MONEY,
+        rf"{_NG} net (?:income|profit|earnings)(?! margin)",
+    ),
 )
+# a GAAP line read in non-GAAP wording ("on a non-GAAP basis, EPS of $24.40") -> the non-GAAP line
+NON_GAAP_OF = {
+    "eps_diluted": "eps_non_gaap",
+    "operating_income": "operating_income_non_gaap",
+    "operating_margin": "operating_margin_non_gaap",
+    "net_income": "net_income_non_gaap",
+}
+BASIS_SENSITIVE = {
+    *NON_GAAP_OF,
+    "ebitda",
+    "ebitda_margin",
+    "gross_margin",
+    "gross_profit",
+    "net_margin",
+    "tax_rate",
+}
+_NON_GAAP_WORDS = re.compile(
+    r"non-?GAAP|\badjusted\b|\badj\.|pro[- ]forma|excluding (?:stock|share)-based", re.I
+)
+_GAAP_WORD = re.compile(r"(?<!non-)(?<!non )\bGAAP\b", re.I)
 # statement keys that mean the same line in the Stage 3 table and the two Stage 4 shapes
 SAME = {
     "cash_from_operations": "cfo",
@@ -351,6 +398,33 @@ def references(inherited: dict[str, Any], view: dict[str, Any] | None = None) ->
                 refs.fc_years.add(y)
                 for key, v in row.items():
                     refs.put(SAME.get(str(key), str(key)), case, y, v)
+    # the non-GAAP layer per case (erw.engine.non_gaap) and the company's own reconciliation
+    for case, st in (forecast.get("statements") or {}).items():
+        layer = st.get("non_gaap") if isinstance(st, dict) else None
+        if not isinstance(layer, dict):
+            continue
+        case = str(case).lower()
+        years = [_year_of(p) for p in layer.get("periods") or []]
+        for key, line in (
+            ("eps_non_gaap", "eps"),
+            ("operating_income_non_gaap", "operating_income"),
+            ("operating_margin_non_gaap", "operating_margin"),
+            ("net_income_non_gaap", "net_income"),
+        ):
+            for i, (y, v) in enumerate(zip(years, layer.get(line) or [], strict=False)):
+                if y is not None:
+                    refs.put(key, "" if i == 0 else case, y, v)
+    for h in ((forecast.get("schedules") or {}).get("non_gaap") or {}).get("history") or []:
+        hy = _year_of(h.get("period")) if isinstance(h, dict) else None
+        if hy is None:
+            continue
+        refs.put("eps_non_gaap", "", hy, h.get("non_gaap_eps"))
+        refs.put("operating_income_non_gaap", "", hy, h.get("non_gaap_operating_income"))
+        refs.put("net_income_non_gaap", "", hy, h.get("non_gaap_net_income"))
+        hrev = refs.series.get("revenue", {}).get("", {}).get(hy)
+        ngoi = h.get("non_gaap_operating_income")
+        if hrev and isinstance(ngoi, (int, float)):
+            refs.put("operating_margin_non_gaap", "", hy, ngoi / hrev)
     # margins per case, from the lines above
     for margin, line in MARGINS.items():
         for case, by_year in refs.series.get(line, {}).items():
@@ -672,7 +746,7 @@ _EXTERNAL = re.compile(
     r"\b(?:consensus|street|sell-side|brokers?|analysts?|research notes?|guidance|guided"
     r"|guides?|outlook|management(?:'s|’s)? (?:target|goal|expect\w*)|peers?|competitors?|comps|industry"
     r"|sector"
-    r"|market size|TAM|addressable|adjusted|non-GAAP|pro forma|organic|constant[- ]currency|S&P|index"
+    r"|market size|TAM|addressable|organic|constant[- ]currency|S&P|index"
     r"|median|historical(?:ly)? average|long-run average|52-week)\b",
     re.I,
 )
@@ -1035,8 +1109,13 @@ def scan_prose(text: str, refs: Refs, offset: int = 0) -> list[Finding]:
             if (keys is None or cost > 110) and tok.kind == MONEY and tok.scale is None and case_cost < 40:
                 keys, cost = ["value_per_share"], case_cost  # "the bear case $44": a value per share
                 compat = [(tok.start, tok.start, keys)]
+            basis_note, named = "", keys
+            if keys is not None and cost <= 110:
+                keys, basis_note = _basis_keys(keys, sent, compat, tok, refs)
             if keys is None or cost > 110:
                 f.reason = "no metric recognised next to it"
+            elif basis_note:
+                f.metric, f.reason = keys[0], basis_note
             elif external:
                 f.metric = keys[0]
                 f.reason = f"refers to “{external.group(0)}”, which is not in the approved model"
@@ -1050,7 +1129,7 @@ def scan_prose(text: str, refs: Refs, offset: int = 0) -> list[Finding]:
                 period, explicit = _period_for(tok, ps, sent, seg)
                 distinct = {c for _, _, c in cs}
                 case = case_hit if case_hit and (case_cost < 60 or len(distinct) == 1) else ""
-                m_span = next((s, e) for s, e, k in compat if k is keys)
+                m_span = next((s, e) for s, e, k in compat if k is named)
                 gap_a, gap_b = (m_span[1], tok.start) if m_span[1] <= tok.start else (tok.end, m_span[0])
                 carried = any(gap_a <= x < gap_b for x in breaks)  # the metric is named in another clause
                 lo, hi = min(m_span[0], tok.start), max(m_span[1], tok.end)
@@ -1079,6 +1158,29 @@ def scan_prose(text: str, refs: Refs, offset: int = 0) -> list[Finding]:
             f.start, f.end = tok.start + a + offset, tok.end + a + offset
             out.append(f)
     return out
+
+
+def _basis_keys(
+    keys: list[str], sent: str, compat: list[tuple[int, int, list[str]]], tok: Token, refs: Refs
+) -> tuple[list[str], str]:
+    """A GAAP line named in non-GAAP wording is the non-GAAP line; with no non-GAAP line in the model the
+    number is not checked (it is never compared with the GAAP figure). Returns (keys, reason to skip)."""
+    k = keys[0]
+    if k not in BASIS_SENSITIVE:
+        return keys, ""
+    span = next(((s, e) for s, e, kk in compat if kk is keys), (tok.start, tok.end))
+    lo, hi = min(span[0], tok.start), max(span[1], tok.end)
+    near = sent[max(0, lo - 40) : hi + 12]
+    # "GAAP EPS" right before the number keeps the GAAP line (the lookbehind sees "non-" before the window)
+    if not _NON_GAAP_WORDS.search(near) or _GAAP_WORD.search(sent, max(0, span[0] - 12), span[1]):
+        return keys, ""
+    ng = NON_GAAP_OF.get(k)
+    if ng and (refs.has_series(ng) or refs.flat.get(ng)):
+        return [ng], ""
+    return keys, (
+        "a non-GAAP (adjusted) figure: the approved model has no non-GAAP line for it, so it is not "
+        "compared with the GAAP figure"
+    )
 
 
 # ------------------------------------------------------------------------------------ tables

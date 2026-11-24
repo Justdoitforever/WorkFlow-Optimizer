@@ -337,6 +337,7 @@ def target_form(inp: dict[str, Any]) -> dict[str, Any]:
         "pt_horizon": _num(t.get("horizon_months")) or 12,
         "pt_dividends": ["div"] if t.get("add_dividends") in (None, True) else [],
         "pt_justification": t.get("justification") or "",
+        "pt_basis": t.get("earnings_basis") or "auto",
         "pt_cross": [
             {
                 "method": c.get("method"),
@@ -384,6 +385,7 @@ def target_inputs(f: dict[str, Any]) -> dict[str, Any]:
             "justification": (f.get("pt_justification") or "").strip(),
             "add_dividends": "div" in (f.get("pt_dividends") or []),
             "horizon_months": int(_num(f.get("pt_horizon")) or 12),
+            "earnings_basis": f.get("pt_basis") if f.get("pt_basis") in ("gaap", "non_gaap") else "",
             "case_multiples": cm,
             "cross_multiples": {
                 r["method"]: _num(r.get("multiple"))
@@ -1798,6 +1800,29 @@ def target_panel() -> html.Div:
                 ],
                 className="g-2 mb-2",
             ),
+            html.Div(
+                [
+                    html.Label("Earnings basis for P/E and EV/EBITDA", className="erw-label me-2 mb-0"),
+                    dbc.Select(
+                        id=f"{P}-pt-basis",
+                        options=[
+                            {
+                                "label": "As the Street (brokers' basis, else the company's headline)",
+                                "value": "auto",
+                            },
+                            {"label": "GAAP", "value": "gaap"},
+                            {
+                                "label": "Non-GAAP (adjusted, from the Stage 4 non-GAAP layer)",
+                                "value": "non_gaap",
+                            },
+                        ],
+                        value="auto",
+                        size="sm",
+                        style={"maxWidth": "28rem"},
+                    ),
+                ],
+                className="d-flex align-items-center gap-2 mb-2",
+            ),
             dbc.Checklist(
                 id=f"{P}-pt-dividends",
                 options=[
@@ -1959,7 +1984,8 @@ def target_results(payload: dict[str, Any]) -> Any:
     price = pt.get("price")
     lines = []
     if pt.get("multiple") is not None and pt.get("metric_ntm_at_target") is not None:
-        metric = str(pt.get("metric", "")).upper()
+        word = {"gaap": "GAAP ", "non_gaap": "non-GAAP "}.get(str(pt.get("earnings_basis") or ""), "")
+        metric = word + str(pt.get("metric", "")).upper()
         per_share = pt.get("method") in ("pe", "p_b", "p_ffo")
         lines.append(
             f"{pt['multiple']:.1f}x × {metric} {'$' if per_share else ''}"
@@ -1973,6 +1999,8 @@ def target_results(payload: dict[str, Any]) -> Any:
             )
         if pt.get("dividends"):
             lines.append(f"+ dividends over the horizon {_money(pt['dividends'])} per share")
+    if pt.get("earnings_basis_note"):
+        lines.append(pt["earnings_basis_note"])
     if pt.get("note"):
         lines.append(pt["note"])
     lines += [pt[k] for k in ("capital_note", "roe_note", "ffo_adjustment") if pt.get(k)]
@@ -2518,6 +2546,7 @@ FORM_IDS = [
     ("pt-horizon", "value"),
     ("pt-dividends", "value"),
     ("pt-justification", "value"),
+    ("pt-basis", "value"),
     ("pt-cross", "data"),
     ("industry", "data"),
     ("sotp", "data"),
@@ -2549,6 +2578,7 @@ FORM_KEYS = [
     "pt_horizon",
     "pt_dividends",
     "pt_justification",
+    "pt_basis",
     "pt_cross",
     "industry",
     "sotp",

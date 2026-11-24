@@ -195,7 +195,7 @@ class Section:
 
 
 def _gaap_prefixed(label: str) -> bool:
-    return bool(re.match(r"^\s*(?:non[-\s]?gaap|gaap)", label.lower()))
+    return bool(re.match(r"^\s*(?:non[-\s]?gaap|gaap)\b", label.lower()))
 
 
 def sections(rows: list[Row]) -> list[Section]:

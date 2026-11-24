@@ -87,6 +87,7 @@ def series(
     case: str = "base",
     anchor: date | None = None,
     industry: dict[str, Any] | None = None,
+    earnings_basis: str = "gaap",
 ) -> dict[str, Any]:
     """Per fiscal year (base actual first): fiscal year ends and each forward metric the targets use.
 
@@ -124,6 +125,28 @@ def series(
         e if e is not None else (x / s if x is not None and s else None)
         for e, x, s in zip(eps, ni, sh, strict=True)
     ]
+    if earnings_basis == "non_gaap" and st.get("non_gaap"):
+        # the non-GAAP layer (erw.engine.non_gaap): adjusted EPS, net income, EBIT; adjusted EBITDA adds
+        # the operating adjustments other than amortisation (already in D&A) to GAAP EBITDA
+        layer = st["non_gaap"]
+        ng_oi = col(layer, "operating_income")
+        amort = [0.0] * n
+        for ln in layer.get("lines") or []:
+            if ln.get("line") == "amortization_intangibles":
+                amort = [v or 0.0 for v in col(ln, "values")]
+        adj = [
+            (a - g - m) if a is not None and g is not None else None
+            for a, g, m in zip(ng_oi, col(layer, "gaap_operating_income"), amort, strict=True)
+        ]
+        ebitda = [
+            e + x if e is not None and x is not None else None for e, x in zip(ebitda, adj, strict=True)
+        ]
+        oi = ng_oi
+        ni = col(layer, "net_income")
+        eps = [
+            e if e is not None else (x / s if x is not None and s else None)
+            for e, x, s in zip(col(layer, "eps"), ni, sh, strict=True)
+        ]
     dps = col(inc, "dps")
     if dps[0] is None and _n(base.get("dividends")) and sh[0]:
         dps[0] = (_n(base.get("dividends")) or 0.0) / sh[0]
@@ -262,10 +285,13 @@ def price_target(
     """Target multiple x forward metric at the target date (+ dividends to the target date)."""
     vd = valuation_date or date.today()
     industry = inputs.get("industry") or {}
-    s = series(forecast, case, vd, industry)
+    eb = earnings_basis(forecast, inputs, method, case)
+    s = series(forecast, case, vd, industry, eb["basis"])
     if not s or method not in mt.MULTIPLE_METHODS:
         return {"method": method, "note": "No forward model for this case." if not s else "Not a multiple."}
     label, basis, metric = mt.METHODS[method]
+    if eb["applies"]:
+        label = basis_label(label, eb["basis"])
     tdate = vd + timedelta(days=round(horizon_months * YEAR / 12))
     ends = s["ends"]
     if all(v is None for v in s[metric][1:]):
@@ -284,6 +310,8 @@ def price_target(
         "label": label,
         "case": case,
         "metric": metric,
+        "earnings_basis": eb["basis"] if eb["applies"] else "",
+        "earnings_basis_note": eb["note"] if eb["applies"] else "",
         "multiple": multiple,
         "valuation_date": vd.isoformat(),
         "target_date": tdate.isoformat(),
@@ -335,6 +363,63 @@ def price_target(
     out["equity_per_share"] = equity_ps
     out["target"] = equity_ps + (divs if add_dividends else 0.0)
     return out
+
+
+EARNINGS_METRICS = ("eps", "ebitda", "ebit")
+BASIS_WORDS = {"gaap": "GAAP", "non_gaap": "non-GAAP"}
+
+
+def earnings_basis(
+    forecast: dict[str, Any], inputs: dict[str, Any], method: str, case: str = "base"
+) -> dict[str, Any]:
+    """Which earnings a multiple method applies to: ``{basis, applies, note, source}``.
+
+    The analyst's choice (``inputs.target.earnings_basis``) wins; else the basis the brokers use for this
+    company (Stage 4's ``schedules.non_gaap.street``), else the company's own headline. Non-GAAP needs the
+    Stage 4 non-GAAP layer for the case; without it the method stays on GAAP and says why."""
+    from erw.engine import non_gaap as ng
+
+    metric = mt.METHODS.get(method, ("", "", ""))[2]
+    applies = metric in EARNINGS_METRICS
+    cfg = (forecast.get("schedules") or {}).get("non_gaap") or {}
+    chosen = ((inputs.get("target") or {}).get("earnings_basis") or "").strip()
+    street = cfg.get("street") or {}
+    if chosen in BASIS_WORDS:
+        basis, source = chosen, "chosen by the analyst"
+    else:
+        basis = ng.eps_basis(cfg)
+        if cfg.get("status") == "none":
+            source = "the company reports GAAP earnings only"
+        elif street.get("basis") == basis and street.get("why"):
+            source = f"the brokers' basis ({str(street['why']).rstrip('.')})"
+        elif cfg.get("status") == "company":
+            source = "the company's own headline earnings"
+        else:
+            source = "no non-GAAP layer in Stage 4"
+    st = (forecast.get("statements") or {}).get(case) or {}
+    note = f"{BASIS_WORDS[basis]} earnings: {source}."
+    if basis == "non_gaap" and not st.get("non_gaap"):
+        basis = "gaap"
+        note = "GAAP earnings: Stage 4 has no non-GAAP layer for this case (turn it on in the Non-GAAP tab)."
+    return {"basis": basis, "applies": applies, "note": note, "source": source}
+
+
+def basis_label(label: str, basis: str) -> str:
+    """ "P/E on forward EPS" -> "P/E on forward non-GAAP EPS"; "EV/EBITDA" -> "EV/adjusted EBITDA"."""
+    word = BASIS_WORDS.get(basis, "")
+    if not word:
+        return label
+    if "EPS" in label:
+        return label.replace("EPS", f"{word} EPS", 1)
+    if basis == "non_gaap":
+        return (
+            label.replace("EBITDA", "adjusted EBITDA")
+            .replace("EBIT)", "adjusted EBIT)")
+            .replace("/EBIT", "/adjusted EBIT")
+            if "EBIT" in label
+            else label
+        )
+    return f"{label} (GAAP)"
 
 
 def implied_multiple(
