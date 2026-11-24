@@ -238,7 +238,9 @@ def year_check(block: dict[str, Any], annual: dict[str, float]) -> str:
     gap = implied / avg - 1
     if abs(gap) < YEAR_GAP:
         return ""
-    why = str(block.get("reason") or "").split(":")[0].strip()
+    # the cause from the reason ("... annual figures: <cause>. The year is set by ..."), not its preamble
+    reason = str(block.get("reason") or "")
+    why = re.split(r"\. The year|, so the year", reason.split(": ", 1)[-1])[0].strip().rstrip(".")
     return (
         f"{period} revenue of {total:,.0f} less the {len(qs)} reported quarter(s) of {block.get('fy')} "
         f"({ytd:,.0f}) leaves {implied:,.0f} a quarter for the rest of the year, against {avg:,.0f} a "

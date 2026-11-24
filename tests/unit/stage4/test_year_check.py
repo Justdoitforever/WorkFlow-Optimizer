@@ -21,6 +21,7 @@ def test_year_check_warns_when_the_rest_of_the_year_is_far_from_the_reported_qua
     text = year_check(BLOCK, {"FY2026E": 197_400.0, "FY2027E": 205_000.0})
     assert "leaves 40,400 a quarter" in text and "52,333 a quarter so far" in text and "-23%" in text
     assert "rough check" in text and "FY2026E drivers" in text
+    assert "(the quarters report RevenuesNetOfInterestExpense and the years Revenues)" in text
     payload = {"schedules": {"year_check": text}}
     assert "leaves 40,400" in str(warn_view(payload))
 
