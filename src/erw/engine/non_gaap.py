@@ -388,3 +388,36 @@ def eps_basis(cfg: dict[str, Any] | None) -> str:
     if street in ("gaap", "non_gaap"):
         return str(street)
     return "non_gaap" if cfg.get("status") == "company" else "gaap"
+
+
+def comparison_basis(forecast: dict[str, Any], street_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Which basis a report compares the model's earnings with the Street's on: ``{basis, layer, why}``.
+
+    Non-GAAP only when the Stage 4 layer is on, the base case has a non-GAAP EPS forecast, and at least
+    one Street source for the company quotes an earnings line on a non-GAAP basis (labelled as such:
+    a figure whose basis is not stated never counts). Otherwise GAAP, the linked model's own basis."""
+    from erw.engine import basis as bs
+
+    cfg = (forecast.get("schedules") or {}).get("non_gaap") or {}
+    st = (forecast.get("statements") or {}).get("base") or {}
+    layer = st.get("non_gaap") if isinstance(st, dict) else None
+    if not cfg.get("use") or not isinstance(layer, dict):
+        return {"basis": bs.GAAP, "layer": {}, "why": "the Stage 4 non-GAAP layer is off"}
+    periods = list(layer.get("periods") or [])
+    eps = list(layer.get("eps") or [])
+    if not any(_f(v) is not None for p, v in zip(periods, eps, strict=False) if not str(p).endswith("A")):
+        return {"basis": bs.GAAP, "layer": {}, "why": "the non-GAAP layer has no EPS forecast"}
+    rows = bs.clean([r for r in street_rows if isinstance(r, dict) and not r.get("peer")])
+    if not any(
+        r.get("basis") == bs.NON_GAAP and r.get("metric") in ("eps", "operating_margin") for r in rows
+    ):
+        return {
+            "basis": bs.GAAP,
+            "layer": layer,
+            "why": "no Street source for the company quotes non-GAAP earnings",
+        }
+    return {
+        "basis": bs.NON_GAAP,
+        "layer": layer,
+        "why": "the non-GAAP layer is on and the Street quotes non-GAAP earnings",
+    }

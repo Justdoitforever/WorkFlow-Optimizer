@@ -16,14 +16,17 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from erw.engine import basis as bs
 from erw.services import scorecard as sc
 from erw.services.report_draft import text as tx
 from erw.services.report_draft.analysis import (
     Debate,
     Difference,
     Fin,
+    adjustment_names,
     basis_unstated,
     broker_targets,
+    earnings_compare,
     non_gaap_only,
     street,
 )
@@ -257,7 +260,7 @@ def summary(c: Ctx) -> Writer:
             f"We forecast {f.fc_years[0]} revenue of {musd(rev)} ({pct(f.f('growth'), 1, sign=True)} growth)"
         )
         if eps:
-            line += f" and diluted EPS of {money(eps)}"
+            line += f" and {'GAAP ' if f.non_gaap else ''}diluted EPS of {money(eps)}"
         w.say(line, ASSUMPTION, c.r(4))
         s = street(c.src, "revenue", f.fc_years[0])
         if s:
@@ -267,6 +270,9 @@ def summary(c: Ctx) -> Writer:
                 c.r(4),
                 docs=s.docs(),
             )
+        ng = _non_gaap_line(c, 0)
+        if ng:
+            w.say(ng, ASSUMPTION, c.r(4))
     if c.risks:
         names = [r.name.rstrip(".…") for r in c.risks[:3]]
         w.say(f"The main risks to the target: {'; '.join(names)} (see the risk section)", JUDGMENT, c.r(2))
@@ -776,7 +782,11 @@ def variant(c: Ctx, w: Writer | None = None) -> Writer:
             ASSUMPTION,
             c.r(5),
         )
-    if any(non_gaap_only(c.src, "eps", y) for y in c.f.fc_years[:2]):
+    bridge = gaap_bridge(c, 0)
+    if bridge:
+        for sentence in bridge[0]:
+            w.say(sentence, ASSUMPTION, c.r(4), urls=bridge[1])
+    if not c.f.non_gaap and any(non_gaap_only(c.src, "eps", y) for y in c.f.fc_years[:2]):
         w.say(
             "The brokers' EPS estimates are on a non-GAAP basis, so they are not compared with our GAAP "
             "EPS here",
@@ -870,8 +880,12 @@ def _table(c: Ctx) -> list[list[str]]:
         add("Gross margin", series("gross_margin"), "%")
     add("Operating income", series("operating_income"), "m")
     add("Operating margin", series("op_margin"), "%")
+    if f.non_gaap:
+        add("Non-GAAP operating margin", series("op_margin_ng"), "%")
     add("Net income", series("net_income"), "m")
-    add("Diluted EPS ($)", series("eps_diluted"), "$")
+    add("GAAP diluted EPS ($)" if f.non_gaap else "Diluted EPS ($)", series("eps_diluted"), "$")
+    if f.non_gaap:
+        add("Non-GAAP EPS ($)", series("eps_ng"), "$")
     return rows if len(rows) > 2 else []
 
 
@@ -902,14 +916,22 @@ def estimates(c: Ctx, full: bool = False) -> Writer:
             continue
         line = f"We forecast {f.fc_years[i]} revenue of {musd(rev)} ({pct(g, 1, sign=True)} growth)"
         om, eps = f.f("op_margin", i), f.f("eps_diluted", i)
+        gw = "GAAP " if f.non_gaap else ""
         if om is not None:
-            line += f", an operating margin of {pct(om)}"
+            line += f", {'a GAAP' if gw else 'an'} operating margin of {pct(om)}"
         if eps is not None:
-            line += f" and diluted EPS of {money(eps)}"
+            line += f" and {gw}diluted EPS of {money(eps)}"
         w.say(line, ASSUMPTION, c.r(4))
+        ng = _non_gaap_line(c, i)
+        if ng:
+            w.say(ng, ASSUMPTION, c.r(4))
     w.end()
     # against the Street and guidance
+    if f.non_gaap:
+        _street_lines_non_gaap(c, w)
     for i in range(min(2, len(f.fc_years))):
+        if f.non_gaap:
+            break
         y = f.fc_years[i]
         for metric, ours, fmt in (
             ("revenue", f.f("revenue", i), musd),
@@ -976,6 +998,105 @@ def estimates(c: Ctx, full: bool = False) -> Writer:
             c.r(2, 3),
         )
     return w
+
+
+def _street_lines_non_gaap(c: Ctx, w: Writer) -> None:
+    """Our estimates against the Street when the draft compares on non-GAAP: revenue as before, EPS and
+    the operating margin like with like (non-GAAP to non-GAAP where both sides have it, else GAAP to
+    GAAP), the GAAP figure and the reconciliation once, and a note for any figure not compared."""
+    f = c.f
+    for i in range(min(2, len(f.fc_years))):
+        y = f.fc_years[i]
+        rev = f.f("revenue", i)
+        s = street(c.src, "revenue", y)
+        if rev and s and s.median:
+            w.say(
+                f"Our {y} revenue of {musd(rev)} is {pct(rev / s.median - 1, 1, sign=True)} against "
+                f"{s.who} at {musd(s.median)}",
+                GUIDANCE if s.kind == "guidance" else CONSENSUS,
+                c.r(4),
+                docs=s.docs(),
+            )
+        for metric in ("eps", "operating_margin"):
+            cmp = earnings_compare(c.src, f, metric, i)
+            x = cmp.diff
+            if x is None:
+                if cmp.note:
+                    w.note(cmp.note)
+                continue
+            fig = street(c.src, metric, y, basis=cmp.basis)
+            gap = x.gap_text() if x.unit == "pct" else pct(x.gap, 1, sign=True)
+            w.say(
+                f"Our {y} {x.metric} of {x.ours_text()} is {gap} against {x.who} at {x.street_text()}",
+                GUIDANCE if fig is not None and fig.kind == "guidance" else CONSENSUS,
+                c.r(4),
+                docs=x.docs,
+            )
+    bridge = gaap_bridge(c, 0)
+    if bridge:
+        for sentence in bridge[0]:
+            w.say(sentence, ASSUMPTION, c.r(4), urls=bridge[1])
+
+
+def _non_gaap_line(c: Ctx, i: int) -> str:
+    """Our non-GAAP operating margin and EPS for forecast year ``i`` (the Stage 4 layer), when the draft
+    compares on non-GAAP. Every figure names its basis."""
+    f = c.f
+    if not f.non_gaap or i >= len(f.fc_years):
+        return ""
+    om, eps = f.f("op_margin_ng", i), f.f("eps_ng", i)
+    parts = []
+    if om is not None:
+        parts.append(f"a non-GAAP operating margin of {pct(om)}")
+    if eps is not None:
+        parts.append(f"non-GAAP EPS of {money(eps)}")
+    if not parts:
+        return ""
+    return f"On the non-GAAP basis the Street uses, our {f.fc_years[i]} forecast is {join_names(parts)}"
+
+
+def gaap_bridge(c: Ctx, i: int = 0) -> tuple[list[str], list[str]] | None:
+    """From non-GAAP back to GAAP for forecast year ``i``: our GAAP EPS against our non-GAAP EPS, then
+    the adjustments behind the difference, which are the company's own reconciliation lines carried into
+    the forecast (cited to the 8-K exhibit they were read from). Returns (sentences, urls)."""
+    f = c.f
+    if not f.non_gaap or i >= len(f.fc_years):
+        return None
+    ng_eps = f.f("eps_ng", i)
+    g_eps = f.f("eps_diluted", i)
+    if g_eps is None:
+        g_eps = f.f("eps_gaap_layer", i)
+    if ng_eps is None or not g_eps or g_eps <= 0:
+        return None
+    out = [f"Our {f.fc_years[i]} GAAP diluted EPS is {money(g_eps)}, against non-GAAP EPS of {money(ng_eps)}"]
+    items = adjustment_names(f, i)
+    if items:
+        # the adjustments in a sentence of their own, with no number: the checks read a figure next to
+        # "stock-based compensation" as that line's value or growth
+        out.append(
+            "The difference is the company's own reconciliation carried into our forecast: non-GAAP "
+            f"earnings leave out {join_names(items)}, net of their tax effect"
+        )
+    src = f.layer.get("base_source") or {}
+    url = str(src.get("url") or "") if isinstance(src, dict) else ""
+    return out, [url] if url else []
+
+
+def _target_basis_lines(c: Ctx, eb: str, note: str) -> list[str]:
+    """What earnings the target multiple uses (Stage 5's ``earnings_basis``) and, when that is not the
+    basis the draft compares with the Street on, that the two differ."""
+    out = []
+    why = note.split(":", 1)[1].strip().rstrip(".") if ":" in note else ""
+    out.append(
+        f"The target multiple is applied to {bs.label(eb)} earnings" + (f", following {why}" if why else "")
+    )
+    draft = c.f.basis
+    if eb != draft:
+        out.append(
+            f"Our estimates are compared with the Street on a {bs.label(draft)} basis, while the target "
+            f"uses {bs.label(eb)} earnings: the two are not mixed in any one comparison"
+        )
+    return out
 
 
 def _guidance_line(c: Ctx, track: list[dict[str, Any]]) -> tuple[str, list[str]] | None:
@@ -1157,9 +1278,15 @@ def valuation(c: Ctx) -> Writer:
         line = f"We set the 12-month price target at {money(c.target)}"
         if label:
             line += f" using {label}"
+        eb = str(pt.get("earnings_basis") or "")
+        named = eb == bs.NON_GAAP or (c.f.non_gaap and eb == bs.GAAP)
         if pt.get("target_date"):
-            line += f", applied to the forward earnings of the 12 months to {pt['target_date']}"
+            what = f"forward {bs.label(eb)} earnings" if named else "forward earnings"
+            line += f", applied to the {what} of the 12 months to {pt['target_date']}"
         w.say(line, ASSUMPTION, c.r(5))
+        if named:
+            for sentence in _target_basis_lines(c, eb, str(pt.get("earnings_basis_note") or "")):
+                w.say(sentence, ASSUMPTION, c.r(4, 5))
         cur = pt.get("current_multiple")
         implied = pt.get("dcf_implied_multiple")
         if isinstance(cur, (int, float)) and isinstance(pt.get("multiple"), (int, float)):

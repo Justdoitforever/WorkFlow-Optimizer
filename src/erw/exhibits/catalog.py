@@ -1437,6 +1437,23 @@ CONS_KEYS = (
 )
 
 
+def _earnings_basis(d: ReportData) -> dict[str, Any]:
+    """The basis earnings lines are compared with the Street on (erw.engine.non_gaap.comparison_basis):
+    non-GAAP only with the Stage 4 layer on and non-GAAP Street figures, else GAAP."""
+    from erw.engine import non_gaap as ng
+
+    return ng.comparison_basis(d.forecast or {}, [r for r in d.street_rows if isinstance(r, dict)])
+
+
+def _layer_y1(layer: dict[str, Any], line: str) -> float | None:
+    """The first forecast year's value of a non-GAAP layer line."""
+    vals = list(layer.get(line) or [])
+    for p, v in zip(layer.get("periods") or [], vals, strict=False):
+        if not str(p).endswith("A"):
+            return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    return None
+
+
 def _ours(d: ReportData) -> dict[str, float | None]:
     rev_h = _ok(d.annual("revenue"))
     rev = d.fc_line("revenue")
@@ -1446,12 +1463,34 @@ def _ours(d: ReportData) -> dict[str, float | None]:
         for key, item in (("gross_margin", "gross_profit"), ("ebit_margin", "operating_income")):
             v = d.fc_line(item)
             out[key] = v[0] / rev[0] if v and v[0] is not None and rev[0] else None
+    cb = _earnings_basis(d)
+    if cb["basis"] == "non_gaap":
+        out["ebit_margin_non_gaap"] = _layer_y1(cb["layer"], "operating_margin")
+        out["eps_non_gaap"] = _layer_y1(cb["layer"], "eps")
     return out
+
+
+def _eps_street(d: ReportData, periods: list[str]) -> dict[str, Any] | None:
+    """The Street's non-GAAP EPS median for the first forecast year (each broker's latest note), when
+    the draft compares on non-GAAP; figures whose basis is not stated are never used."""
+    from erw.engine import basis as bs
+    from erw.engine.consensus import fy_year
+
+    y = fy_year(periods[0]) if periods else None
+    if y is None or _earnings_basis(d)["basis"] != bs.NON_GAAP:
+        return None
+    rows = [r for r in d.street_rows if isinstance(r, dict)]
+    got = bs.by_year(rows, "eps", bs.NON_GAAP, [y]).get(y)
+    if got is None:
+        return None
+    vals = [v for _n, v in got["sources"]]
+    return {**got, "period": f"FY{y}", "low": min(vals), "high": max(vals)}
 
 
 def _consensus(d: ReportData) -> list[tuple[str, str, Any]]:
     if not d.street_rows or not d.fc_line("revenue"):
         return []
+    from erw.engine import basis as bs
     from erw.engine import consensus as cs
 
     st = d.statement("base")
@@ -1460,9 +1499,17 @@ def _consensus(d: ReportData) -> list[tuple[str, str, Any]]:
     ]
     base_rev = _ok(d.annual("revenue"))[-1] if _ok(d.annual("revenue")) else None
     out = []
+    non_gaap = _earnings_basis(d)["basis"] == bs.NON_GAAP
     for key, name in CONS_KEYS:
         try:
             c = cs.consensus(key, d.street_rows, periods, 4, d.as_of_date(), base_rev)
+            if non_gaap and key == "ebit_margin":
+                # like with like: our non-GAAP margin against the Street's non-GAAP margin, else GAAP
+                n = cs.consensus(key, d.street_rows, periods, 4, d.as_of_date(), base_rev, bs.NON_GAAP)
+                if n.kind != "none" and n.median is not None:
+                    c, key, name = n, "ebit_margin_non_gaap", "Non-GAAP operating margin"
+                else:
+                    name = "GAAP operating margin"
         except Exception:  # noqa: BLE001
             continue
         if c.kind != "none" and c.median is not None:
@@ -1470,9 +1517,19 @@ def _consensus(d: ReportData) -> list[tuple[str, str, Any]]:
     return out
 
 
+def _cons_periods(d: ReportData) -> list[str]:
+    st = d.statement("base")
+    return [p for p in st.get("periods") or [] if not str(p).endswith("A")] or [
+        f"FY20{p[2:4]}E" for p in d.fc_periods()
+    ]
+
+
 def _cons_applies(d: ReportData) -> str | None:
     c = _consensus(d)
-    return f"Street figures for {', '.join(n.lower() for _, n, _ in c)}" if c else None
+    names = [n.lower() for _, n, _ in c]
+    if c and _eps_street(d, _cons_periods(d)):
+        names.append("non-GAAP EPS")
+    return f"Street figures for {', '.join(names)}" if c else None
 
 
 def _cons_build(d: ReportData, o: dict[str, Any]) -> Built:
@@ -1496,6 +1553,22 @@ def _cons_build(d: ReportData, o: dict[str, Any]) -> Built:
                 c.source_label or c.kind,
             ]
         )
+    eps = _eps_street(d, _cons_periods(d))
+    mine_eps = ours.get("eps_non_gaap")
+    if eps and mine_eps is not None:
+        gap = mine_eps / eps["median"] - 1 if eps["median"] else None
+        rows.append(
+            [
+                "Non-GAAP EPS ($)",
+                short_year(eps["period"] + "E"),
+                f"{mine_eps:,.2f}",
+                f"{eps['median']:,.2f}",
+                f"{eps['low']:,.2f}-{eps['high']:,.2f}",
+                str(eps["n"]),
+                f"{gap * 100:+.1f}%" if gap is not None else "-",
+                "Uploaded broker reports",
+            ]
+        )
     text = "Our estimates vs Street consensus"
     if big:
         side = "above" if big[1] > 0 else "below"
@@ -1503,7 +1576,7 @@ def _cons_build(d: ReportData, o: dict[str, Any]) -> Built:
     return Built(
         table=rows,
         takeaway=text,
-        units="%; bp = basis points",
+        units="%; bp = basis points" + ("; EPS in $, difference in %" if "EPS" in rows[-1][0] else ""),
         source=_src(d, f"{OURS} (base case)", "; ".join(d.street_sources) or "Street data"),
     )
 

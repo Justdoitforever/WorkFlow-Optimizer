@@ -2,7 +2,10 @@
 
 * :class:`Fin`: history from the approved Stage 3 and the base-case forecast from Stage 4, by year;
 * :func:`street`: the Street's figure for one metric and year (each broker's latest note; GAAP and
-  non-GAAP never mixed: EPS is compared only with GAAP estimates);
+  non-GAAP never mixed);
+* :func:`earnings_compare`: our EPS / operating margin against the Street's on one basis: non-GAAP to
+  non-GAAP when the Stage 4 non-GAAP layer is on and the Street quotes non-GAAP figures
+  (:attr:`Fin.basis`), else GAAP to GAAP; a figure whose basis is not stated is never compared;
 * :func:`differences`: where the analyst's model differs from consensus and the brokers (revenue,
   operating margin, EPS, price target), largest first, each with the model driver behind it;
 * :func:`debates`: the questions brokers argue about, each with the bull and the bear case in the
@@ -17,10 +20,11 @@ from statistics import median
 from typing import Any
 
 from erw.engine import basis as bs
+from erw.engine import non_gaap as ng
 from erw.services import scorecard as sc
 from erw.services.report_draft import text as tx
 from erw.services.report_draft.sources import Sources
-from erw.services.report_draft.writer import musd, pct, short_quote
+from erw.services.report_draft.writer import join_names, musd, pct, short_quote
 
 
 def _num(v: Any) -> float | None:
@@ -58,6 +62,16 @@ class Fin:
     hist: dict[str, list[float | None]]
     fc: dict[str, list[float | None]]
     financial: bool = False
+    # the basis our earnings are compared with the Street's on (erw.engine.non_gaap.comparison_basis):
+    # "non_gaap" only with the Stage 4 layer on and non-GAAP Street figures; ``layer`` is the base case's
+    # non-GAAP reconciliation ({} when the layer is off)
+    basis: str = bs.GAAP
+    layer: dict[str, Any] = field(default_factory=dict)
+    basis_why: str = ""
+
+    @property
+    def non_gaap(self) -> bool:
+        return self.basis == bs.NON_GAAP
 
     def h(self, item: str, i: int = -1) -> float | None:
         vals = self.hist.get(item) or []
@@ -141,7 +155,40 @@ def fin(src: Sources) -> Fin:
     fc["gross_margin"] = [_div(g, r) for g, r in zip(fc["gross_profit"], frev, strict=False)]
     fc["op_margin"] = [_div(o, r) for o, r in zip(fc["operating_income"], frev, strict=False)]
     fc["net_margin"] = [_div(n, r) for n, r in zip(fc["net_income"], frev, strict=False)]
-    return Fin(list(d.hist_labels), list(d.fc_periods("base")), hist, fc, bool(d.financial))
+    cb = ng.comparison_basis(d.forecast or {}, [r for r in d.street_rows or [] if isinstance(r, dict)])
+    layer: dict[str, Any] = cb["layer"] or {}
+    if layer:
+        est = [k for k, p in enumerate(layer.get("periods") or []) if not str(p).endswith("A")]
+        for key, line in (
+            ("eps_ng", "eps"),
+            ("op_margin_ng", "operating_margin"),
+            ("operating_income_ng", "operating_income"),
+            ("net_income_ng", "net_income"),
+            ("eps_gaap_layer", "gaap_eps"),
+        ):
+            vals = list(layer.get(line) or [])
+            fc[key] = [_num(vals[k]) if k < len(vals) else None for k in est]
+        # the company's own non-GAAP history (its reconciliation), by the history's year labels
+        recon = {
+            _fy(str(h.get("period") or "")): h
+            for h in ((d.forecast or {}).get("schedules") or {}).get("non_gaap", {}).get("history") or []
+            if isinstance(h, dict)
+        }
+        hist["eps_ng"] = [_num((recon.get(_fy(y)) or {}).get("non_gaap_eps")) for y in d.hist_labels]
+        hist["op_margin_ng"] = [
+            _div(_num((recon.get(_fy(y)) or {}).get("non_gaap_operating_income")), r)
+            for y, r in zip(d.hist_labels, rev, strict=False)
+        ]
+    return Fin(
+        list(d.hist_labels),
+        list(d.fc_periods("base")),
+        hist,
+        fc,
+        bool(d.financial),
+        basis=cb["basis"],
+        layer=layer,
+        basis_why=str(cb["why"]),
+    )
 
 
 # ------------------------------------------------------------------ the Street
@@ -181,18 +228,22 @@ def _fy(year_label_: str) -> str:
     return f"FY{y + 2000 if y < 100 else y}"
 
 
-def street(src: Sources, metric: str, year: str, *, gaap_only: bool = False) -> StreetFig | None:
+def street(
+    src: Sources, metric: str, year: str, *, gaap_only: bool = False, basis: str | None = None
+) -> StreetFig | None:
     """The Street's figure for ``metric`` in fiscal ``year`` (any label: "FY27E", "FY2027"): each
     broker's latest note, else a data provider's consensus, else company guidance. With ``gaap_only``
-    a non-GAAP figure is never used."""
+    a non-GAAP figure is never used; with ``basis`` a basis-sensitive figure is used only on that basis
+    (a figure whose basis is not stated never is)."""
     fy = _fy(year)
+    want = bs.GAAP if gaap_only else basis
     rows = [
         r
         for r in street_rows(src)
         if r.get("metric") == metric
         and str(r.get("period") or "") == fy
         and _num(r.get("value")) is not None
-        and (not gaap_only or not bs.is_sensitive(metric) or r.get("basis") == bs.GAAP)
+        and (want is None or not bs.is_sensitive(metric) or r.get("basis") == want)
     ]
     for kind in ("broker", "aggregator", "guidance"):
         pick = [r for r in rows if (r.get("source_kind") or "broker") == kind]
@@ -378,6 +429,14 @@ def differences(src: Sources, f: Fin) -> list[Difference]:
                     s.docs(),
                 )
             )
+        if f.non_gaap:
+            for metric in ("operating_margin", "eps"):
+                cmp = earnings_compare(src, f, metric, i)
+                if cmp.diff is not None:
+                    out.append(cmp.diff)
+                elif cmp.note:
+                    src.notes.append(cmp.note)
+            continue
         om = f.f("op_margin", i)
         s = street(src, "operating_margin", y, gaap_only=True)
         if om is not None and s is None and basis_unstated(src, "operating_margin", y):
@@ -439,6 +498,100 @@ def differences(src: Sources, f: Fin) -> list[Difference]:
             )
         )
     return sorted(out, key=lambda x: -x.size)
+
+
+# ------------------------------------------------------------------ earnings on one basis
+EARNINGS = {
+    # metric -> (our GAAP line, our non-GAAP line, words, unit)
+    "eps": ("eps_diluted", "eps_ng", "EPS", "usd"),
+    "operating_margin": ("op_margin", "op_margin_ng", "operating margin", "pct"),
+}
+
+
+@dataclass
+class EarningsCompare:
+    metric: str  # "eps" | "operating_margin"
+    year: str
+    basis: str  # the basis compared on ("" when nothing was compared)
+    diff: Difference | None = None
+    note: str = ""  # why nothing was compared (bases not stated / not matching), for the analyst
+
+
+def eps_driver(f: Fin, i: int) -> str:
+    """What drives our EPS against the Street's (the same words on either basis: the non-GAAP add-backs
+    explain GAAP against non-GAAP, not our figure against the Street's)."""
+    drv = "the revenue and margin assumptions above"
+    sh = f.f("diluted_shares", i)
+    sh0 = f.h("eps_diluted") and _div(f.h("net_income"), f.h("eps_diluted"))
+    if sh and sh0:
+        drv += f", with diluted shares of {sh:,.0f}m against {sh0:,.0f}m in {f.last}"
+    return drv
+
+
+def ng_margin_driver(f: Fin, i: int) -> str:
+    m0, m1 = f.h("op_margin_ng"), f.f("op_margin_ng", i)
+    if m0 is not None and m1 is not None:
+        return f"the non-GAAP operating margin moving from {pct(m0)} in {f.last} to {pct(m1)}"
+    return "the approved cost assumptions and the company's non-GAAP adjustments"
+
+
+def adjustment_names(f: Fin, i: int, top: int = 3) -> list[str]:
+    """The largest non-GAAP adjustments in forecast year ``i`` of the base case, in words, largest first
+    (the lines the company itself excludes in its reconciliation)."""
+    est = [k for k, p in enumerate(f.layer.get("periods") or []) if not str(p).endswith("A")]
+    if i >= len(est):
+        return []
+    k = est[i]
+    sized = []
+    for line in f.layer.get("lines") or []:
+        vals = line.get("values") or [] if isinstance(line, dict) else []
+        v = _num(vals[k]) if k < len(vals) else None
+        if v and abs(v) > 0 and line.get("include", True):
+            sized.append((abs(v), str(line.get("label") or line.get("line") or "").lower()))
+    sized.sort(key=lambda x: -x[0])
+    return [t[1].replace("amortization", "amortisation") for t in sized[:top] if t[1]]
+
+
+def earnings_compare(src: Sources, f: Fin, metric: str, i: int) -> EarningsCompare:
+    """Our ``metric`` (EPS or operating margin) in forecast year ``i`` against the Street's, like with
+    like: non-GAAP to non-GAAP when the draft compares on non-GAAP (:attr:`Fin.basis`) and both sides
+    have the figure, else GAAP to GAAP. A Street figure whose basis is not stated is never compared, and
+    the note says so."""
+    y = f.fc_years[i]
+    gaap_line, ng_line, words, unit = EARNINGS[metric]
+    order = [bs.NON_GAAP, bs.GAAP] if f.non_gaap else [bs.GAAP]
+    for basis in order:
+        ours = f.f(ng_line if basis == bs.NON_GAAP else gaap_line, i)
+        s = street(src, metric, y, basis=basis)
+        if ours is None or s is None or (unit == "usd" and not s.median):
+            continue
+        name = f"{bs.label(basis)} {words}"
+        if unit == "usd":
+            gap, drv = ours / s.median - 1, eps_driver(f, i)
+        else:
+            gap = ours - s.median
+            drv = ng_margin_driver(f, i) if basis == bs.NON_GAAP else margin_driver(f, i)
+        return EarningsCompare(
+            metric, y, basis, Difference(name, y, ours, s.median, gap, unit, s.who, drv, s.docs())
+        )
+    rows = _year_rows(src, metric, y)
+    ours_any = f.f(ng_line, i) if f.non_gaap else f.f(gaap_line, i)
+    if ours_any is None or not rows:
+        return EarningsCompare(metric, y, "")
+    have = {r.get("basis") for r in rows}
+    ours_basis = "non-GAAP or GAAP" if f.non_gaap else "GAAP"
+    if have == {bs.UNKNOWN}:
+        why = "do not say whether they are GAAP or non-GAAP"
+    else:
+        why = f"are only on a {join_names(sorted(bs.label(b) for b in have if b))} basis"
+        if bs.UNKNOWN in have:
+            why += " or do not state one"
+    return EarningsCompare(
+        metric,
+        y,
+        "",
+        note=f"{y} {words}: the Street's figures {why}; not compared with our {ours_basis} {words}.",
+    )
 
 
 # ------------------------------------------------------------------ broker debates
