@@ -684,7 +684,10 @@ def render_sections(
                 className="erw-s2-section",
             )
         )
-    return [*fit_card(payload), *cards]
+    # The industry card (pack and fit, accepted or suggested) heads the page, with the peer set: the page
+    # shows the first entry above the research inputs and the rest below them.
+    fit = fit_card(payload, proposals)
+    return [html.Div([*fit, cards[0]]) if fit else cards[0], *cards[1:]]
 
 
 # Stage 2 input kinds: research reports first (erw.agents.stage2_sources.KIND_DOC_TYPE)

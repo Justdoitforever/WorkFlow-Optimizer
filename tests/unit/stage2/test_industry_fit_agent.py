@@ -129,3 +129,48 @@ def test_peers_for_each_segments_module(monkeypatch):
     one = [seg_fact("Retail Stores", 400), seg_fact("Online Stores", 100)]
     props = agent_mod.IndustryFitAgent().propose(_ctx(monkeypatch, {"industry_pack_id": "retail"}, one))
     assert not [p for p in props if p.target_path == "peers[]"]
+
+
+def test_suggested_pack_and_fit_show_in_the_work_area_not_only_the_agent_panel(monkeypatch):
+    """Dress rehearsal 2, gap 9: the industry pack and fit were only in the collapsed agent panel."""
+    from app.pages import stage2_business as page
+
+    props = agent_mod.IndustryFitAgent().propose(_ctx(monkeypatch, {"industry_pack_id": "retail"}, FACTS))
+    fit = next(p for p in props if p.target_path == "industry_fit")
+    pending = [
+        {
+            "proposal_id": "p1",
+            "target_path": "industry_pack_id",
+            "proposed_value": "banks",
+            "rationale": "Industry pack 'Banks' from SIC 6021.",
+            "decision": None,
+        },
+        {
+            "proposal_id": "p2",
+            "target_path": "industry_fit",
+            "proposed_value": fit.proposed_value,
+            "rationale": "",
+            "decision": None,
+        },
+    ]
+    (card,) = fit_card({}, pending)
+    text = _dump(card)
+    assert "Banks" in text and "Suggested" in text and "Consumer Banking" in text
+    assert '"proposal": "p1"' in text and '"proposal": "p2"' in text  # Accept / Reject on each
+    assert '"type": "s2-decide"' in text  # the work area's own decision buttons
+    # once accepted, the pack is shown as in use, with no buttons
+    (card,) = fit_card({"industry_pack_id": "banks"}, [dict(pending[0], decision="accepted")])
+    text = _dump(card)
+    assert "In use" in text and "s2-decide" not in text
+    # on the page: above the peer set, which stays the first block
+    first = page.render_sections({}, pending)[0]
+    shown = _dump(first)
+    assert shown.index("Industry pack") < shown.index("Peer")
+
+
+def _dump(component):
+    import json
+
+    return json.dumps(
+        component, default=lambda o: o.to_plotly_json() if hasattr(o, "to_plotly_json") else str(o)
+    )

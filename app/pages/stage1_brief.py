@@ -336,8 +336,8 @@ def work_area() -> html.Div:
                 [
                     html.I(className="bi bi-lightning-charge"),
                     "Name the company, tick the expected deliverables and choose who the research is "
-                    "for: the rest of the brief has defaults, so you can approve this stage straight away. Open “Give the research more "
-                    "direction” to set your own.",
+                    "for: the rest of the brief has defaults, so you can approve this stage straight "
+                    "away. Open “Give the research more direction” to set your own.",
                 ],
                 className="erw-plan-note mb-3",
             ),
