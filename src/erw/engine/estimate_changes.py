@@ -421,8 +421,10 @@ def fmt_change(v: float | None, unit: str) -> str:
     if v is None:
         return "-"
     if unit == "pct":
-        return f"{v * 1e4:+.0f} bp"
-    return f"{v * 100:+.1f}%"
+        bp = round(v * 1e4)
+        return f"{bp:+d} bp" if bp else "0 bp"  # never "-0 bp"
+    p = round(v * 100, 1)
+    return f"{p:+.1f}%" if p else "0.0%"  # never "-0.0%"
 
 
 def row_label(r: Row) -> str:

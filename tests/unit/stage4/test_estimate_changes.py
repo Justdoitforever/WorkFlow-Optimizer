@@ -178,6 +178,7 @@ def test_later_years_roll_on_and_baseline():
     assert t.row("revenue", 2027).prev == pytest.approx(11_000)
     assert "Baseline" in ec.grid(t)[0]
     assert ec.baseline_code("baseline: e2") == "E2" and ec.baseline_code("") == ""
+    assert ec.fmt_change(-0.0001, "usd_m") == "0.0%" and ec.fmt_change(-0.00001, "pct") == "0 bp"
 
 
 # ------------------------------------------------------------------------------------ version history
