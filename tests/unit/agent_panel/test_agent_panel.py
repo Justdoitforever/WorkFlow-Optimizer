@@ -247,18 +247,28 @@ def test_stage6_agent_answers_from_approved_outputs():
     assert len(answers) == 2
     a5 = next(a for a in answers if a["question"].startswith("What does"))
     assert "$112.50" in a5["answer"] and a5["object_refs"] == ["stage5:o5"]
-    assert any(p.target_path == "catalysts[]" for p in props)
-    assert {p.proposed_value for p in props if p.target_path == "risks[]"} == {"Big one-off", "Tariffs"}
-    report = next(p.proposed_value for p in props if p.target_path == "report_doc")
-    assert "# Costco" in report and "$112.50" in report and "TODO" in report
+    # catalysts are dated events or say "date not found"; an external factor is not a catalyst or a risk
+    cats = [p for p in props if p.target_path == "catalysts[]"]
+    assert cats and all(p.proposed_value["date"] or "No date was found" in p.rationale for p in cats)
+    assert {p.proposed_value for p in props if p.target_path == "risks[]"} == {"Big one-off"}
+    drafts = [p.proposed_value for p in props if p.target_path == "draft_sections[]"]
+    assert drafts and not any(p.target_path == "report_doc" for p in props)
+    body = " ".join(d["body"] for d in drafts)
+    assert "$112.50" in body and "TODO" not in body
+    for d in drafts:  # every drafted sentence is a labelled claim of that section
+        assert d["label"] and all(c["text"] in d["body"] and c["claim_type"] for c in d["_claims"])
+    # EDGAR was not asked (no SEC contact in tests): said in the notes, and nothing drafted from it
+    assert any("SEC EDGAR was not asked" in n for n in ctx.notes)
+    assert not any("sec.gov" in e for d in drafts for c in d["_claims"] for e in c["evidence_ids"])
 
+    sections = [{"id": f"s{i}", "title": d["title"], "body": "My own words."} for i, d in enumerate(drafts)]
     answered = {
         "key_question_answers": [{"question": "Are earnings clean", "answer": "Yes"}],
-        "report_doc": "x",
+        "sections": sections,
     }
     later = ViewAgent().propose(ctx_for(StageId.VIEW, inherited, answered, parents=parents))
     assert len([p for p in later if p.target_path == "key_question_answers[]"]) == 1
-    assert not any(p.target_path == "report_doc" for p in later)
+    assert not any(p.target_path == "draft_sections[]" for p in later)  # written sections are left alone
 
 
 def test_registry_has_stage5_and_stage6_agents():
@@ -282,20 +292,23 @@ def test_app_builds_with_new_panel(db_url, monkeypatch):
     _factory.cache_clear()
 
 
-def test_stage6_report_skeleton_fits_the_editor():
-    from erw.agents.stage6_view import report_skeleton
-    from erw.services.report_doc import DEFAULT_SECTIONS, split_report_doc
+def test_stage6_drafts_merge_into_the_editor():
+    from erw.services.report_doc import merge_drafts
 
     val = {
         "wacc_build": {"share_price": {"value": 100.0}},
         "football_field": [{"case": "probability-weighted", "blended": 112.5}],
     }
-    title, sections = split_report_doc(report_skeleton({"valuation": val}, "Costco"))
-    assert title.startswith("Costco") and sections
-    assert all(s["title"] in DEFAULT_SECTIONS for s in sections)
-    ctx = ctx_for(
-        StageId.VIEW,
-        {"brief": {}, "valuation": val},
-        {"sections": [{"id": "s1", "title": "Thesis", "body": "x"}]},
-    )
-    assert not any(p.target_path == "report_doc" for p in ViewAgent().propose(ctx))
+    inh = {
+        "brief": {"company": {"name": "Costco", "ticker": "COST"}, "framing": "sell_side"},
+        "valuation": val,
+    }
+    props = ViewAgent().propose(ctx_for(StageId.VIEW, inh, {}))
+    drafts = [p.proposed_value for p in props if p.target_path == "draft_sections[]"]
+    merged = merge_drafts({"draft_sections": drafts})
+    titles = [s["title"] for s in merged["sections"]]
+    assert titles == [d["title"] for d in drafts]  # the template's order
+    assert {c["section_id"] for c in merged["claims"]} <= {s["id"] for s in merged["sections"]}
+    # a section the analyst wrote keeps its text; the drafted one is added below it
+    own = {"sections": [{"id": "s1", "title": titles[0], "body": "My view."}], "draft_sections": drafts[:1]}
+    assert merge_drafts(own)["sections"][0]["body"].startswith("My view.")

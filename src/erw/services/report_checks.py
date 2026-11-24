@@ -305,10 +305,9 @@ def consistency_items(view: dict[str, Any], inherited: dict[str, Any], refs: rn.
             )
         )
     # rating: the field against what the text says, and against the template's bands if it has any
-    from erw.domain.stages.stage6_templates import template_for  # late: avoids an import cycle
+    from erw.domain.stages.stage6_templates import report_template  # late: avoids an import cycle
 
-    brief = inherited.get(StageId.BRIEF.key) or {}
-    template = template_for(brief.get("framing"))
+    template = report_template(view, inherited)
     rating = str(view.get("rating_or_conviction") or "").strip()
     words = {o.split()[0].lower(): o for o in template.rating_options}
     mine = rating.split()[0].lower() if rating else ""

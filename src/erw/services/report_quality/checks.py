@@ -106,7 +106,7 @@ class Ctx:
     def text(self, topic: str = "") -> str:
         """Body text of a topic's sections (all sections when ``topic`` is empty)."""
         secs = self.of_topic(topic) if topic else self.sections
-        return "\n\n".join(str(s.get("body") or "") for s in secs)
+        return "\n\n".join(body(s) for s in secs)
 
     def exhibits(self) -> list[tuple[int, dict[str, Any], Any]]:
         """(number, exhibit, Built) for every exhibit in the report, in reading order."""
@@ -125,6 +125,14 @@ class Ctx:
     def suggested_title(self, topic: str) -> str:
         first = topic.split("|")[0]
         return str(((self.topics.get(first) or {}).get("title") or [self.topic_label(topic).capitalize()])[0])
+
+
+def body(section: dict[str, Any]) -> str:
+    """A section's text without placeholders (TODO lines, "TODO: your conclusion" prompts): a skeleton
+    is not content."""
+    from erw.domain.stages.stage6_templates import substantive
+
+    return substantive(str(section.get("body") or ""))
 
 
 def norm(text: str) -> str:
@@ -251,7 +259,7 @@ def section(c: Ctx, p: dict[str, Any]) -> Outcome:
             target=f"add-section:{title}",
             group=group,
         )
-    n = sum(words(str(s.get("body") or "")) for s in secs)
+    n = sum(words(body(s)) for s in secs)
     names = ", ".join(f"“{s.get('title', '')}”" for s in secs[:3])
     first = str(secs[0].get("id") or "")
     if n == 0:

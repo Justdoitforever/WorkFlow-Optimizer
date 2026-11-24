@@ -59,10 +59,17 @@ def options() -> list[dict[str, str]]:
     return [{"label": r["name"], "value": rid} for rid, r in rubrics().items()]
 
 
-def default_id(inherited: dict[str, Any]) -> str:
-    """The rubric the Stage 1 framing selects (each rubric lists the framings it is the default for)."""
-    framing = str(((inherited or {}).get("brief") or {}).get("framing") or "buy_side")
+def default_id(inherited: dict[str, Any], view: dict[str, Any] | None = None) -> str:
+    """The rubric the report's template is scored on (the CFA Research Challenge layout on the CFA
+    rubric), else the one the Stage 1 framing selects (each rubric lists the framings it is the default
+    for)."""
+    from erw.domain.stages.stage6_templates import report_template  # late: keeps this module light
+
     all_ = rubrics()
+    own = report_template(view or {}, inherited or {}).rubric
+    if (view or {}).get("layout") and own in all_:
+        return own
+    framing = str(((inherited or {}).get("brief") or {}).get("framing") or "buy_side")
     return next((rid for rid, r in all_.items() if framing in (r.get("default_for") or [])), next(iter(all_)))
 
 
@@ -72,7 +79,7 @@ def chosen(view: dict[str, Any], inherited: dict[str, Any]) -> dict[str, Any]:
     q: dict[str, Any] = raw if isinstance(raw, dict) else {}
     rid = str(q.get("rubric") or "")
     return {
-        "rubric": rid if rid in rubrics() else default_id(inherited),
+        "rubric": rid if rid in rubrics() else default_id(inherited, view),
         "self": [str(x) for x in q.get("self") or []],
         "excluded": [str(x) for x in q.get("excluded") or []],
     }

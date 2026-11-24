@@ -1,0 +1,598 @@
+"""The numbers and comparisons the drafted prose rests on (pure; reads :class:`Sources` only).
+
+* :class:`Fin`: history from the approved Stage 3 and the base-case forecast from Stage 4, by year;
+* :func:`street`: the Street's figure for one metric and year (each broker's latest note; GAAP and
+  non-GAAP never mixed: EPS is compared only with GAAP estimates);
+* :func:`differences`: where the analyst's model differs from consensus and the brokers (revenue,
+  operating margin, EPS, price target), largest first, each with the model driver behind it;
+* :func:`debates`: the questions brokers argue about, each with the bull and the bear case in the
+  brokers' own words and a citation (a side no broker took is said to be missing, not invented).
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from statistics import median
+from typing import Any
+
+from erw.engine import basis as bs
+from erw.services import scorecard as sc
+from erw.services.report_draft import text as tx
+from erw.services.report_draft.sources import Sources
+from erw.services.report_draft.writer import musd, pct, short_quote
+
+
+def _num(v: Any) -> float | None:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _div(a: float | None, b: float | None) -> float | None:
+    return a / b if a is not None and b not in (None, 0) else None
+
+
+def _growth(series: list[float | None]) -> list[float | None]:
+    out: list[float | None] = [None]
+    for a, b in zip(series, series[1:], strict=False):
+        r = _div(b, a)
+        out.append(r - 1 if r is not None else None)
+    return out
+
+
+def _year_gap(hist: list[str], fc: list[str]) -> int | None:
+    def yr(label: str) -> int | None:
+        m = re.search(r"(\d{2,4})", label)
+        if not m:
+            return None
+        y = int(m.group(1))
+        return y + 2000 if y < 100 else y
+
+    a, b = (yr(hist[-1]) if hist else None), (yr(fc[0]) if fc else None)
+    return b - a if a is not None and b is not None else None
+
+
+@dataclass
+class Fin:
+    years: list[str]  # history, short labels: FY21 ... FY25
+    fc_years: list[str]  # FY26E ...
+    hist: dict[str, list[float | None]]
+    fc: dict[str, list[float | None]]
+    financial: bool = False
+
+    def h(self, item: str, i: int = -1) -> float | None:
+        vals = self.hist.get(item) or []
+        try:
+            return vals[i]
+        except IndexError:
+            return None
+
+    def f(self, item: str, i: int = 0) -> float | None:
+        vals = self.fc.get(item) or []
+        try:
+            return vals[i]
+        except IndexError:
+            return None
+
+    @property
+    def last(self) -> str:
+        return self.years[-1] if self.years else ""
+
+    def cagr(self, item: str, n: int = 4) -> tuple[float | None, str]:
+        vals = [v for v in (self.hist.get(item) or [])]
+        if len(vals) < 2:
+            return None, ""
+        n = min(n, len(vals) - 1)
+        a, b = vals[-1 - n], vals[-1]
+        if not a or not b or a <= 0 or b <= 0:
+            return None, ""
+        return (b / a) ** (1 / n) - 1, f"{self.years[-1 - n]}-{self.years[-1]}"
+
+
+def fin(src: Sources) -> Fin:
+    d = src.data
+    hist: dict[str, list[float | None]] = {}
+    for item in (
+        "revenue",
+        "gross_profit",
+        "operating_income",
+        "net_income",
+        "eps_diluted",
+        "cfo",
+        "capex",
+        "buybacks",
+        "dividends",
+        "rd",
+        "sbc",
+    ):
+        hist[item] = [_num(v) for v in d.annual(item)]
+    for item in ("cash", "securities", "debt", "equity", "total_assets"):
+        hist[item] = [_num(v) for v in d.year_end(item)]
+    rev = hist["revenue"]
+    hist["growth"] = _growth(rev)
+    hist["gross_margin"] = [_div(g, r) for g, r in zip(hist["gross_profit"], rev, strict=False)]
+    hist["op_margin"] = [_div(o, r) for o, r in zip(hist["operating_income"], rev, strict=False)]
+    hist["net_margin"] = [_div(n, r) for n, r in zip(hist["net_income"], rev, strict=False)]
+    hist["fcf"] = [
+        c - abs(x) if c is not None and x is not None else None
+        for c, x in zip(hist["cfo"], hist["capex"], strict=False)
+    ]
+    eq = hist["equity"]
+    roe: list[float | None] = [None]
+    roe += [
+        _div(n, (a + b) / 2) if n is not None and a and b else None
+        for n, a, b in zip(hist["net_income"][1:], eq, eq[1:], strict=False)
+    ]
+    hist["roe"] = roe
+    fc: dict[str, list[float | None]] = {}
+    for item in (
+        "revenue",
+        "gross_profit",
+        "operating_income",
+        "net_income",
+        "eps_diluted",
+        "unlevered_fcf",
+        "diluted_shares",
+    ):
+        fc[item] = [_num(v) for v in d.fc_line(item)]
+    frev = fc["revenue"]
+    fc["growth"] = _growth([rev[-1] if rev else None, *frev])[1:] if frev else []
+    if fc["growth"] and _year_gap(list(d.hist_labels), list(d.fc_periods("base"))) != 1:
+        fc["growth"][0] = None  # the forecast does not start the year after the last reported year
+    fc["gross_margin"] = [_div(g, r) for g, r in zip(fc["gross_profit"], frev, strict=False)]
+    fc["op_margin"] = [_div(o, r) for o, r in zip(fc["operating_income"], frev, strict=False)]
+    fc["net_margin"] = [_div(n, r) for n, r in zip(fc["net_income"], frev, strict=False)]
+    return Fin(list(d.hist_labels), list(d.fc_periods("base")), hist, fc, bool(d.financial))
+
+
+# ------------------------------------------------------------------ the Street
+@dataclass
+class StreetFig:
+    metric: str
+    year: str  # "FY2027"
+    median: float
+    n: int
+    low: float
+    high: float
+    kind: str  # "brokers" | the aggregator's name | "guidance"
+    names: list[str]
+    rows: list[dict[str, Any]]
+
+    @property
+    def who(self) -> str:
+        if self.kind == "brokers":
+            return f"the median of {self.n} broker{'s' if self.n != 1 else ''} ({', '.join(self.names[:4])})"
+        if self.kind == "guidance":
+            return "company guidance"
+        return f"consensus ({self.kind})"
+
+    def docs(self) -> list[str]:
+        out = []
+        for r in self.rows:
+            if r.get("doc_id"):
+                out.append(f"{r['doc_id']} p.{r['page']}" if r.get("page") else str(r["doc_id"]))
+        return out
+
+
+def _fy(year_label_: str) -> str:
+    m = re.search(r"(\d{2,4})", year_label_)
+    if not m:
+        return ""
+    y = int(m.group(1))
+    return f"FY{y + 2000 if y < 100 else y}"
+
+
+def street(src: Sources, metric: str, year: str, *, gaap_only: bool = False) -> StreetFig | None:
+    """The Street's figure for ``metric`` in fiscal ``year`` (any label: "FY27E", "FY2027"): each
+    broker's latest note, else a data provider's consensus, else company guidance. With ``gaap_only``
+    a non-GAAP figure is never used."""
+    fy = _fy(year)
+    rows = [
+        r
+        for r in street_rows(src)
+        if r.get("metric") == metric
+        and str(r.get("period") or "") == fy
+        and _num(r.get("value")) is not None
+        and (not gaap_only or not bs.is_sensitive(metric) or r.get("basis") == bs.GAAP)
+    ]
+    for kind in ("broker", "aggregator", "guidance"):
+        pick = [r for r in rows if (r.get("source_kind") or "broker") == kind]
+        if not pick:
+            continue
+        latest: dict[str, dict[str, Any]] = {}
+        for r in pick:
+            b = str(r.get("broker") or "?")
+            if b not in latest or str(r.get("report_date") or "") > str(latest[b].get("report_date") or ""):
+                latest[b] = r
+        vals = [float(r["value"]) for r in latest.values()]
+        label = (
+            "brokers" if kind == "broker" else "guidance" if kind == "guidance" else str(next(iter(latest)))
+        )
+        return StreetFig(
+            metric,
+            fy,
+            median(vals),
+            len(vals),
+            min(vals),
+            max(vals),
+            label,
+            sorted(latest),
+            list(latest.values()),
+        )
+    return None
+
+
+def street_rows(src: Sources) -> list[dict[str, Any]]:
+    """The company's Street rows with their accounting basis tagged (erw.engine.basis: the source's own
+    label, a labelled repeat, or GAAP when no source for the company quotes adjusted figures; else not
+    stated). Peers' rows are left out."""
+    return bs.clean([r for r in src.data.street_rows if isinstance(r, dict) and not r.get("peer")])
+
+
+def _year_rows(src: Sources, metric: str, year: str) -> list[dict[str, Any]]:
+    fy = _fy(year)
+    return [r for r in street_rows(src) if r.get("metric") == metric and str(r.get("period") or "") == fy]
+
+
+def non_gaap_only(src: Sources, metric: str, year: str) -> bool:
+    """The Street gives this figure only on a non-GAAP (adjusted) basis."""
+    rows = _year_rows(src, metric, year)
+    return bool(rows) and all(r.get("basis") == bs.NON_GAAP for r in rows)
+
+
+def basis_unstated(src: Sources, metric: str, year: str) -> bool:
+    """The Street gives this basis-sensitive figure, but none of it is labelled GAAP and some of it
+    states no basis while other sources for the company quote non-GAAP figures: it is not compared with
+    a GAAP figure (and nothing is guessed from how close the numbers are)."""
+    rows = _year_rows(src, metric, year)
+    return (
+        bs.is_sensitive(metric)
+        and bool(rows)
+        and not any(r.get("basis") == bs.GAAP for r in rows)
+        and any(r.get("basis") == bs.UNKNOWN for r in rows)
+    )
+
+
+def broker_targets(src: Sources) -> dict[str, Any]:
+    from erw.engine.consensus import targets
+
+    tv = targets(src.data.broker_views, src.as_of)
+    out = tv.summary()
+    out["latest"] = tv.latest
+    return out
+
+
+# ------------------------------------------------------------------ where we differ
+@dataclass
+class Difference:
+    metric: str  # revenue | operating margin | EPS | price target
+    year: str
+    ours: float
+    street: float
+    gap: float  # ours / street - 1 (margins: ours - street, in fraction points)
+    unit: str  # usd_m | pct | usd
+    who: str  # whose figure
+    driver: str  # the model input behind our number, in words
+    docs: list[str] = field(default_factory=list)
+    stages: tuple[int, ...] = (4,)
+
+    @property
+    def size(self) -> float:
+        """Comparable size: a margin gap of 1 pt counts like a 2% revenue gap."""
+        return abs(self.gap) * (2.0 if self.unit == "pct" else 1.0)
+
+    def ours_text(self) -> str:
+        return _fmt(self.ours, self.unit)
+
+    def street_text(self) -> str:
+        return _fmt(self.street, self.unit)
+
+    def gap_text(self) -> str:
+        if self.unit == "pct":
+            return f"{self.gap * 100:+.1f} pts"
+        return f"{self.gap:+.1%}"
+
+
+def _fmt(v: float, unit: str) -> str:
+    if unit == "usd_m":
+        return musd(v)
+    if unit == "pct":
+        return pct(v)
+    return f"${v:,.2f}"
+
+
+def revenue_driver(src: Sources, f: Fin, i: int) -> str:
+    """What drives our revenue in forecast year ``i``: the segment that adds most to growth (linked model
+    with a segment build), else our growth against last year's."""
+    st = src.data.statement("base")
+    seg = (st.get("segments") or {}).get("lines") or [] if isinstance(st, dict) else []
+    periods = list(st.get("periods") or []) if isinstance(st, dict) else []
+    est = [k for k, p in enumerate(periods) if not str(p).endswith("A")]
+    total = f.f("revenue", i)
+    if seg and len(est) > i and total:
+        k = est[i]
+        best: tuple[float, str, float, float] | None = None
+        for line in seg:
+            vals = line.get("values") or []
+            if not isinstance(line, dict) or k >= len(vals) or k < 1:
+                continue
+            cur, prev = _num(vals[k]), _num(vals[k - 1])
+            if cur is None or not prev:
+                continue
+            add = cur - prev
+            if best is None or add > best[0]:
+                best = (
+                    add,
+                    str(line.get("label") or line.get("line_id") or "a segment"),
+                    cur / prev - 1,
+                    cur / total,
+                )
+        if best and best[0] > 0:
+            return (
+                f"{best[1]} ({pct(best[3], 0)} of revenue) growing {pct(best[2])}, the largest contributor "
+                "in "
+                f"the approved segment build"
+            )
+    g, last = f.f("growth", i), f.h("growth")
+    if g is not None and last is not None:
+        return f"revenue growth of {pct(g)} in {f.fc_years[i]} against {pct(last)} in {f.last}"
+    return "the approved revenue forecast"
+
+
+def margin_driver(f: Fin, i: int) -> str:
+    gm0, gm1 = f.h("gross_margin"), f.f("gross_margin", i)
+    om0, om1 = f.h("op_margin"), f.f("op_margin", i)
+    if None in (om0, om1):
+        return "the approved cost assumptions"
+    assert om0 is not None and om1 is not None
+    if gm0 is not None and gm1 is not None and not f.financial:
+        dg = gm1 - gm0
+        dopex = (om1 - gm1) - (om0 - gm0)  # minus operating costs as a share of revenue
+        if abs(dg) >= abs(dopex):
+            return f"the gross margin moving from {pct(gm0)} in {f.last} to {pct(gm1)}"
+        return (
+            f"operating costs moving from {pct(gm0 - om0)} of revenue in {f.last} to {pct(gm1 - om1)} "
+            f"(operating margin {pct(om0)} to {pct(om1)})"
+        )
+    return f"the operating margin moving from {pct(om0)} in {f.last} to {pct(om1)}"
+
+
+def differences(src: Sources, f: Fin) -> list[Difference]:
+    """Our base case against the Street for the first two forecast years, and our target against the
+    brokers'. Only figures on the same basis are compared."""
+    out: list[Difference] = []
+    for i in range(min(2, len(f.fc_years))):
+        y = f.fc_years[i]
+        rev = f.f("revenue", i)
+        s = street(src, "revenue", y)
+        if rev and s and s.median:
+            out.append(
+                Difference(
+                    "revenue",
+                    y,
+                    rev,
+                    s.median,
+                    rev / s.median - 1,
+                    "usd_m",
+                    s.who,
+                    revenue_driver(src, f, i),
+                    s.docs(),
+                )
+            )
+        om = f.f("op_margin", i)
+        s = street(src, "operating_margin", y, gaap_only=True)
+        if om is not None and s is None and basis_unstated(src, "operating_margin", y):
+            src.notes.append(
+                f"{y} operating margin: the brokers' figures do not say whether they are GAAP or non-GAAP, "
+                "and "
+                "other sources for the company quote non-GAAP figures; not compared with our GAAP margin."
+            )
+        if om is not None and s:
+            out.append(
+                Difference(
+                    "operating margin",
+                    y,
+                    om,
+                    s.median,
+                    om - s.median,
+                    "pct",
+                    s.who,
+                    margin_driver(f, i),
+                    s.docs(),
+                )
+            )
+        eps = f.f("eps_diluted", i)
+        s = street(src, "eps", y, gaap_only=True)
+        if eps and s is None and basis_unstated(src, "eps", y):
+            src.notes.append(
+                f"{y} EPS: the brokers' figures do not say whether they are GAAP or non-GAAP, and other "
+                "sources "
+                "for the company quote non-GAAP EPS; not compared with our GAAP EPS."
+            )
+        if eps and s and s.median:
+            drv = "the revenue and margin assumptions above"
+            sh = f.f("diluted_shares", i)
+            sh0 = f.h("eps_diluted") and _div(f.h("net_income"), f.h("eps_diluted"))
+            if sh and sh0:
+                drv += f", with diluted shares of {sh:,.0f}m against {sh0:,.0f}m in {f.last}"
+            out.append(Difference("EPS", y, eps, s.median, eps / s.median - 1, "usd", s.who, drv, s.docs()))
+    tgt = src.data.target
+    bt = broker_targets(src)
+    if tgt and bt.get("median"):
+        label = sc.price_target_label(src.data.valuation) or "the approved valuation"
+        docs = [
+            f"{v['doc_id']} p.{v['page']}" if v.get("page") else str(v.get("doc_id"))
+            for v in bt.get("latest") or []
+            if v.get("doc_id")
+        ]
+        out.append(
+            Difference(
+                "price target",
+                "12-month",
+                float(tgt),
+                float(bt["median"]),
+                float(tgt) / float(bt["median"]) - 1,
+                "usd",
+                f"the median of {bt['n']} broker target{'s' if bt['n'] != 1 else ''}",
+                label,
+                docs,
+                (5,),
+            )
+        )
+    return sorted(out, key=lambda x: -x.size)
+
+
+# ------------------------------------------------------------------ broker debates
+BULL = re.compile(
+    r"\b(?:upside|accelerat\w*|beat\w*|strong\w*|tailwind\w*|better|outperform\w*|re-?rat\w*|undervalu\w*|"
+    r"opportunit\w*|expand\w*|inflect\w*|improv\w*|attractive|ahead|raise[sd]?|durable|leader\w*)\b",
+    re.I,
+)
+BEAR = re.compile(
+    r"\b(?:downside|decelerat\w*|miss\w*|weak\w*|headwind\w*|pressure\w*|slow\w*|concern\w*|risk\w*|"
+    r"compet\w*|disrupt\w*|overvalu\w*|cut|lower\w*|declin\w*|erosion|erod\w*|cautious|uncertain\w*|threat\w*)\b",
+    re.I,
+)
+RATING_SIDE = {"buy": "bull", "sell": "bear", "hold": ""}
+
+
+@dataclass
+class Quote:
+    text: str
+    broker: str
+    date: str
+    doc_id: str
+    page: int | None
+    rating: str = ""
+
+    @property
+    def cite(self) -> str:
+        p = f", p.{self.page}" if self.page else ""
+        return f"{self.broker}, {self.date}{p}"
+
+    @property
+    def doc_ref(self) -> str:
+        return f"{self.doc_id} p.{self.page}" if self.page else self.doc_id
+
+
+@dataclass
+class Debate:
+    topic: str
+    bull: list[Quote]
+    bear: list[Quote]
+    ours: str = ""  # where the analyst's model stands, in words
+
+
+def broker_sentences(src: Sources) -> list[Quote]:
+    """Sentences from the company's own broker reports that are about this company, are not boilerplate
+    and are not about another company. Earnings-call questions are not broker views."""
+    own = tx.names_of(src.company, src.ticker)
+    others = tx.other_names(list((src.data.business or {}).get("peers") or []), own)
+    ratings = {
+        str(v.get("doc_id")): str(v.get("rating_norm") or v.get("rating") or "").lower()
+        for v in src.data.broker_views
+    }
+    out: list[Quote] = []
+    for rec in src.docs:
+        if rec.get("doc_type") != "broker_report":
+            continue
+        sector = str(rec.get("scope") or "") == "sector"
+        pages = rec.get("text") or []
+        for no, page in enumerate(pages, start=1):
+            if not isinstance(page, str) or tx.disclosure_page(page):
+                continue
+            for s in tx.sentences(page):
+                if len(s) < 50 or len(s) > 420 or tx.boilerplate(s):
+                    continue
+                if sector and not tx.mentions(s, own):
+                    continue
+                if not tx.about_company(s, own, others):
+                    continue
+                if sum(ch.isdigit() for ch in s) > len(s) * 0.25:  # a table row read as text
+                    continue
+                out.append(
+                    Quote(
+                        short_quote(s, 40),
+                        str(rec.get("broker") or rec.get("filename") or "broker"),
+                        str(rec.get("report_date") or ""),
+                        str(rec.get("doc_id") or ""),
+                        no,
+                        ratings.get(str(rec.get("doc_id")), ""),
+                    )
+                )
+    return out
+
+
+def _topic_words(name: str) -> set[str]:
+    return {w for w in tx.words_of(name) if len(w) >= 4} | {
+        a.lower() for a in re.findall(r"\b[A-Z]{2,6}\b", name) if a not in ("KPI", "USD")
+    }
+
+
+def debate_topics(src: Sources) -> list[tuple[str, set[str]]]:
+    """Candidate debate topics: the brief's own key questions, then the approved Stage 2 KPIs and
+    drivers (what the company is judged on), each with the words that find it in a broker's text."""
+    biz = src.data.business or {}
+    brief = src.brief
+    out: list[tuple[str, set[str]]] = []
+    for q in brief.get("key_questions") or []:
+        text = str((q or {}).get("question") or "").strip()
+        # a question the analyst wrote; not one quoting a document's raw text
+        if text and len(text) <= 120 and not re.search(r"[\"“”]", text):
+            out.append((text.rstrip("?"), _topic_words(text)))
+    for k in biz.get("kpis") or []:
+        if isinstance(k, dict) and k.get("name"):
+            out.append((str(k["name"]), _topic_words(str(k["name"]))))
+    for drv in biz.get("driver_tree") or []:
+        if isinstance(drv, dict) and drv.get("name"):
+            out.append(
+                (str(drv["name"]), _topic_words(str(drv["name"]) + " " + str(drv.get("definition") or "")))
+            )
+    for fct in biz.get("external_factors") or []:
+        if isinstance(fct, dict) and fct.get("factor"):
+            out.append((str(fct["factor"]), _topic_words(str(fct["factor"]))))
+    return [(t, w) for t, w in out if w]
+
+
+def _overlap(words: set[str], text: str) -> int:
+    low, have = text.lower(), tx.words_of(text)
+    return sum(1 for w in words if w in have or re.search(rf"(?<![a-z]){re.escape(w)}(?![a-z])", low))
+
+
+def _side(q: Quote) -> str:
+    bull, bear = len(BULL.findall(q.text)), len(BEAR.findall(q.text))
+    if bull > bear:
+        return "bull"
+    if bear > bull:
+        return "bear"
+    return RATING_SIDE.get(q.rating, "")
+
+
+def debates(src: Sources, limit: int = 4) -> list[Debate]:
+    """The topics the brokers argue about: a topic is a debate when broker sentences about it exist, and
+    each sentence is put on the bull or bear side by its own words (else by the broker's rating)."""
+    quotes = broker_sentences(src)
+    if not quotes:
+        return []
+    found: list[Debate] = []
+    used: set[str] = set()
+    for topic, words in debate_topics(src):
+        need = min(2, len(words))
+        hits = []
+        for q in quotes:
+            key = " ".join(q.text.split())[:100]
+            if key not in used and _overlap(words, q.text) >= need:
+                used.add(key)
+                hits.append(q)
+        if not hits:
+            continue
+        bull = [q for q in hits if _side(q) == "bull"][:2]
+        bear = [q for q in hits if _side(q) == "bear"][:2]
+        if not bull and not bear:
+            continue
+        for q in hits:
+            if q not in bull + bear:
+                used.discard(" ".join(q.text.split())[:100])
+        found.append(Debate(topic, bull, bear))
+    # the topics with both sides argued first, then the most discussed
+    found.sort(key=lambda d: (-(bool(d.bull) and bool(d.bear)), -(len(d.bull) + len(d.bear))))
+    return found[:limit]

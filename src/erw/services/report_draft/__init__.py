@@ -1,0 +1,280 @@
+"""The Stage 6 drafting engine: a complete first draft of the report from the run's approved data.
+
+Rule-based, no AI model. :func:`draft` writes every section of the report's template (sell-side note,
+CFA Research Challenge layout or buy-side memo, :mod:`erw.domain.stages.stage6_templates`) from:
+
+* the approved Stage 1-5 outputs (history, forecast, valuation, peers, drivers, KPIs);
+* the company's 10-K (business, risk factors, MD&A) and proxy statement (DEF 14A) on SEC EDGAR;
+* the run's uploaded documents (broker reports and transcripts) and the Street estimates read from them.
+
+Every sentence is a claim with its type (reported fact, consensus, guidance, model assumption, or the
+analyst's judgment) and its evidence (stage output, filing link with a text fragment, document page), so
+the editor shows what is fact and what is drafted opinion. Nothing is approved here: the Stage 6 agent
+turns the draft into proposals the analyst accepts, edits or rejects, and the opinion sections (thesis,
+variant view, debates, rating) are labelled "draft for your judgment".
+
+A source that cannot be read is reported in the draft and in the agent's notes, and nothing is drafted
+from it (``Sources.problems``).
+
+**AI hook.** :data:`REWRITER` is ``None``. An AI model could later rewrite drafted sentences for style:
+set it to a callable ``(sentence, claim_type, section_title) -> sentence``. The engine applies it per
+claimed sentence and keeps each sentence's claim type and evidence, so a rewrite never loses its label.
+It must not add facts or numbers (the report checks compare every number with the approved model).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from erw.domain.stages.stage6_templates import ReportTemplate, substantive
+from erw.services.report_draft import analysis, catalysts, esg, risks, sections
+from erw.services.report_draft.sources import Sources, load
+from erw.services.report_draft.writer import Refs, Writer, money, pct
+
+__all__ = ["REWRITER", "Draft", "DraftSection", "Refs", "Sources", "draft", "load"]
+
+REWRITER: Callable[[str, str, str], str] | None = None
+
+OPINION_LABEL = (
+    "Draft for your judgment: drafted by rule from the approved model; edit it into your own view."
+)
+FACT_LABEL = "Drafted from approved data and the filings: every sentence is labelled with its source."
+
+
+@dataclass
+class DraftSection:
+    id: str
+    topic: str
+    title: str
+    body: str
+    claims: list[dict[str, Any]]
+    opinion: bool
+    after: list[str]
+
+    @property
+    def label(self) -> str:
+        return OPINION_LABEL if self.opinion else FACT_LABEL
+
+    def proposal_value(self) -> dict[str, Any]:
+        """The ``draft_sections[]`` value (erw.services.report_doc.merge_drafts reads it)."""
+        return {
+            "title": self.title,
+            "body": self.body,
+            "label": self.label,
+            "id": self.id,
+            "_after": self.after,
+            "_claims": self.claims,
+        }
+
+
+@dataclass
+class Draft:
+    title: str
+    sections: list[DraftSection]
+    rating: str  # suggested by rule (or the report's own); judgment
+    fields: dict[str, Any]
+    catalysts: list[catalysts.Catalyst]
+    risks: list[risks.Risk]
+    differences: list[analysis.Difference]
+    debates: list[analysis.Debate]
+    problems: list[str] = field(default_factory=list)
+    conclusions: dict[int, str] = field(default_factory=dict)  # stage -> drafted conclusion (judgment)
+
+    def conclusion(self, stage: int) -> str:
+        """A drafted conclusion for a key question assigned to ``stage`` ("" when none fits)."""
+        return self.conclusions.get(stage) or ""
+
+    @property
+    def matrix_settings(self) -> str:
+        return "\n".join(r.matrix_line for r in self.risks)
+
+
+WRITERS: dict[str, Callable[..., Writer]] = {
+    "summary": sections.summary,
+    "business": sections.business,
+    "industry": sections.industry,
+    "debates": sections.debates_section,
+    "thesis": sections.thesis,
+    "variant": sections.variant,
+    "estimates": sections.estimates,
+    "financials": lambda c: sections.estimates(c, full=True),
+    "valuation": sections.valuation,
+    "expected_return": sections.expected_return,
+    "risks": sections.risks,
+    "downside": sections.downside,
+    "catalysts": sections.catalysts,
+    "exit": sections.exit_triggers,
+    "premortem": sections.premortem,
+    "kpis": sections.kpis_monitor,
+    "esg": sections.esg,
+    "disclosures": sections.disclosures,
+}
+
+
+def draft(src: Sources, template: ReportTemplate, view: dict[str, Any] | None = None) -> Draft:
+    """The whole first draft for ``template``. Pure apart from :data:`REWRITER` (None by default)."""
+    view = view or {}
+    f = analysis.fin(src)
+    diffs = analysis.differences(src, f)
+    deb = analysis.debates(src)
+    rk = risks.build(src, f)
+    cats = catalysts.build(src)
+    es = esg.read(src)
+    framing = template.framing.value
+    d = src.data
+    value = d.target or d.weighted
+    upside = value / d.price - 1 if value and d.price else None
+    rating = str(view.get("rating_or_conviction") or "").strip() or sections.suggested_rating(framing, upside)
+    if rating and rating not in template.rating_options:
+        rating = ""
+    c = sections.Ctx(src, f, diffs, deb, rk, cats, es, framing, rating)
+    c.has_variant_section = "variant" in [s.topic for s in template.sections]
+    topics = [s.topic for s in template.sections]
+    out: list[DraftSection] = []
+    for i, spec in enumerate(template.sections):
+        if not spec.topic or spec.topic not in WRITERS:
+            continue
+        if spec.topic == "disclosures":
+            w = sections.disclosures(c, template.disclaimer_extra)
+        else:
+            w = WRITERS[spec.topic](c)
+        if spec.topic == "thesis" and "debates" not in topics and deb:
+            w.lead("Key debates")
+            w.end()
+            dw = sections.debates_section(c)
+            w.blocks += dw.blocks
+            w.claims += dw.claims
+        body = w.body()
+        if not substantive(body):
+            continue
+        claims = w.claims
+        if REWRITER is not None:
+            body, claims = _rewrite(body, claims, spec.title)
+        out.append(
+            DraftSection(
+                id=f"s{i + 1}",
+                topic=spec.topic,
+                title=spec.title,
+                body=body,
+                claims=claims,
+                opinion=spec.topic in sections.OPINION,
+                after=[s.title for s in template.sections[:i]],
+            )
+        )
+    title = _title(src, d, rating)
+    return Draft(
+        title,
+        out,
+        rating,
+        _fields(c, template),
+        cats,
+        rk,
+        diffs,
+        deb,
+        [*src.problems, *src.notes],
+        _conclusions(c),
+    )
+
+
+def _conclusions(c: sections.Ctx) -> dict[int, str]:
+    """One drafted sentence per stage, for the key questions: the target (5), the biggest difference
+    from the Street or the growth path (4), the history's trend (3), the competitive position (2)."""
+    pts = sections.thesis_points(c)
+    out: dict[int, str] = {}
+
+    def first(pred: Callable[[str], bool]) -> str:
+        return next((p[0] for p in pts if pred(p[0])), "")
+
+    out[5] = first(lambda t: "target" in t or "DCF" in t)
+    out[4] = first(lambda t: "Street" in t or "broker" in t or "consensus" in t or "base case growth" in t)
+    out[3] = first(lambda t: "compound rate" in t or "operating margin" in t)
+    moat = str((c.d.business or {}).get("moat") or "").strip()
+    if moat:
+        out[2] = f"Our read of the competitive position: {moat.rstrip('.')}."
+    out[6] = pts[0][0] if pts else ""
+    return {k: (v if v.endswith(".") else v + ".") for k, v in out.items() if v}
+
+
+def _title(src: Sources, d: Any, rating: str) -> str:
+    who = f"{src.company} ({src.ticker})" if src.ticker else src.company
+    if d.target and d.price:
+        return (
+            f"{who}: {rating + ', ' if rating else ''}12-month target {money(d.target)} "
+            f"({pct(d.target / d.price - 1, 0, sign=True)})"
+        )
+    if d.weighted and d.price:
+        return f"{who}: value {money(d.weighted)} per share ({pct(d.weighted / d.price - 1, 0, sign=True)})"
+    return f"{who}: research report"
+
+
+def _fields(c: sections.Ctx, template: ReportTemplate) -> dict[str, Any]:
+    d = c.d
+    out: dict[str, Any] = {}
+    if d.target:
+        out["price_target"] = round(float(d.target), 2)
+    lo, hi = d.case_value("downside"), d.case_value("upside")
+    if lo is not None and hi is not None:
+        out["fair_value_range"] = [round(min(lo, hi), 2), round(max(lo, hi), 2)]
+    if c.rating:
+        out["rating_or_conviction"] = c.rating
+    out["market_view"] = _market_view(c)
+    vw = sections.variant(c)
+    out["variant_view"] = (
+        " ".join(b for b in vw.body().split("\n\n") if not b.startswith("- "))
+        .replace("**Variant view.** ", "")
+        .split(" **What would")[0]
+        .strip()
+    )
+    out["thesis_breaks"] = sections.proof_points(c)
+    if template.framing.value == "buy_side":
+        out["kpis_to_monitor"] = [
+            str(k.get("name"))
+            for k in (d.business or {}).get("kpis") or []
+            if isinstance(k, dict) and k.get("name")
+        ][:6]
+        pm = sections.premortem(c).body()
+        if not pm.startswith("_"):  # a note that nothing could be drafted is not a pre-mortem
+            out["premortem"] = pm
+    out["risks"] = [r.name for r in c.risks]
+    return {k: v for k, v in out.items() if v not in (None, "", [], {})}
+
+
+def _market_view(c: sections.Ctx) -> str:
+    from erw.services import scorecard as sc
+
+    parts = []
+    f = c.f
+    if f.fc_years:
+        s = analysis.street(c.src, "revenue", f.fc_years[0])
+        if s:
+            parts.append(f"{f.fc_years[0]} revenue: {s.who} at {analysis._fmt(s.median, 'usd_m')}")
+    bt = analysis.broker_targets(c.src)
+    if bt.get("n"):
+        parts.append(
+            f"broker targets: median {money(bt['median'])} (range {money(bt['low'])} to "
+            f"{money(bt['high'])}, {bt['n']} brokers)"
+        )
+    g = sc.reverse_dcf_first_year_growth(c.d.valuation)
+    if g is not None:
+        parts.append(f"the share price implies {pct(g)} first-year revenue growth (reverse DCF)")
+    return ("Market expectations: " + "; ".join(parts) + ".") if parts else ""
+
+
+def _rewrite(body: str, claims: list[dict[str, Any]], title: str) -> tuple[str, list[dict[str, Any]]]:
+    """Apply :data:`REWRITER` sentence by sentence, keeping each sentence's label and evidence."""
+    assert REWRITER is not None
+    out = []
+    for cl in claims:
+        old = str(cl.get("text") or "")
+        try:
+            new = " ".join(str(REWRITER(old, str(cl.get("claim_type") or ""), title)).split())
+        except Exception:  # noqa: BLE001 - a failing rewriter leaves the rule-based sentence
+            new = old
+        if new and old and old in body:
+            body = body.replace(old, new, 1)
+            out.append({**cl, "text": new})
+        else:
+            out.append(cl)
+    return body, out

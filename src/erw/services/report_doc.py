@@ -176,6 +176,57 @@ def add_section(view: dict[str, Any], title: str, body: str = "") -> tuple[dict[
     return with_doc(out), sid
 
 
+def _key(title: str) -> str:
+    return " ".join(str(title).lower().replace("&", "and").split())
+
+
+def merge_drafts(view: dict[str, Any]) -> dict[str, Any]:
+    """Apply accepted drafted sections (``draft_sections``, written by the Stage 6 drafting engine
+    through the proposal flow) to the report and return the new payload without ``draft_sections``.
+
+    A draft is ``{id, title, body, _after: [titles before it in the outline], _claims: [...]}``. It fills
+    the section with the same title when that section has no real text (placeholders do not count), is
+    added below the existing text otherwise, and is inserted after the last section of ``after`` that
+    the report has when the report has no such section (with the draft's ``id`` when it is free, so
+    exhibits proposed for that section land in it). Its claims (one per drafted sentence, with claim
+    type and evidence) join ``claims`` tied to the section."""
+    from erw.domain.stages.stage6_templates import substantive
+
+    out = dict(view)
+    drafts = [d for d in out.pop("draft_sections", None) or [] if isinstance(d, dict)]
+    if not drafts:
+        return out
+    secs = [dict(s) for s in out.get("sections") or [] if isinstance(s, dict)]
+    if not secs and (out.get("report_doc") or "").strip():
+        title, secs = split_report_doc(out["report_doc"])
+        out["report_title"] = out.get("report_title") or title
+    claims = list(out.get("claims") or [])
+    for d in drafts:
+        title = str(d.get("title") or "").strip() or "Draft"
+        text = str(d.get("body") or "").strip()
+        if not text:
+            continue
+        sec = next((s for s in secs if _key(s.get("title", "")) == _key(title)), None)
+        if sec is None:
+            taken = {s.get("id") for s in secs}
+            sid = str(d.get("id") or "")
+            sid = sid if sid and sid not in taken else new_id()
+            sec = {"id": sid, "title": title, "body": text}
+            after = {_key(t) for t in d.get("_after") or d.get("after") or []}
+            idx = max((i + 1 for i, s in enumerate(secs) if _key(s.get("title", "")) in after), default=None)
+            secs.insert(idx if idx is not None else (0 if not after else len(secs)), sec)
+        elif substantive(str(sec.get("body") or "")):
+            sec["body"] = str(sec["body"]).rstrip() + "\n\n" + text
+        else:
+            sec["body"] = text
+        for c in d.get("_claims") or []:
+            if isinstance(c, dict) and str(c.get("text") or "").strip():
+                claims.append({**c, "section_id": sec["id"]})
+    out["sections"] = secs
+    out["claims"] = claims
+    return with_doc(out)
+
+
 def section_by_title(view: dict[str, Any], title: str) -> dict[str, Any] | None:
     t = title.lower()
     return next((s for s in view.get("sections") or [] if str(s.get("title", "")).lower() == t), None)

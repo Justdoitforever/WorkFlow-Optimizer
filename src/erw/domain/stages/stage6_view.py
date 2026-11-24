@@ -90,6 +90,9 @@ class ViewOutput(BaseModel):
     # ticked], "excluded": [criterion ids set aside]}. Advisory only; never read by the approval rule.
     quality: dict[str, Any] = Field(default_factory=dict)
     disclaimer: str = DEFAULT_DISCLAIMER
+    # report layout (erw.domain.stages.stage6_templates.LAYOUTS): "" = the framing's own template;
+    # "cfa_research_challenge" lays a sell-side call out under the CFA Research Challenge headings
+    layout: str = ""
 
 
 class ViewStage(StageSpec):
@@ -122,6 +125,15 @@ class ViewStage(StageSpec):
         RuleCheck("The disclaimer is present", ("disclaimer",)),
         RuleCheck("The report has everything its template requires"),  # template issues: all the rest
     )
+
+    def prepare(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Accepted drafted sections (``draft_sections[]`` proposals of the drafting engine) are merged
+        into the report's sections and claims (erw.services.report_doc.merge_drafts)."""
+        if not payload.get("draft_sections"):
+            return payload
+        from erw.services.report_doc import merge_drafts  # late: services import the stage specs
+
+        return merge_drafts(payload)
 
     def rule_issues(self, model: ViewOutput) -> list[str]:
         issues = []
@@ -164,7 +176,7 @@ class ViewStage(StageSpec):
                 if text and norm_question(text) not in answered:
                     issues.append(f"key question not answered: '{text[:60]}'")
         if brief and "framing" not in defaults:
-            issues += template_for(brief.get("framing")).issues(model.model_dump(mode="json"))
+            issues += template_for(brief.get("framing"), model.layout).issues(model.model_dump(mode="json"))
         # the report against the approved model: a number that contradicts it, a price target or upside
         # that disagrees, a reference to an exhibit that does not exist (erw.services.report_checks)
         from erw.services.report_checks import blocking  # late: the checks read every stage

@@ -25,7 +25,7 @@ from app.components.plan_view import load as load_json
 from app.components.report_view import report_view
 from app.components.stage_panel import pid
 from erw.domain.models import Framing, StageId
-from erw.domain.stages.stage6_templates import ReportTemplate, framing_of, template_for
+from erw.domain.stages.stage6_templates import ReportTemplate, framing_of, report_template
 from erw.domain.stages.stage6_view import DEFAULT_DISCLAIMER, norm_question
 from erw.exhibits import report as exr
 from erw.export.report_pdf import report_pdf
@@ -85,8 +85,9 @@ def editor_view(payload_text: str | None, inherited: dict[str, Any]) -> dict[str
     """The payload as the editor sees it: sections filled (split from report_doc for older payloads)."""
     name, ticker = _company(inherited)
     label = f"{name} ({ticker})" if name and ticker else name or ticker
-    template = template_for(framing_of(inherited))
-    view = rd.ensure_sections(parse(payload_text), label, template.section_titles())
+    view = parse(payload_text)
+    template = report_template(view, inherited)
+    view = rd.ensure_sections(view, label, template.section_titles())
     view.setdefault("disclaimer", default_disclaimer(template))
     return view
 
@@ -133,6 +134,7 @@ def field_values(view: dict[str, Any]) -> list[Any]:
         "premortem": view.get("premortem", ""),
         "disclaimer": view.get("disclaimer", ""),
         "report_title": view.get("report_title", ""),
+        "layout": view.get("layout", "") or "",
     }
     return [values[key] for _, key in ed.FIELDS]
 
@@ -176,6 +178,7 @@ def apply_edits(
         premortem=str(f["premortem"] or "").strip(),
         disclaimer=str(f["disclaimer"] or "").strip(),
         report_title=str(f["report_title"] or "").strip(),
+        layout=str(f["layout"] or "").strip(),
     )
     existing = {
         norm_question(a.get("question", ""))
@@ -330,7 +333,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
                 *[no_update] * len(field_ids),
             )
         options = rd.evidence_options(inherited)
-        template = template_for(framing_of(inherited))
+        template = report_template(view, inherited)
         ratings = list(template.rating_options)
         return (
             ed.outline(view),

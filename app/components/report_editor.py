@@ -42,6 +42,11 @@ FIELDS = [  # static form fields: (id suffix, payload key)
     ("premortem", "premortem"),
     ("disclaimer", "disclaimer"),
     ("title", "report_title"),
+    ("layout", "layout"),
+]
+LAYOUT_OPTIONS = [
+    {"label": "The brief's framing (sell-side note or buy-side memo)", "value": ""},
+    {"label": "CFA Research Challenge report (sell-side brief)", "value": "cfa_research_challenge"},
 ]
 
 
@@ -68,9 +73,25 @@ def _lines(name: str, placeholder: str, rows: int = 3) -> dbc.Textarea:
 def fields_tab() -> html.Div:
     return html.Div(
         [
-            _field(
-                "Report title",
-                dbc.Input(id=fid("title"), debounce=True, placeholder="e.g. ACME: own it at $40"),
+            dbc.Row(
+                [
+                    dbc.Col(
+                        _field(
+                            "Report title",
+                            dbc.Input(id=fid("title"), debounce=True, placeholder="e.g. ACME: own it at $40"),
+                        ),
+                        md=7,
+                    ),
+                    dbc.Col(
+                        _field(
+                            "Report layout",
+                            dbc.Select(id=fid("layout"), options=LAYOUT_OPTIONS, value=""),
+                            "Pick it before running the agent: the draft follows the layout's sections.",
+                        ),
+                        md=5,
+                    ),
+                ],
+                className="g-3",
             ),
             dbc.Row(
                 [

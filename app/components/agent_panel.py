@@ -89,7 +89,7 @@ def editor_kind(value: Any) -> str:
     """scalar | record (dict of plain values) | records (list of such dicts) | lines (list of plain) | json"""
     if _scalar(value):
         return "scalar"
-    if isinstance(value, dict) and all(_scalar(v) for v in value.values()):
+    if isinstance(value, dict) and all(_scalar(v) for k, v in value.items() if not _hidden(k)):
         return "record"
     if (
         isinstance(value, list)
@@ -127,8 +127,8 @@ def edited_value(proposed: Any, fields: dict[str, Any]) -> Any:
     kind = editor_kind(proposed)
     if kind == "scalar":
         return _coerce(fields.get("value"), proposed)
-    if kind == "record":
-        return {k: _coerce(fields.get(k, v), v) for k, v in proposed.items()}
+    if kind == "record":  # bookkeeping keys (``_claims``, ids) are kept as proposed
+        return {k: v if not _scalar(v) else _coerce(fields.get(k, v), v) for k, v in proposed.items()}
     if kind == "records":
         cols = list(dict.fromkeys(c for r in proposed for c in r))
         out = []
@@ -178,7 +178,7 @@ SHORT_TEXT = 160  # longer text opens with "more" instead of being cut off
 def _hidden(key: str) -> bool:
     """Bookkeeping keys (item_id, source_id, ref, ...) the app needs but a reviewer doesn't read.
     They stay in the stored value, the hover tooltip and the Edit box."""
-    return key in ("id", "ref") or key.endswith("_id")
+    return key in ("id", "ref") or key.endswith("_id") or key.startswith("_")
 
 
 def _shown(value: dict[str, Any]) -> list[tuple[str, Any]]:
@@ -408,11 +408,16 @@ def editor(stage: StageId, p: Proposal, current: Any, is_open: bool = False) -> 
                 html.Div(
                     [
                         html.Label(k, className="erw-label"),
-                        dbc.Input(id=_edit_id(stage, sid, k), value="" if x is None else str(x), size="sm"),
+                        dbc.Textarea(id=_edit_id(stage, sid, k), value=str(x), rows=8)
+                        if isinstance(x, str) and len(x) > 160
+                        else dbc.Input(
+                            id=_edit_id(stage, sid, k), value="" if x is None else str(x), size="sm"
+                        ),
                     ],
                     className="erw-ap-field",
                 )
                 for k, x in v.items()
+                if _scalar(x)
             ],
             className="erw-ap-record",
         )

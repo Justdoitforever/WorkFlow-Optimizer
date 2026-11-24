@@ -23,6 +23,7 @@ nothing here makes a report compliant with FINRA Rule 2241 or Regulation AC.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -34,6 +35,10 @@ class SectionSpec:
     title: str
     guidance: str  # what to write, shown in the editor
     required: bool = False  # must have text before approval (when the report has sections)
+    # what the drafting engine (erw.services.report_draft) writes here: summary | business | industry |
+    # debates | thesis | variant | estimates | financials | valuation | expected_return | risks | downside
+    # | catalysts | exit | premortem | kpis | esg | disclosures
+    topic: str = ""
 
 
 @dataclass(frozen=True)
@@ -57,9 +62,21 @@ class ReportTemplate:
     fields: tuple[FieldSpec, ...]
     disclaimer_extra: str = ""
     labels: dict[str, str] = field(default_factory=dict)  # ViewOutput field -> label in this template
+    # a layout other than the framing's own (ViewOutput.layout): "" for the framing's default template
+    layout: str = ""
+    rubric: str = ""  # the report-quality rubric this template is scored on by default
+
+    @property
+    def key(self) -> str:
+        return self.layout or self.framing.value
 
     def section_titles(self) -> list[str]:
         return [s.title for s in self.sections]
+
+    def topic_of(self, title: str) -> str:
+        """The drafting topic of a section of this template ("" for a section it does not define)."""
+        t = _norm(title)
+        return next((s.topic for s in self.sections if _norm(s.title) == t), "")
 
     def guidance(self, title: str) -> str:
         t = _norm(title)
@@ -100,13 +117,32 @@ class ReportTemplate:
                 s = by_title.get(_norm(spec.title))
                 # a required section must have text when the report has it; reports started from another
                 # outline (or with renamed sections) are not blocked: the required fields cover the content
-                if s is not None and not str(s.get("body") or "").strip():
+                if s is not None and not substantive(str(s.get("body") or ""), spec.guidance):
                     out.append(f"{self.name}: section '{spec.title}' is empty")
         return out
 
 
 def _norm(text: str) -> str:
     return " ".join(str(text).lower().replace("&", "and").split())
+
+
+# A placeholder line: a TODO / TBD / "[to come]" marker, or the skeleton's "your conclusion" prompts
+_PLACEHOLDER = re.compile(
+    r"^\s*(?:[-*>]\s*)?(?:\*\*)?(?:(?:todo|tbd|placeholder)\b|\[(?:to come|tbd|todo|insert)[^\]]*\]).*$",
+    re.I | re.M,
+)
+_PROMPT = re.compile(r"\bTODO\b[^.\n]*[.:]?", re.I)
+
+
+def substantive(body: str, guidance: str = "") -> str:
+    """The text of a section without placeholders: TODO / TBD lines, inline "TODO: ..." prompts and the
+    template's own "what to write" guidance pasted in. "" when nothing real is left, so a skeleton or an
+    accepted outline never satisfies a "section is empty" check."""
+    text = _PLACEHOLDER.sub("", str(body or ""))
+    text = _PROMPT.sub("", text)
+    if guidance:
+        text = text.replace(guidance, "")
+    return text.strip() if re.search(r"[A-Za-z]{2,}", text) else ""
 
 
 SELL_SIDE = ReportTemplate(
@@ -123,41 +159,64 @@ SELL_SIDE = ReportTemplate(
             "Rating, 12-month price target and the upside or downside to it, in two or three sentences, then "
             "the two or three reasons. The first paragraph is what most readers read.",
             required=True,
+            topic="summary",
         ),
         SectionSpec(
             "Key debates",
             "The questions the market argues about (use the brief's key questions) and where you stand on "
             "each, with the evidence.",
+            topic="debates",
         ),
         SectionSpec(
             "Investment thesis",
             "Why the stock should re-rate (or de-rate): business drivers, competitive position, what the "
             "market is missing.",
+            topic="thesis",
+        ),
+        SectionSpec(
+            "Business description",
+            "What the company sells, to whom, how it is organised (segments with their share of revenue and "
+            "growth) and how it makes money. From the 10-K and the approved history.",
+            topic="business",
+        ),
+        SectionSpec(
+            "Industry and competitive position",
+            "The industry's drivers and outside factors, the competitors that matter (named by management "
+            "and by the brokers) and how the company compares with them.",
+            topic="industry",
         ),
         SectionSpec(
             "Estimates and changes",
             "Your revenue, margin and EPS estimates for the next two years and what changed since the last "
             "report; consensus beside them if you have a licensed source, otherwise say so.",
+            topic="estimates",
         ),
         SectionSpec(
             "Valuation and price target basis",
             "How the price target is set: method(s), key assumptions (discount rate, terminal growth or exit "
             "multiple, peer multiples) and weights. Every number traces to the approved valuation.",
             required=True,
+            topic="valuation",
         ),
         SectionSpec(
             "Risks to rating and price target",
             "What could stop the price target being reached, specific to this company (not generic market "
             "risk), with the direction of each.",
             required=True,
+            topic="risks",
         ),
-        SectionSpec("Catalysts", "Dated events that could move the stock toward or away from the target."),
+        SectionSpec(
+            "Catalysts",
+            "Dated events that could move the stock toward or away from the target.",
+            topic="catalysts",
+        ),
         SectionSpec(
             "Disclosures and analyst certification",
             "Rating definitions, holdings / conflicts, and a certification that the views reflect the "
             "analyst's own opinion. For this personal tool: state that it is personal research, not a "
             "regulated research report.",
             required=True,
+            topic="disclosures",
         ),
     ),
     fields=(
@@ -177,6 +236,89 @@ SELL_SIDE = ReportTemplate(
         "variant_view": "Where we differ from consensus",
         "thesis_breaks": "What would make us change the rating",
     },
+    rubric="sell_side_note",
+)
+
+# The CFA Institute Research Challenge written report: a sell-side style call (rating, 12-month target)
+# laid out under the competition's scored headings (business description, industry overview and
+# competitive positioning, investment summary, valuation, financial analysis, investment risks, ESG).
+CFA_RESEARCH_CHALLENGE = ReportTemplate(
+    framing=Framing.SELL_SIDE,
+    layout="cfa_research_challenge",
+    name="CFA Research Challenge report",
+    reader="Research Challenge judges; written like an initiation for investors",
+    purpose="A buy / hold / sell call with a 12-month target, under the competition's scored headings.",
+    rating_label="Recommendation",
+    rating_options=("Buy", "Overweight", "Hold", "Neutral", "Underweight", "Sell"),
+    target_label="12-month price target",
+    sections=(
+        SectionSpec(
+            "Investment summary",
+            "The recommendation, target and upside, then the thesis in three to five points with the "
+            "valuation and the main risks. Judges read this first.",
+            required=True,
+            topic="summary",
+        ),
+        SectionSpec(
+            "Business description",
+            "What the company sells, to whom, its segments with their share of revenue and growth, and how "
+            "it makes money (revenue and cost drivers).",
+            topic="business",
+        ),
+        SectionSpec(
+            "Industry overview and competitive positioning",
+            "Industry size, growth and drivers, the competitors that matter, and the company's position and "
+            "advantages against them.",
+            topic="industry",
+        ),
+        SectionSpec(
+            "Investment thesis and variant view",
+            "Where your view differs from the market's (consensus and the brokers), why, and what would "
+            "prove you right or wrong; the key debates with both sides.",
+            topic="thesis",
+        ),
+        SectionSpec(
+            "Financial analysis",
+            "History and forecast: growth, profitability, cash generation, the balance sheet and returns on "
+            "capital, with your estimates beside consensus.",
+            topic="financials",
+        ),
+        SectionSpec(
+            "Valuation",
+            "Methods and why they fit, key assumptions (discount rate, terminal value, multiples), the "
+            "scenarios and the sensitivity of the target.",
+            required=True,
+            topic="valuation",
+        ),
+        SectionSpec(
+            "Investment risks",
+            "The company-specific risks with probability, impact and mitigation, and how each would show up "
+            "in the downside case.",
+            required=True,
+            topic="risks",
+        ),
+        SectionSpec(
+            "Environmental, social and governance",
+            "The material ESG factors for this company, the board, management pay and ownership, from the "
+            "proxy statement and the 10-K.",
+            topic="esg",
+        ),
+        SectionSpec(
+            "Catalysts",
+            "Dated events that could move the stock toward or away from the target.",
+            topic="catalysts",
+        ),
+        SectionSpec(
+            "Disclosures",
+            "Personal research for the competition, not a regulated research report; sources and conflicts.",
+            required=True,
+            topic="disclosures",
+        ),
+    ),
+    fields=SELL_SIDE.fields,
+    disclaimer_extra=SELL_SIDE.disclaimer_extra,
+    labels=dict(SELL_SIDE.labels) | {"rating_or_conviction": "Recommendation"},
+    rubric="cfa_research_challenge",
 )
 
 BUY_SIDE = ReportTemplate(
@@ -200,39 +342,52 @@ BUY_SIDE = ReportTemplate(
             "Own / avoid / trim / exit, conviction, proposed position size and entry level. One paragraph "
             "a portfolio manager can act on.",
             required=True,
+            topic="summary",
         ),
         SectionSpec(
             "Variant view",
             "What the price implies (reverse DCF / consensus) versus what you think, and why you are right "
             "where the market is wrong. No variant view usually means no position.",
             required=True,
+            topic="variant",
         ),
         SectionSpec(
             "Thesis and key questions",
             "The thesis in three or four points, and the answer to each of the brief's key questions with "
             "its evidence.",
+            topic="thesis",
         ),
         SectionSpec(
             "Expected return vs hurdle",
             "Value by case and the probability-weighted value, expected return against the hurdle, and the "
             "decision scorecard result.",
+            topic="expected_return",
         ),
         SectionSpec(
             "Downside case and risk budget",
             "How bad the downside case is, what it would take, and the position size that downside allows.",
+            topic="downside",
         ),
-        SectionSpec("Catalysts and timeline", "What should prove the thesis right or wrong, and by when."),
+        SectionSpec(
+            "Catalysts and timeline",
+            "What should prove the thesis right or wrong, and by when.",
+            topic="catalysts",
+        ),
         SectionSpec(
             "Thesis breaks and exit triggers",
             "Measurable signals that would make you sell or cut the position (e.g. a KPI below a level for "
             "two quarters).",
             required=True,
+            topic="exit",
         ),
         SectionSpec(
             "Pre-mortem",
             "Assume the call is wrong in 12 months: the most likely reasons, and what you would see first.",
+            topic="premortem",
         ),
-        SectionSpec("KPIs to monitor", "The few numbers to check every quarter, with their thresholds."),
+        SectionSpec(
+            "KPIs to monitor", "The few numbers to check every quarter, with their thresholds.", topic="kpis"
+        ),
     ),
     fields=(
         FieldSpec("position_size", "Position size"),
@@ -248,17 +403,35 @@ BUY_SIDE = ReportTemplate(
         "market_view": "What the price implies",
         "risks": "Risks",
     },
+    rubric="buy_side_memo",
 )
 
 TEMPLATES: dict[str, ReportTemplate] = {t.framing.value: t for t in (BUY_SIDE, SELL_SIDE)}
+# report layouts the analyst can pick in Stage 6 (ViewOutput.layout), each for one framing
+LAYOUTS: dict[str, ReportTemplate] = {t.layout: t for t in (CFA_RESEARCH_CHALLENGE,)}
 
 
-def template_for(framing: Any) -> ReportTemplate:
-    """Template for a brief's framing (``Framing`` or its string value); buy-side if unknown."""
+def template_for(framing: Any, layout: str = "") -> ReportTemplate:
+    """Template for a brief's framing (``Framing`` or its string value); buy-side if unknown. ``layout``
+    (the report's ``layout`` field) picks another layout of the same framing, e.g. the CFA Research
+    Challenge report for a sell-side call; a layout of another framing is ignored."""
     key = framing.value if isinstance(framing, Framing) else str(framing or "")
-    return TEMPLATES.get(key, BUY_SIDE)
+    base = TEMPLATES.get(key, BUY_SIDE)
+    alt = LAYOUTS.get(str(layout or ""))
+    return alt if alt is not None and alt.framing == base.framing else base
+
+
+def layouts_for(framing: Any) -> list[ReportTemplate]:
+    """The framing's own template first, then the other layouts the analyst can choose for it."""
+    base = template_for(framing)
+    return [base, *(t for t in LAYOUTS.values() if t.framing == base.framing)]
 
 
 def framing_of(inherited: dict[str, Any]) -> str:
     """Framing from a stage's inherited input (the approved brief); buy-side if not set."""
     return str(((inherited or {}).get("brief") or {}).get("framing") or Framing.BUY_SIDE.value)
+
+
+def report_template(view: dict[str, Any] | None, inherited: dict[str, Any]) -> ReportTemplate:
+    """The template a Stage 6 report follows: the brief's framing and the report's chosen layout."""
+    return template_for(framing_of(inherited), str((view or {}).get("layout") or ""))

@@ -334,13 +334,13 @@ def _ctx(inh: dict[str, object], payload: dict[str, object] | None = None) -> Ag
     )
 
 
-def test_agent_proposes_default_exhibits_in_skeleton_sections():
+def test_agent_proposes_default_exhibits_in_drafted_sections():
     inh = industrial()
     props = ViewAgent().propose(_ctx(inh))
-    skeleton = next(p.proposed_value for p in props if p.target_path == "report_doc")
+    drafts = [p.proposed_value for p in props if p.target_path == "draft_sections[]"]
     ex = [p for p in props if p.target_path == "exhibits[]"]
     assert ex and all(p.rationale.startswith("Exhibit") for p in ex)
-    sections = {s["id"]: s["title"] for s in rd.split_report_doc(skeleton)[1]}
+    sections = {s["id"]: s["title"] for s in rd.merge_drafts({"draft_sections": drafts})["sections"]}
     for p in ex:
         assert p.proposed_value["section_id"] in sections
     charts = {p.proposed_value["chart"] for p in ex}

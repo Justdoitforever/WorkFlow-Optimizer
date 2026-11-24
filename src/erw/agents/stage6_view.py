@@ -1,20 +1,26 @@
-"""Stage 6 agent: answer slots, catalysts, risks and a report skeleton from approved outputs only.
+"""Stage 6 agent: a complete first draft of the report, proposed piece by piece, from approved data.
 
-Deterministic, no AI. Everything it proposes is labelled AI draft (the proposal's claim type) until you
-accept it; accepting adopts the text with the claim type shown inside it (reported fact for answers built
-from approved numbers, analyst judgment otherwise), so edit before accepting when it is not your view.
+Deterministic, no AI (erw.services.report_draft writes the draft). Everything is proposed as an AI draft
+for the analyst to accept, edit or reject; nothing is approved automatically.
 
-* ``key_question_answers[]``: one per key question in the brief that has no answer yet, pre-filled with the
-  approved numbers for the stage the question is assigned to, citing that stage's approved output
-  (``object_refs`` like ``stage5:out_...``).
-* ``catalysts[]``: external factors from Stage 2 (events you can watch).
-* ``risks[]``: open or accepted Stage 3 flags (high / medium) and negative external factors from Stage 2.
-* ``report_doc``: only while the report has no text and no editor sections, a Markdown skeleton under
-  "## " headings named like the Stage 6 editor's default sections (it splits them on first open), with
-  every number from the approved Stage 3-5 outputs and a TODO where your judgment goes.
-* ``exhibits[]``: the default exhibit set (erw.exhibits.report.default_set): one proposal per chart or
-  table that applies to this company, placed in the section the reference reports put it in, each with the
-  reason it applies. Charts whose data is missing or does not fit the company are not proposed.
+* ``draft_sections[]``: one proposal per section of the report's template (sell-side note, CFA Research
+  Challenge layout or buy-side memo) that the report does not have yet or has without real text. Each
+  carries its labelled sentences (``_claims``: claim type and evidence per sentence); accepting merges the
+  section and its claims into the report (``ViewStage.prepare``). Opinion sections (summary, thesis,
+  variant view, debates) are marked "draft for your judgment".
+* ``report_title``, ``price_target``, ``fair_value_range``, ``rating_or_conviction``, ``market_view``,
+  ``variant_view``, ``thesis_breaks[]`` (and the buy-side ``kpis_to_monitor[]``, ``premortem``): only
+  fields the report leaves empty. The price target is always the approved Stage 5 target.
+* ``key_question_answers[]``: the approved facts for the question's stage and a drafted conclusion.
+* ``catalysts[]``: dated forward events from the filings and documents ("date not found" when none is
+  stated; risk factors are not catalysts).
+* ``risks[]``: company-specific risks from the 10-K and the brokers, each with probability and impact (the
+  risk matrix's settings), mitigation and its link to the downside case; Stage 3 flags as before.
+* ``exhibits[]``: the default exhibit set, placed in the drafted sections; the risk matrix comes with the
+  drafted ratings.
+
+A source that cannot be read (SEC EDGAR, an uploaded document) is named in the agent's notes and nothing
+is drafted from it.
 """
 
 from __future__ import annotations
@@ -24,7 +30,7 @@ from typing import Any
 from erw.agents.base import AgentContext, register
 from erw.domain.models import ClaimType, Evidence, Proposal, StageId
 from erw.domain.stages.stage2_business import has_financials
-from erw.domain.stages.stage6_templates import framing_of, template_for
+from erw.domain.stages.stage6_templates import report_template
 from erw.domain.stages.stage6_view import norm_question
 from erw.exhibits import data as exdata
 from erw.exhibits import report as exr
@@ -136,82 +142,57 @@ def stage_summary(stage: int, inh: dict[str, Any]) -> tuple[str, ClaimType]:
     return "", ClaimType.ANALYST_JUDGMENT
 
 
-def report_skeleton(inh: dict[str, Any], company: str) -> str:
-    v = valuation_facts(inh)
-    rows = "\n".join(
-        f"| {c} | {v['weights'].get(c, 0):.0%} | {_money(x)} |"
-        for c, x in v["cases"].items()
-        if x is not None and isinstance(v["weights"].get(c, 0), (int, float))
-    )
-    flags = [f for f in (inh.get(StageId.HISTORY.key) or {}).get("flags") or [] if isinstance(f, dict)]
-    risk_lines = "\n".join(f"- {f.get('title', '')}" for f in flags[:6]) or "- TODO: risks"
-    growth = v["rdcf_growth"]
-    market = f"Reverse DCF first-year growth {growth:.1%}." if growth is not None else "TODO"
-    lines = [
-        f"# {company}: TODO view at {_money(v['price'])}; "
-        + (f"target {_money(v['target'])}" if v["target"] is not None else f"value ~{_money(v['weighted'])}"),
-        "",
-        "## Summary & view",
-        "",
-        "TODO: your rating or conviction and why. "
-        + (
-            f"Price target {_money(v['target'])} ({v['target_label'] or 'primary method'}) is "
-            f"{_pct(v['target_upside'])} from {_money(v['price'])}; the probability-weighted DCF value is "
-            f"{_money(v['weighted'])}."
-            if v["target"] is not None
-            else f"Probability-weighted value {_money(v['weighted'])} is {_pct(v['upside'])} from "
-            f"{_money(v['price'])}."
-        ),
-        "",
-        "## Valuation",
-        "",
-        "| Case | Weight | Value per share |",
-        "|---|---|---|",
-        rows or "| base | - | n/a |",
-        "",
-        f"What the market prices in: {market}",
-        "",
-        "## Earnings quality",
-        "",
-        stage_summary(3, inh)[0],
-        "",
-        "## Risks & thesis breaks",
-        "",
-        risk_lines,
-        "",
-        "## Pre-mortem",
-        "",
-        "TODO: if this call is wrong in 12 months, why?",
-        "",
-    ]
-    return "\n".join(lines)
-
-
 EXHIBIT_STAGES = {"financials": (3, 4), "valuation": (5,), "summary": (3, 5), "street": (4,), "risk": ()}
 
 
 def exhibit_proposals(
-    ctx: AgentContext, view: dict[str, Any], skeleton: str = "", context: dict[str, Any] | None = None
+    ctx: AgentContext,
+    view: dict[str, Any],
+    planned: dict[str, Any] | None = None,
+    context: dict[str, Any] | None = None,
+    risk_matrix: str = "",
 ) -> list[Proposal]:
-    """One ``exhibits[]`` proposal per exhibit of the default set that is not in the report yet. When the
-    report has no sections yet, exhibits are placed in the sections the editor will create: those of the
-    skeleton proposed in the same run, else the framing template's outline."""
+    """One ``exhibits[]`` proposal per exhibit of the default set that is not in the report yet, placed
+    in the section the reference reports put it in. ``planned``: the report as it will be once the
+    drafted sections (and risks) proposed in the same run are accepted, so exhibits land in those
+    sections; without it, the report's sections, else the template's outline. ``risk_matrix``: the
+    drafted ratings for the risk matrix's settings ("risk | probability | impact" lines)."""
     inh = ctx.input.inherited
     brief = inh.get(StageId.BRIEF.key) or {}
-    target = dict(view)
+    target = dict(planned or view)
     if not target.get("sections"):
         from erw.services import report_doc as rd
 
-        base = {**target, "report_doc": target.get("report_doc") or skeleton}
-        target = rd.ensure_sections(base, "", template_for(framing_of(inh)).section_titles())
+        target = rd.ensure_sections(target, "", report_template(view, inh).section_titles())
     ticker = str((brief.get("company") or {}).get("ticker") or "")
     if context is None:
         context = exdata.load_context(ticker, ctx.run_id) if ticker else {}
     d = exdata.gather(inh, target, **context)
     r = refs(ctx)
     out = []
-    taken = {e["id"] for e in exr.exhibits(target)}
-    for item in exr.default_set(d, target):
+    taken = {e["id"] for e in exr.exhibits(view)}
+    items = list(exr.default_set(d, target))
+    have = {e["chart"] for e in exr.exhibits(view)}
+    if risk_matrix and "risk_matrix" not in have and not any(i["chart"] == "risk_matrix" for i in items):
+        # the matrix is not in the default set; with drafted ratings it belongs in the risk section
+        sec = next(
+            (
+                x
+                for x in target.get("sections") or []
+                if isinstance(x, dict) and "risk" in str(x.get("title", "")).lower() and x.get("id")
+            ),
+            None,
+        )
+        if sec is not None:
+            items.append(
+                {
+                    "chart": "risk_matrix",
+                    "section_id": str(sec["id"]),
+                    "section_title": str(sec.get("title") or ""),
+                    "reason": "the drafted risks are rated for probability and impact",
+                }
+            )
+    for item in items:
         from erw.exhibits import catalog
 
         c = catalog.get(item["chart"])
@@ -219,6 +200,7 @@ def exhibit_proposals(
             continue
         eid = exr.new_id(taken)
         taken.add(eid)
+        settings = risk_matrix if c.key == "risk_matrix" else ""
         out.append(
             Proposal(
                 agent_id=AGENT,
@@ -229,9 +211,14 @@ def exhibit_proposals(
                     "section_id": item["section_id"],
                     "title": "",
                     "caption": "",
-                    "settings": "",
+                    "settings": settings,
                 },
-                rationale=f"Exhibit “{c.name}” in “{item['section_title']}”: {item['reason']}.",
+                rationale=f"Exhibit “{c.name}” in “{item['section_title']}”: {item['reason']}."
+                + (
+                    " Ratings drafted by rule from the filings, brokers and model: check them."
+                    if settings
+                    else ""
+                ),
                 confidence=0.6,
                 claim_type=ClaimType.AI_GENERATED,
                 evidence=[e for n in EXHIBIT_STAGES.get(c.family, ()) for e in stage_evidence(r, n)],
@@ -240,24 +227,98 @@ def exhibit_proposals(
     return out
 
 
+def edgar_allowed() -> bool:
+    """SEC EDGAR is read only with a contact in ERW_SEC_USER_AGENT: SEC refuses archive pages without one."""
+    from erw.config import DEFAULT_SEC_USER_AGENT, settings
+
+    ua = settings().sec_user_agent
+    return bool(ua) and ua != DEFAULT_SEC_USER_AGENT and "@" in ua
+
+
+def _evidence(refs_: list[str], urls: list[str], docs: list[str], r: dict[int, str]) -> list[Evidence]:
+    """Proposal evidence: approved stage outputs, filing links (with text fragments), document pages."""
+    out: list[Evidence] = []
+    for ref in dict.fromkeys(refs_):
+        if ref.startswith("stage"):
+            out.append(Evidence(source_type="stage_output", ref=ref))
+    for u in list(dict.fromkeys(urls))[:6]:
+        out.append(Evidence(source_type="sec_filing", ref=u.split("#")[0], locator=u))
+    for dref in list(dict.fromkeys(docs))[:6]:
+        doc_id, _, page = dref.partition(" p.")
+        out.append(Evidence(source_type="upload", doc_id=doc_id, ref=doc_id, page=page or None))
+    return out
+
+
+def _claim_evidence(claims: list[dict[str, Any]], r: dict[int, str]) -> list[Evidence]:
+    refs_ = [x for c in claims for x in c.get("object_refs") or []]
+    ev = [x for c in claims for x in c.get("evidence_ids") or []]
+    return _evidence(
+        refs_, [x for x in ev if x.startswith("http")], [x for x in ev if not x.startswith("http")], r
+    )
+
+
+def _mix(claims: list[dict[str, Any]]) -> str:
+    counts: dict[str, int] = {}
+    for c in claims:
+        counts[str(c.get("claim_type"))] = counts.get(str(c.get("claim_type")), 0) + 1
+    names = {
+        "reported_fact": "reported fact",
+        "consensus": "consensus",
+        "guidance": "guidance",
+        "analyst_assumption": "model assumption",
+        "analyst_judgment": "judgment",
+    }
+    return ", ".join(f"{n} {names.get(k, k)}" for k, n in sorted(counts.items(), key=lambda kv: -kv[1]))
+
+
 class ViewAgent:
+    """Drafts the report (erw.services.report_draft) and proposes it piece by piece."""
+
     agent_id = AGENT
     stage = StageId.VIEW
 
+    def __init__(self, client: Any = None, edgar: bool | None = None) -> None:
+        self.client = client  # a SecClient (tests pass a stub)
+        self.edgar = edgar  # None: read EDGAR when a contact is configured (or a client is given)
+
     def propose(self, ctx: AgentContext) -> list[Proposal]:
+        from erw.domain.stages.stage6_templates import substantive
+        from erw.services import report_doc as rd
+        from erw.services import report_draft as rdft
+
         inh = ctx.input.inherited
         brief = inh.get(StageId.BRIEF.key) or {}
-        biz = inh.get(StageId.BUSINESS.key) or {}
         hist = inh.get(StageId.HISTORY.key) or {}
         view = ctx.current_payload or {}
         r = refs(ctx)
-        company = (
-            (brief.get("company") or {}).get("name")
-            or (brief.get("company") or {}).get("ticker")
-            or "Company"
-        )
+        template = report_template(view, inh)
         out: list[Proposal] = []
+        ticker = str((brief.get("company") or {}).get("ticker") or "")
+        context = exdata.load_context(ticker, ctx.run_id) if ticker else {}
 
+        draft = None
+        try:
+            edgar = self.edgar if self.edgar is not None else (self.client is not None or edgar_allowed())
+            src = rdft.load(
+                ctx.run_id, inh, view, refs=rdft.Refs(r), context=context, client=self.client, edgar=edgar
+            )
+            if not edgar:
+                src.problems = [
+                    p.replace(
+                        "SEC EDGAR was not asked (offline)",
+                        "SEC EDGAR was not asked: set ERW_SEC_USER_AGENT to your name and email so SEC "
+                        "serves filings",
+                    )
+                    for p in src.problems
+                ]
+            draft = rdft.draft(src, template, view)
+        except Exception as exc:  # noqa: BLE001 - the drafting engine must never block the other proposals
+            ctx.notes.append(f"Report draft not written: {type(exc).__name__}: {exc}")
+        if draft is not None:
+            for p in draft.problems:
+                ctx.notes.append(f"Not drafted from {p}.")
+
+        # ---- key questions: the approved facts plus a drafted conclusion (judgment)
         answered = {
             norm_question(a.get("question", ""))
             for a in view.get("key_question_answers") or []
@@ -269,6 +330,8 @@ class ViewAgent:
                 continue
             stage = int((q or {}).get("stage") or 6)
             summary, ctype = stage_summary(stage, inh)
+            conclusion = draft.conclusion(stage) if draft is not None else ""
+            answer = " ".join(x for x in (summary, conclusion) if x).strip()
             ref = [r[stage]] if stage in r else []
             out.append(
                 Proposal(
@@ -276,86 +339,259 @@ class ViewAgent:
                     target_path="key_question_answers[]",
                     proposed_value={
                         "question": text,
-                        "answer": (summary + " TODO: your conclusion.").strip()
-                        if summary
-                        else "TODO: answer.",
-                        "claim_type": ctype.value if summary else ClaimType.ANALYST_JUDGMENT.value,
+                        "answer": answer,
+                        "claim_type": (ClaimType.ANALYST_JUDGMENT if conclusion else ctype).value
+                        if answer
+                        else ClaimType.ANALYST_JUDGMENT.value,
                         "evidence_ids": [],
                         "object_refs": ref,
                     },
-                    rationale=f"Answer slot for “{text[:80]}”, pre-filled from the approved Stage "
-                    f"{stage} output.",
+                    rationale=f"Answer to “{text[:80]}” from the approved Stage {stage} output"
+                    + (
+                        "; the last sentence is a drafted conclusion: draft for your judgment."
+                        if conclusion
+                        else "."
+                    ),
                     confidence=0.5,
                     claim_type=ClaimType.AI_GENERATED,
+                    evidence=stage_evidence(r, stage),
                 )
             )
 
-        have_cat = {
-            str(c.get("event", "")).lower() for c in view.get("catalysts") or [] if isinstance(c, dict)
-        }
-        for f in biz.get("external_factors") or []:
-            name = str((f or {}).get("factor", "")).strip()
-            if name and name.lower() not in have_cat:
+        planned = dict(view)
+        if draft is not None:
+            # ---- title, fields
+            if not str(view.get("report_title") or "").strip() and draft.title:
+                out.append(
+                    Proposal(
+                        agent_id=AGENT,
+                        target_path="report_title",
+                        proposed_value=draft.title,
+                        rationale="Report title from the approved target, share price and drafted rating.",
+                        confidence=0.5,
+                        claim_type=ClaimType.AI_GENERATED,
+                        evidence=stage_evidence(r, 5),
+                    )
+                )
+            out += self._fields(view, draft, r, template)
+            # ---- sections: only those the report does not have yet, or has without real text
+            have = {
+                rd._key(s.get("title", "")): substantive(str(s.get("body") or ""))
+                for s in view.get("sections") or []
+                if isinstance(s, dict)
+            }
+            if not view.get("sections") and substantive(str(view.get("report_doc") or "")):
+                have = {"__report_doc__": "x"}  # an older report written as one document: leave it alone
+            drafts = []
+            for sec in draft.sections:
+                if have.get("__report_doc__") or have.get(rd._key(sec.title)):
+                    continue
+                existing = next(
+                    (
+                        s
+                        for s in view.get("sections") or []
+                        if rd._key(s.get("title", "")) == rd._key(sec.title)
+                    ),
+                    None,
+                )
+                value = sec.proposal_value()
+                if existing is not None:
+                    value["id"] = existing.get("id")
+                drafts.append(value)
+                out.append(
+                    Proposal(
+                        agent_id=AGENT,
+                        target_path="draft_sections[]",
+                        proposed_value=value,
+                        rationale=(
+                            f"Drafted “{sec.title}”: {len(sec.claims)} labelled sentences "
+                            f"({_mix(sec.claims)}). "
+                        )
+                        + sec.label,
+                        confidence=0.4 if sec.opinion else 0.6,
+                        claim_type=ClaimType.AI_GENERATED,
+                        evidence=_claim_evidence(sec.claims, r),
+                    )
+                )
+            if drafts:
+                planned = rd.merge_drafts({**view, "draft_sections": drafts})
+            have_risk = {str(x).lower() for x in view.get("risks") or []}
+            if not have_risk:
+                planned["risks"] = [x.name for x in draft.risks]
+
+            # ---- catalysts: dated forward events (never Stage 2 risk factors)
+            have_cat = {
+                str(c.get("event", "")).lower() for c in view.get("catalysts") or [] if isinstance(c, dict)
+            }
+            for cat in draft.catalysts:
+                if cat.event.lower() in have_cat:
+                    continue
                 out.append(
                     Proposal(
                         agent_id=AGENT,
                         target_path="catalysts[]",
-                        proposed_value={"event": name, "date": ""},
-                        rationale="External factor from Stage 2 ("
-                        f"{(f or {}).get('sensitivity') or 'sensitivity not stated'}).",
-                        confidence=0.4,
+                        proposed_value=cat.field_value(),
+                        rationale=f"{cat.event}: {cat.when}. Source: {cat.basis}."
+                        + ("" if cat.date else " No date was found; none is invented."),
+                        confidence=0.6 if cat.exact else 0.4,
                         claim_type=ClaimType.AI_GENERATED,
-                        evidence=stage_evidence(r, 2, f"external_factors: {name}"),
+                        evidence=_evidence(
+                            [],
+                            [s for s in cat.sources if s.startswith("http")],
+                            [s for s in cat.sources if not s.startswith("http")],
+                            r,
+                        ),
                     )
                 )
-
-        have_risk = {str(x).lower() for x in view.get("risks") or []}
-        risks = [
-            (str(f.get("title", "")), 3, "Approved Stage 3 flag")
-            for f in hist.get("flags") or []
-            if isinstance(f, dict) and f.get("severity") in ("high", "medium")
-        ] + [
-            (str(f.get("factor", "")), 2, "Negative Stage 2 external factor")
-            for f in biz.get("external_factors") or []
-            if isinstance(f, dict) and str(f.get("direction", "")).strip() == "-"
-        ]
-        for risk, src_stage, why in risks:
-            if risk and risk.lower() not in have_risk:
+            # ---- risks: company-specific, rated, with mitigation and downside link
+            for risk in draft.risks:
+                if risk.name.lower() in have_risk:
+                    continue
                 out.append(
                     Proposal(
                         agent_id=AGENT,
                         target_path="risks[]",
-                        proposed_value=risk,
-                        rationale=f"{why}.",
+                        proposed_value=risk.name,
+                        rationale=f"{risk.description} Probability {risk.probability}/5, "
+                        f"impact {risk.impact}/5 ({risk.why_rated}; drafted by rule, for your judgment)."
+                        + (f" Mitigation: {risk.mitigation}" if risk.mitigation else "")
+                        + (f" Downside case: {risk.downside}." if risk.downside else ""),
                         confidence=0.5,
                         claim_type=ClaimType.AI_GENERATED,
-                        evidence=stage_evidence(r, src_stage, risk[:120]),
+                        evidence=_evidence(
+                            [r[2]] if 2 in r else [],
+                            [s for s in risk.sources if s.startswith("http")],
+                            [s for s in risk.sources if not s.startswith("http")]
+                            + [q.doc_ref for q in risk.quotes],
+                            r,
+                        ),
                     )
                 )
+        # Stage 3 accounting flags stay risks of their own
+        have_risk = {str(x).lower() for x in [*(view.get("risks") or []), *(planned.get("risks") or [])]}
+        for f in hist.get("flags") or []:
+            if isinstance(f, dict) and f.get("severity") in ("high", "medium"):
+                title = str(f.get("title", ""))
+                if title and title.lower() not in have_risk:
+                    out.append(
+                        Proposal(
+                            agent_id=AGENT,
+                            target_path="risks[]",
+                            proposed_value=title,
+                            rationale=(
+                                "Approved Stage 3 flag (rated in the risk matrix from its severity: high "
+                                "3/4, medium 2/3)."
+                            ),
+                            confidence=0.5,
+                            claim_type=ClaimType.AI_GENERATED,
+                            evidence=stage_evidence(r, 3, title[:120]),
+                        )
+                    )
+        matrix = draft.matrix_settings if draft else ""
+        flagged = [
+            p.proposed_value
+            for p in out
+            if p.target_path == "risks[]"
+            and p.rationale.startswith("Approved Stage 3 flag")
+            and isinstance(p.proposed_value, str)
+        ]
+        if matrix and flagged:
+            # Stage 3 flags in the matrix too, rated from the flag's severity (stated in the rationale)
+            sev = {
+                str(f.get("title", "")): f.get("severity")
+                for f in hist.get("flags") or []
+                if isinstance(f, dict)
+            }
+            matrix += "".join(
+                f"\n{t} | {3 if sev.get(t) == 'high' else 2} | {4 if sev.get(t) == 'high' else 3}"
+                for t in flagged
+            )
+        if matrix:
+            # the brokers' risks the document agent proposes (same selection), rated by its rule
+            from erw.agents.doc_agents_flow import BROKER_RISK_RATING, broker_risks
+            from erw.services import research_docs
 
-        # only when the report is empty: once the Stage 6 editor has sections it rebuilds report_doc
-        # from them; the "## " headings match its default sections so it splits this cleanly
-        skeleton = ""
-        if not str(view.get("report_doc") or "").strip() and not view.get("sections"):
-            skeleton = report_skeleton(inh, company)
-            out.append(
-                Proposal(
-                    agent_id=AGENT,
-                    target_path="report_doc",
-                    proposed_value=skeleton,
-                    rationale="Report skeleton: every number from the approved Stage 3-5 outputs; TODOs mark "
-                    "where your judgment goes.",
-                    confidence=0.5,
-                    claim_type=ClaimType.AI_GENERATED,
-                    evidence=[e for n in (3, 4, 5) for e in stage_evidence(r, n)],
-                )
+            try:
+                named = broker_risks(research_docs.own_documents(ctx.run_id, with_text=False), view)
+            except Exception:  # noqa: BLE001 - the matrix keeps the drafted ratings
+                named = []
+            matrix += "".join(
+                f"\n{t} | {BROKER_RISK_RATING[0]} | {BROKER_RISK_RATING[1]}" for t, _, _ in named
             )
         try:
-            out += exhibit_proposals(ctx, view, skeleton)
+            out += exhibit_proposals(ctx, view, planned, context, matrix)
         except Exception as e:  # noqa: BLE001 - exhibits are optional; never block the text proposals
             ctx.notes.append(f"Exhibits not proposed: {type(e).__name__}: {e}")
         if not inh.get(StageId.VALUATION.key):
-            ctx.notes.append("No approved valuation: answers for Stage 5 questions stay empty.")
+            ctx.notes.append(
+                "No approved valuation: the target, upside and valuation sections are not drafted."
+            )
+        return out
+
+    def _fields(self, view: dict[str, Any], draft: Any, r: dict[int, str], template: Any) -> list[Proposal]:
+        """Report fields the view leaves empty: price target and range (approved Stage 5), rating, market
+        view, variant view, what would change the view (drafted: for your judgment)."""
+        out = []
+        why = {
+            "price_target": ("The approved Stage 5 price target.", 5, False),
+            "fair_value_range": ("Downside and upside case values from the approved valuation.", 5, False),
+            "rating_or_conviction": (
+                "Suggested by rule from the upside to the target (sell-side: Buy above +15%, Sell below "
+                "-10%; "
+                "buy-side: own above +15%, avoid below -5%). Draft for your judgment.",
+                5,
+                True,
+            ),
+            "market_view": ("Street figures, broker targets and what the share price implies.", 4, False),
+            "variant_view": (
+                "Where the model differs from consensus and the brokers, and why. Draft for your judgment.",
+                4,
+                True,
+            ),
+            "premortem": (
+                "The rated risks and the largest gap to the Street. Draft for your judgment.",
+                4,
+                True,
+            ),
+        }
+        for key, (text, stage, _opinion) in why.items():
+            value = draft.fields.get(key)
+            cur = view.get(key)
+            if value in (None, "", []) or cur not in (None, "", [], 0):
+                continue
+            out.append(
+                Proposal(
+                    agent_id=AGENT,
+                    target_path=key,
+                    proposed_value=value,
+                    rationale=text,
+                    confidence=0.5,
+                    claim_type=ClaimType.AI_GENERATED,
+                    evidence=stage_evidence(r, stage),
+                )
+            )
+        for key, text in (
+            (
+                "thesis_breaks",
+                "What would prove the view wrong: the base case against the downside case. Draft for your "
+                "judgment.",
+            ),
+            ("kpis_to_monitor", "The KPIs approved in Stage 2."),
+        ):
+            if view.get(key):
+                continue
+            for item in draft.fields.get(key) or []:
+                out.append(
+                    Proposal(
+                        agent_id=AGENT,
+                        target_path=f"{key}[]",
+                        proposed_value=item,
+                        rationale=text,
+                        confidence=0.4,
+                        claim_type=ClaimType.AI_GENERATED,
+                        evidence=stage_evidence(r, 4),
+                    )
+                )
         return out
 
 

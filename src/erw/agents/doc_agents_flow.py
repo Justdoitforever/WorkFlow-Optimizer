@@ -201,6 +201,38 @@ def _share_price(ctx: AgentContext) -> float | None:
     return float(p) if isinstance(p, (int, float)) and p > 0 else None
 
 
+BROKER_RISK_RATING = (3, 3)  # probability, impact for a risk only a broker names (no filing or model check)
+# not a risk to the view: the brokers' upside list, a survey or disclosure line
+_NOT_A_RISK = re.compile(r"^\W*upside risks?\b|\bupside risks? (?:include|are)\b", re.I)
+
+
+def broker_risks(
+    recs: list[dict[str, Any]], payload: dict[str, Any]
+) -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
+    """The risks the uploaded brokers name, as Stage 6 ``risks[]`` texts with their record and point: not
+    already in the view, not the analyst's own memo, never an upside list, survey question or disclosure
+    text. Shared with the Stage 6 agent, which rates the same items in the risk matrix."""
+    from erw.services.report_draft import text as tx
+
+    have = {_norm(r) for r in payload.get("risks") or [] if isinstance(r, str)}
+    out: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+    for rec in recs:
+        if rec.get("doc_type") == "own_report":  # your own memo is not a broker's risk
+            continue
+        for pt in rec.get("points") or []:
+            if pt.get("kind") != "risk" or len(out) >= MAX_RISKS:
+                continue
+            raw = str(pt.get("text") or "")
+            if not raw.strip() or _NOT_A_RISK.search(raw) or tx.boilerplate(raw):
+                continue
+            text = f"{_short(raw, 220)} ({_who(rec)}, p.{pt.get('page')})"
+            if _norm(text) in have or _norm(_short(raw, 220)) in have:
+                continue
+            have.add(_norm(text))
+            out.append((text, rec, pt))
+    return out
+
+
 class DocReportAgent:
     agent_id = "doc-report"
     stage = StageId.VIEW
@@ -263,30 +295,21 @@ class DocReportAgent:
                     confidence=0.8,
                 )
             )
-        have_risks = {_norm(r) for r in payload.get("risks") or [] if isinstance(r, str)}
-        n = 0
-        for rec in recs:
-            if rec.get("doc_type") == "own_report":  # your own memo is not a broker's risk
-                continue
-            for p in rec.get("points") or []:
-                if p.get("kind") != "risk" or n >= MAX_RISKS:
-                    continue
-                text = f"{_short(p['text'], 220)} ({_who(rec)}, p.{p.get('page')})"
-                if _norm(text) in have_risks or _norm(_short(p["text"], 220)) in have_risks:
-                    continue
-                have_risks.add(_norm(text))
-                n += 1
-                out.append(
-                    Proposal(
-                        agent_id=self.agent_id,
-                        target_path="risks[]",
-                        proposed_value=text,
-                        rationale="A risk named in an uploaded report; keep it if it belongs in your view.",
-                        evidence=[_ev(rec, p.get("page"), p["text"])],
-                        claim_type=ClaimType.ANALYST_JUDGMENT,
-                        confidence=0.55,
-                    )
+        for text, rec, pt in broker_risks(recs, payload):
+            out.append(
+                Proposal(
+                    agent_id=self.agent_id,
+                    target_path="risks[]",
+                    proposed_value=text,
+                    rationale="A risk named in an uploaded report; keep it if it belongs in your view. "
+                    f"Rated in the risk matrix by rule: {BROKER_RISK_RATING[0]}/5 probability (a broker "
+                    "raises it), "
+                    f"impact {BROKER_RISK_RATING[1]}/5.",
+                    evidence=[_ev(rec, pt.get("page"), pt["text"])],
+                    claim_type=ClaimType.ANALYST_JUDGMENT,
+                    confidence=0.55,
                 )
+            )
         return out
 
 
