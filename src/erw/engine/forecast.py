@@ -17,7 +17,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from erw.engine import driver_tree, model3, non_gaap
+from erw.engine import driver_tree, model3, non_gaap, quarters
 
 DRIVERS: dict[str, tuple[str, str]] = {k: (s.label, s.kind) for k, s in model3.DRIVER_SPECS.items()}
 # outlier tolerance beyond the historical range, per kind (days in days, the rest in fraction points)
@@ -404,4 +404,67 @@ def recalc(payload: dict[str, Any]) -> dict[str, Any]:
     out["assumptions"] = assumptions
     out["statements"] = statements
     out["model_checks"] = model_checks(base, by_case, statements)
+    sched = dict(schedules)
+    sched["scenario_checks"] = scenario_checks(statements)
+    block = schedules.get("current_year") or {}
+    if block.get("quarters"):
+        sched["quarters"] = {
+            case: quarters.next_quarters(block, _annual(st, "revenue"), out.get("guidance_track") or [])
+            for case, st in statements.items()
+        }
+    else:
+        sched.pop("quarters", None)
+    out["schedules"] = sched
+    return out
+
+
+SCENARIO_LINES = (("revenue", "Revenue"), ("operating_income", "Operating income"), ("eps_diluted", "EPS"))
+
+
+def _annual(st: dict[str, Any], line: str) -> dict[str, float]:
+    cols = list(st.get("periods") or [])
+    vals = list((st.get("income_statement") or {}).get(line) or [])
+    return {
+        p: float(v)
+        for p, v in zip(cols, vals, strict=False)
+        if str(p).endswith("E") and isinstance(v, (int, float))
+    }
+
+
+def scenario_checks(statements: dict[str, Any]) -> list[dict[str, Any]]:
+    """Warnings (never blocking) where the cases cross: upside below base or downside above base on
+    revenue, operating income or EPS in a forecast year. Usually an edit made to one case only."""
+    base = statements.get("base")
+    if not base:
+        return []
+    out: list[dict[str, Any]] = []
+    for line, label in SCENARIO_LINES:
+        b = _annual(base, line)
+        for case, wrong in (("upside", "below"), ("downside", "above")):
+            st = statements.get(case)
+            if not st:
+                continue
+            c = _annual(st, line)
+            bad = [
+                p
+                for p in b
+                if p in c
+                and (
+                    c[p] < b[p] - 1e-6 * max(1.0, abs(b[p]))
+                    if wrong == "below"
+                    else c[p] > b[p] + 1e-6 * max(1.0, abs(b[p]))
+                )
+            ]
+            if bad:
+                p = bad[0]
+                out.append(
+                    {
+                        "case": case,
+                        "line": line,
+                        "periods": bad,
+                        "message": f"{case.capitalize()} {label.lower()} is {wrong} base in {', '.join(bad)} "
+                        f"({p}: {c[p]:,.2f} vs {b[p]:,.2f}). Usually an edit made to one case only: apply it "
+                        "to all cases, or set the case as an offset from base.",
+                    }
+                )
     return out

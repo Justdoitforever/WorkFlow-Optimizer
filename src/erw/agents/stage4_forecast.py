@@ -7,16 +7,21 @@ Proposes, for the analyst to accept or edit:
   as assumptions; growth fades from the last reported year to 3%. Replace with guidance and your own
   driver build.
 * ``case_weights``: 50 / 25 / 25
+* ``schedules.current_year``: the first forecast year's reported quarters (and last year's), so that year is
+  forecast as year-to-date actual + the guided or estimated remaining quarters (erw.engine.quarters)
 
 It never writes statements: the engine recomputes those from whatever assumptions are accepted.
 """
 
 from __future__ import annotations
 
+from typing import Any
+
 from erw.agents.base import AgentContext, register
 from erw.domain.models import ClaimType, Evidence, Proposal, StageId
+from erw.engine import quarters
 from erw.engine.forecast import CASES, DRIVERS, default_cases
-from erw.engine.history import base_rates, base_year, history_table
+from erw.engine.history import HistoryTable, base_rates, base_year, history_table
 
 
 class ForecastAgent:
@@ -65,6 +70,7 @@ class ForecastAgent:
                 confidence=0.9,
             ),
         ]
+        proposals += _current_year(table, history.get("facts", []), base, current, evidence, ctx.notes)
         defaults = default_cases(base, rates)
         for case in CASES:
             rows = [a for a in defaults if a["case"] == case and (case, a["driver"]) not in have]
@@ -98,6 +104,56 @@ class ForecastAgent:
                 )
             )
         return proposals
+
+
+def _current_year(
+    table: HistoryTable,
+    facts: list[dict[str, Any]],
+    base: dict[str, Any],
+    current: dict[str, Any],
+    evidence: list[Evidence],
+    notes: list[str],
+) -> list[Proposal]:
+    """``schedules.current_year`` when Stage 3 has quarters of the first forecast year (and the block differs
+    from the accepted one); otherwise a note saying why the year is left to the annual drivers."""
+    block = quarters.current_year_block(facts, base, table.fy_ends)
+    if not block:
+        return []
+    if not block.get("quarters"):
+        notes.append(str(block.get("reason") or ""))
+        return []
+    have = (current.get("schedules") or {}).get("current_year") or {}
+    if have.get("quarters") == block["quarters"] and have.get("prior") == block["prior"]:
+        return []
+    if have and "apply" in have:
+        block["apply"] = bool(have["apply"]) and block["apply"]
+    est = quarters.estimate(block, current.get("guidance_track") or [], "base") or {}
+    q_txt = ", ".join(f"{q} {v:,.0f}" for q, v in block["quarters"].items())
+    how = (
+        est.get("method")
+        or est.get("reason")
+        or block.get("reason")
+        or "the remaining quarters need guidance or last year's quarters"
+    )
+    return [
+        Proposal(
+            agent_id=ForecastAgent.agent_id,
+            target_path="schedules.current_year",
+            proposed_value=block,
+            rationale=(
+                f"{block['fy']} is partly reported: {q_txt} (revenue, $ millions, from Stage 3). "
+                f"The model sets {block['period']} from them: {how.rstrip('.')}. Accepted guidance for "
+                "the remaining quarters is used when the model recalculates."
+            ),
+            evidence=[
+                Evidence(source_type="stage3", ref="revenue", locator=str(src).split(";")[0][:200])
+                for src in list((block.get("sources") or {}).values())[:4]
+            ]
+            or evidence[:1],
+            claim_type=ClaimType.REPORTED_FACT,
+            confidence=0.9,
+        )
+    ]
 
 
 register(ForecastAgent())

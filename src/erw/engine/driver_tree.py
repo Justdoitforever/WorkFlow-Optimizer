@@ -38,6 +38,18 @@ from typing import Any
 
 SEG_PREFIX = "seg:"
 TOTAL_TARGET = "revenue_growth"
+# a build of several segments together (a company-wide KPI such as total ARR or paid members that no one
+# segment owns): target "group:<tree key>", the segments' line ids in tree["members"]; every member's
+# growth is written from the group's revenue
+GROUP_PREFIX = "group:"
+# patterns that can start from the latest reported quarter of the current year when the KPI has no
+# base-year (fiscal year-end) value: a level (ARR, subscribers, balances) and a ratio to its average
+ANCHORABLE = {
+    "arr": ("arr", "realization"),
+    "subscribers_arpu": ("subscribers", "arpu"),
+    "balance_yield": ("balance", "yield"),
+}
+LEVEL_SERIES = {"arr": "arr", "subscribers_arpu": "subscribers", "balance_yield": "balance"}
 TERMINAL_GROWTH = 0.03
 CASES = ("base", "upside", "downside")
 MARGIN_NODES = {"gross_margin": "gross_margin", "op_margin": "ebit_margin"}
@@ -623,8 +635,58 @@ def applicable(tree: dict[str, Any]) -> list[str]:
             continue
         if p.needs and all(n in have for n in p.needs):
             out.append(pid)
+        elif pid in ANCHORABLE and quarter_anchor(tree, pid) is not None:
+            out.append(pid)
     out.append("custom")
     return out
+
+
+def quarter_anchor(tree: dict[str, Any], pattern: str) -> dict[str, Any] | None:
+    """How a level KPI reported only by quarter can start the build in the current year, or None.
+
+    Needs the tree's current-year revenue (``tree["current"]``: year-to-date actual + guided / estimated
+    remaining quarters, per case) and the KPI's latest quarter of that year plus the change from the quarter
+    before (or the fiscal Q4 itself): year-end level = latest quarter + remaining quarters x the latest
+    quarterly change. Nothing else is assumed: with one quarter only the change is unknown -> None."""
+    if pattern not in ANCHORABLE:
+        return None
+    cur = tree.get("current") or {}
+    fy_cur = str(cur.get("fy") or "")
+    rev = cur.get("revenue") or {}
+    if not fy_cur or _f(rev.get("base")) is None:
+        return None
+    s = (tree.get("series") or {}).get(LEVEL_SERIES[pattern]) or {}
+    q = {k: float(v) for k, v in (s.get("quarters") or {}).items() if _f(v) is not None}
+    if not q:
+        return None
+    from erw.engine.quarters import qkey, qlabel
+
+    year = int(fy_cur[2:6])
+    mine = sorted((qkey(k)[1], v) for k, v in q.items() if qkey(k)[0] == year)
+    if not mine:
+        return None
+    last_q, level = mine[-1]
+    before = q.get(qlabel(last_q - 1, year)) if last_q > 1 else q.get(qlabel(4, year - 1))
+    if last_q < 4 and before is None:
+        return None
+    step = level - before if before is not None else None
+    end_level = level + (4 - last_q) * (step or 0.0)
+    return {
+        "period": cur.get("period"),
+        "fy": fy_cur,
+        "quarter": qlabel(last_q, year),
+        "level": round(level, 6),
+        "step": None if step is None else round(step, 6),
+        "end_level": round(end_level, 6),
+        "method": (
+            f"{qlabel(last_q, year)} {level:,.0f}"
+            + (
+                f" + {4 - last_q} quarter(s) x {step:+,.0f} (the change from the quarter before)"
+                if last_q < 4 and step is not None
+                else ""
+            )
+        ),
+    }
 
 
 def _default_path(
@@ -759,7 +821,75 @@ def build(
     t["pattern"] = p.pattern_id
     t["formula"] = rev_formula
     t["nodes"] = nodes
+    t.pop("anchor", None)
+    if p.pattern_id in ANCHORABLE and node_base(t, ANCHORABLE[p.pattern_id][0]) is None:
+        a = quarter_anchor(t, p.pattern_id)
+        if a is not None:
+            _apply_anchor(t, a, periods, keep_values)
     return t
+
+
+def node_base(tree: dict[str, Any], key: str) -> float | None:
+    n = next((n for n in tree.get("nodes") or [] if n["key"] == key), None)
+    return None if n is None else _f(n.get("base"))
+
+
+def _apply_anchor(t: dict[str, Any], a: dict[str, Any], periods: list[str], keep_values: bool) -> None:
+    """Start a level-KPI build in the current year (see quarter_anchor): the level's year-end value and the
+    year's revenue (year-to-date + remaining quarters) are fixed for that year; the ratio is implied from
+    them; later years roll the level forward with the latest quarterly change annualised."""
+    if not periods or a.get("period") not in periods:
+        return
+    pattern = t["pattern"]
+    level_key, ratio_key = ANCHORABLE[pattern]
+    cur = t.get("current") or {}
+    rev = {c: _f(v) for c, v in (cur.get("revenue") or {}).items()}
+    step_y = 4 * float(a["step"]) if a.get("step") is not None else None
+    end1 = float(a["end_level"])
+    avg1 = end1 - (step_y or 0.0) / 2  # average over the year: year end less half the year's change
+    t["anchor"] = {
+        "period": a["period"],
+        "levels": {level_key: end1},
+        "revenue": {c: v for c, v in rev.items() if v is not None},
+        "method": a["method"],
+        "quarter": a["quarter"],
+    }
+    first = periods.index(a["period"])
+    n_after = len(periods) - first - 1
+    for n in t["nodes"]:
+        if keep_values and n.get("values"):
+            continue
+        if n["key"] == level_key and n.get("role", "input") == "input":  # subscribers, balance
+            g0 = _clip((step_y / end1) if step_y is not None and end1 else TERMINAL_GROWTH, -0.3, 0.5)
+            for case in CASES:
+                path, lv = {a["period"]: round(end1, 4)}, end1
+                for i, g in enumerate(fade(g0, n_after) if n_after else []):
+                    lv *= 1 + g + _shift(case, i)
+                    path[periods[first + 1 + i]] = round(lv, 4)
+                n["values"][case] = path
+            n["method"] = (
+                f"{a['method']}; then growing {g0:.1%} (latest quarter annualised), fading to "
+                f"{TERMINAL_GROWTH:.0%}"
+            )
+        elif n["key"] == "net_new_arr" and pattern == "arr":
+            if step_y is None:
+                n["method"] = "No quarterly change reported: enter net new ARR"
+                continue
+            for case in CASES:
+                n["values"][case] = {
+                    p: round(step_y * (1 + 2 * _shift(case, i)), 4) for i, p in enumerate(periods)
+                }
+            n["method"] = f"Latest quarterly net new {a['step']:+,.0f} x 4 ({a['quarter']})"
+        elif n["key"] == "arr" and pattern == "arr":
+            n["method"] = f"{a['fy']} year end: {a['method']}; then prior + net new ARR"
+        elif n["key"] == ratio_key and rev.get("base") and avg1:
+            ratio = float(rev["base"]) / avg1  # type: ignore[arg-type]
+            for case in CASES:
+                n["values"][case] = {p: round(ratio, 6) for p in periods}
+            n["method"] = (
+                f"Implied: {a['fy']}E revenue {float(rev['base']):,.0f} "  # type: ignore[arg-type]
+                f"({cur.get('method') or 'current year'}) / average level {avg1:,.0f}"
+            )
 
 
 def new_tree(
@@ -770,8 +900,16 @@ def new_tree(
     base_revenue: float,
     series: dict[str, Series],
     order: int = 0,
+    members: list[str] | None = None,
+    current: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    extra: dict[str, Any] = {}
+    if members:
+        extra["members"] = list(members)
+    if current:
+        extra["current"] = current
     return {
+        **extra,
         "key": key,
         "target": target,
         "label": label,
@@ -880,8 +1018,12 @@ def _value(node: dict[str, Any], case: str, period: str, periods: list[str]) -> 
     return None
 
 
-def run(tree: dict[str, Any], case: str, periods: list[str]) -> Result:
+def run(tree: dict[str, Any], case: str, periods: list[str], current_revenue: float | None = None) -> Result:
+    """Revenue and every node per period for one case. A tree anchored on the current year's quarters
+    (``tree["anchor"]``) takes that year's level and revenue as given (``current_revenue`` overrides the
+    revenue stored at build time: the recalculated year-to-date + guidance estimate)."""
     nodes = tree.get("nodes") or []
+    anchor = tree.get("anchor") or {}
     base_label = tree.get("base_label") or "base"
     prev: dict[str, float | None] = {n["key"]: _f(n.get("base")) for n in nodes}
     prev["revenue"] = _f(tree.get("base_revenue"))
@@ -898,7 +1040,13 @@ def run(tree: dict[str, Any], case: str, periods: list[str]) -> Result:
         for n in nodes:  # derived, in order
             if n.get("role") == "derived":
                 env[n["key"]] = evaluate(n.get("formula") or "", env, prev)
-        rev = evaluate(formula, env, prev)
+        if anchor and p == anchor.get("period"):
+            for k, v in (anchor.get("levels") or {}).items():
+                env[k] = _f(v)
+            arev = anchor.get("revenue") or {}
+            rev = _f(current_revenue) if current_revenue is not None else _f(arev.get(case, arev.get("base")))
+        else:
+            rev = evaluate(formula, env, prev)
         if rev is None:
             gaps = [
                 n["label"]
@@ -958,7 +1106,20 @@ def usable(tree: dict[str, Any], base: dict[str, Any]) -> bool:
     target = str(tree.get("target") or "")
     if target == TOTAL_TARGET:
         return True
+    if target.startswith(GROUP_PREFIX):
+        members = [str(m) for m in tree.get("members") or []]
+        return bool(members) and set(members) <= set(_segment_ids(base))
     return target.startswith(SEG_PREFIX) and target.removeprefix(SEG_PREFIX) in _segment_ids(base)
+
+
+def segments_of(tree: dict[str, Any]) -> list[str]:
+    """Segment line ids a tree writes: its own, or its members for a group; [] for total revenue."""
+    target = str(tree.get("target") or "")
+    if target.startswith(GROUP_PREFIX):
+        return [str(m) for m in tree.get("members") or []]
+    if target.startswith(SEG_PREFIX):
+        return [target.removeprefix(SEG_PREFIX)]
+    return []
 
 
 def growth_path(result: Result, base_label: str, periods: list[str]) -> dict[str, float] | None:
@@ -976,8 +1137,10 @@ def growth_path(result: Result, base_label: str, periods: list[str]) -> dict[str
 def mix_margin(
     base: dict[str, Any], results: dict[str, Result], trees: list[dict[str, Any]], periods: list[str]
 ) -> tuple[str, dict[str, float], str] | None:
-    """(model driver, margin per year, method) when every segment tree has the margin node the model uses
-    (gross margin when the company reports gross profit, else operating margin); None otherwise."""
+    """(model driver, margin per year, method) when every segment has a tree with the margin node the model
+    uses (gross margin when the company reports gross profit, else operating margin); None otherwise.
+    ``results``: segment line id -> its revenue per year (a group's members share the group's growth) and
+    its margin path (from the segment's own tree)."""
     seg_ids = _segment_ids(base)
     if not seg_ids:
         return None
@@ -1081,34 +1244,81 @@ def release(payload: dict[str, Any], drivers: list[str]) -> dict[str, Any]:
     return out
 
 
+CURRENT_METHOD = "Current year from reported quarters"  # method prefix of rows calibrated to year-to-date
+CURRENT_RELEASED = "Set by the current-year estimate earlier (now off): edit here"
+
+
+def current_estimates(payload: dict[str, Any], cases: list[str]) -> dict[str, dict[str, Any]]:
+    """Case -> the current year's estimate (year-to-date actual + guided / estimated remaining quarters,
+    erw.engine.quarters.estimate) when ``schedules.current_year`` is on and every remaining quarter has a
+    basis; cases without one are left out (the annual drivers then set the year)."""
+    from erw.engine import quarters
+
+    block = (payload.get("schedules") or {}).get("current_year") or {}
+    if not block.get("apply"):
+        return {}
+    out = {}
+    for case in cases:
+        e = quarters.estimate(block, payload.get("guidance_track") or [], case)
+        if e and _f(e.get("total")) is not None:
+            out[case] = e
+    return out
+
+
+def _group_result(tree: dict[str, Any], r: Result, member_rev0: float) -> Result:
+    """A group member's revenue: its base-year revenue grown with the group's revenue."""
+    g0 = _f(tree.get("base_revenue")) or 0.0
+    rev = {p: member_rev0 * v / g0 for p, v in r.revenue.items()} if g0 else {}
+    return Result(rev, {}, [], {})
+
+
 def compile_into(payload: dict[str, Any]) -> dict[str, Any]:
     """Copy of a Stage 4 payload whose segment / total revenue growth (and mix-driven margin) assumptions
-    are rewritten from the active, complete driver trees. Payloads without trees come back unchanged.
+    are rewritten from the active, complete driver trees, and whose first forecast year is set from the
+    reported quarters (``schedules.current_year``: year-to-date + guidance). Payloads with neither come back
+    unchanged.
 
     * Segments drive revenue only when every base segment has a driver (model3.segments_active), so a
       case's segment rows are written only if, after compiling, every segment has a row.
-    * A row changed by hand (grid, slider) since the trees last wrote it is left as the analyst set it;
+    * A group tree (company-wide KPI over several segments) writes the group's growth to each member and
+      takes precedence over the members' own trees; the members' margins still feed the margin mix.
+    * Current year: the year-1 growth of the revenue rows the model uses is shifted by one common amount so
+      that revenue equals the year-to-date estimate for that case (a tree anchored on the quarters already
+      does). Rows changed by hand are left alone and the shift is spread over the others.
+    * A row changed by hand (grid, slider) since compile last wrote it is left as the analyst set it;
       what was written is recorded in ``schedules.driver_trees._compiled`` (idempotent: compiling twice
       gives the same payload). Editing the tree in the Revenue build panel releases the row again.
-    * A row labelled "Driver tree" that no tree wrote this time (tree switched off, incomplete, removed, or
-      the row overridden) is relabelled ``RELEASED``, values unchanged, so the grid and sliders, which
-      lock "Driver tree" rows, let the analyst edit it. Switching the tree back on takes it over again."""
+    * A row labelled "Driver tree" (or "Current year ...") that compile did not write this time (tree
+      switched off, incomplete, removed, or the row overridden) is relabelled ``RELEASED`` (or
+      ``CURRENT_RELEASED``), values unchanged, so the grid and sliders let the analyst edit it."""
     sched = payload.get("schedules") or {}
     base = sched.get("base") or {}
     trees = [t for t in trees_of(sched) if usable(t, base)] if base else []
-    stale = any(str(a.get("method") or "").startswith(TREE_METHOD) for a in payload.get("assumptions") or [])
-    if not trees and not stale:
-        return payload
+    stale = any(
+        str(a.get("method") or "").startswith((TREE_METHOD, CURRENT_METHOD))
+        for a in payload.get("assumptions") or []
+    )
     periods: list[str] = list(base.get("periods") or [])
     assumptions = [dict(a) for a in payload.get("assumptions") or []]
     cases = list(dict.fromkeys(a.get("case", "base") for a in assumptions)) or []
+    currents = current_estimates(payload, cases) if base and periods else {}
+    currents = {c: e for c, e in currents.items() if e.get("period") == periods[0]} if periods else {}
+    if not trees and not stale and not currents:
+        return payload
     if not cases or not periods:
         return payload
-    seg_targets = {t["target"] for t in trees if t["target"] != TOTAL_TARGET}
+    seg_level = [t for t in trees if t["target"] != TOTAL_TARGET]
     # a total-revenue tree only drives the model when no segment tree does
-    if seg_targets:
-        trees = [t for t in trees if t["target"] != TOTAL_TARGET]
-    all_segs = {f"{SEG_PREFIX}{s}" for s in _segment_ids(base)}
+    if seg_level:
+        trees = seg_level
+    seg_ids = _segment_ids(base)
+    all_segs = {f"{SEG_PREFIX}{s}" for s in seg_ids}
+    seg_rev0 = {
+        str(s["line_id"]): float(s["value"])
+        for s in base.get("segments") or []
+        if _f(s.get("value")) is not None
+    }
+    rev0 = _f(base.get("revenue")) or 0.0
     index = {(a.get("case", "base"), a["driver"]): i for i, a in enumerate(assumptions)}
     record: dict[str, dict[str, Any]] = copy.deepcopy((sched.get("driver_trees") or {}).get(COMPILED) or {})
 
@@ -1138,32 +1348,97 @@ def compile_into(payload: dict[str, Any]) -> dict[str, Any]:
             assumptions[i] = {**assumptions[i], "values": values, "method": method, "rationale": why}
 
     for case in cases:
+        cur = currents.get(case)
         results: dict[str, Result] = {}
-        rows: list[tuple[str, dict[str, float], str, str]] = []
-        for t in trees:
-            r = run(t, case, periods)
+        rows: dict[str, tuple[dict[str, float], str, str]] = {}
+        groups = [t for t in trees if str(t["target"]).startswith(GROUP_PREFIX)]
+        for t in [t for t in trees if t not in groups]:
+            share = (_f(t.get("base_revenue")) or 0.0) / rev0 if rev0 else 0.0
+            r = run(t, case, periods, cur["total"] * share if cur and t.get("anchor") else None)
+            sid = str(t["target"]).removeprefix(SEG_PREFIX)
+            results[sid] = r  # margins feed the mix even when a group drives the revenue
             g = growth_path(r, t.get("base_label") or "base", periods) if r.complete else None
             if g is None:
                 continue
-            results[str(t["target"]).removeprefix(SEG_PREFIX)] = r
             p = PATTERNS.get(t.get("pattern", ""), PATTERNS["growth"])
-            rows.append((t["target"], g, f"Driver tree: {p.label}", _rationale(t)))
-        if seg_targets:
-            have = {d for (c, d) in index if c == case} | {r[0] for r in rows}
+            rows[str(t["target"])] = (g, f"Driver tree: {p.label}", _rationale(t))
+        for t in groups:
+            share = (_f(t.get("base_revenue")) or 0.0) / rev0 if rev0 else 0.0
+            r = run(t, case, periods, cur["total"] * share if cur and t.get("anchor") else None)
+            g = growth_path(r, t.get("base_label") or "base", periods) if r.complete else None
+            if g is None:
+                continue
+            p = PATTERNS.get(t.get("pattern", ""), PATTERNS["growth"])
+            for m in segments_of(t):
+                rows[f"{SEG_PREFIX}{m}"] = (g, f"Driver tree: {p.label} ({t.get('label')})", _rationale(t))
+                own = results.get(m)
+                gr = _group_result(t, r, seg_rev0.get(m, 0.0))
+                gr.margin = own.margin if own else {}
+                results[m] = gr
+        for sid in list(results):  # a segment's own tree that did not complete: no revenue
+            if f"{SEG_PREFIX}{sid}" not in rows:
+                results.pop(sid)
+        if seg_level:
+            have = {d for (c, d) in index if c == case} | set(rows)
             if not all_segs <= have:
-                continue  # partial segment drivers would not drive the model: leave this case alone
-        for target, g, method, why in rows:
-            put(case, target, g, method, why)
-        mix = mix_margin(base, results, trees, periods) if seg_targets else None
+                rows = {}  # partial segment drivers would not drive the model: leave this case's rows
+        # ---- current year: shift year 1 so revenue = year-to-date + remaining quarters
+        cal_note = ""
+        if cur:
+            p1 = periods[0]
+            target_total = float(cur["total"])
+            use_segs = bool(seg_ids) and all(d in rows or (case, d) in index for d in all_segs)
+            drivers = sorted(all_segs) if use_segs else [TOTAL_TARGET]
+            vals: dict[str, dict[str, float]] = {}
+            for d in drivers:
+                if d in rows:
+                    vals[d] = dict(rows[d][0])
+                elif (case, d) in index:
+                    vals[d] = {
+                        k: float(v) for k, v in (assumptions[index[(case, d)]].get("values") or {}).items()
+                    }
+            if all(_f(vals.get(d, {}).get(p1)) is not None for d in drivers) and rev0:
+                fixed = {d for d in drivers if hand_edited(payload, case, d)}
+                if use_segs:
+                    seg_tot0 = sum(seg_rev0.values())
+                    want = target_total * seg_tot0 / rev0  # the unallocated rest grows with the segments
+                    have_now = sum(seg_rev0[d.removeprefix(SEG_PREFIX)] * (1 + vals[d][p1]) for d in drivers)
+                    adj_w = sum(seg_rev0[d.removeprefix(SEG_PREFIX)] for d in drivers if d not in fixed)
+                    delta = (want - have_now) / adj_w if adj_w else 0.0
+                else:
+                    delta = target_total / rev0 - 1 - vals[TOTAL_TARGET][p1]
+                cal_note = f"{p1}: {cur['method']}"
+                for d in drivers:
+                    if d in fixed:
+                        continue
+                    v = dict(vals[d])
+                    v[p1] = round(v[p1] + delta, 6)
+                    if d in rows:
+                        g, method, why = rows[d]
+                        rows[d] = (v, f"{method}; {p1} from reported quarters", f"{why} {cal_note}.")
+                    elif abs(delta) > 1e-9 or str(
+                        assumptions[index[(case, d)]].get("method") or ""
+                    ).startswith(CURRENT_METHOD):
+                        rows[d] = (
+                            v,
+                            f"{CURRENT_METHOD} ({p1}); later years as set before",
+                            f"{cal_note}. Later years keep their earlier values.",
+                        )
+        for driver, (g, method, why) in rows.items():
+            put(case, driver, g, method, why)
+        mix = mix_margin(base, results, trees, periods) if seg_level else None
         if mix:
-            driver, vals, method = mix
-            put(case, driver, vals, method, "Mix of segment margins from the driver trees (Revenue build).")
+            driver, vals_m, method = mix
+            put(case, driver, vals_m, method, "Mix of segment margins from the driver trees (Revenue build).")
     for i, a in enumerate(assumptions):
-        if (
-            str(a.get("method") or "").startswith(TREE_METHOD)
-            and (a.get("case", "base"), a["driver"]) not in written
-        ):
+        key = (a.get("case", "base"), a["driver"])
+        if key in written:
+            continue
+        m = str(a.get("method") or "")
+        if m.startswith(TREE_METHOD):
             assumptions[i] = {**a, "method": RELEASED}
+        elif m.startswith(CURRENT_METHOD):
+            assumptions[i] = {**a, "method": CURRENT_RELEASED}
     out = dict(payload)
     out["assumptions"] = assumptions
     sched_out = dict(sched)

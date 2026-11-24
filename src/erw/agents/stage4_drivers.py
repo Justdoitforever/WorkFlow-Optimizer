@@ -169,6 +169,20 @@ QUARTER_RE = re.compile(r"^Q([1-4])\s*FY\s?(\d{4}|\d{2})$", re.I)
 # year-end levels take the fiscal Q4 figure as the year's value; flows take the sum of the four quarters
 LEVEL_KINDS = {"arr", "subscribers", "stores", "balance", "market"}
 FLOW_KINDS = {"net_new_arr", "units", "gmv"}
+# a rate about a measure ("Net new ARR growth", "Loan yield", "Churn %") is not the measure: it cannot be
+# a level or flow in a build (it is listed with the KPIs, not used)
+RATIO_LABEL = re.compile(
+    r"\bgrowth\b|%|\brates?\b|\bmargins?\b|\bratios?\b|\byields?\b|\bchurn\b|\bper\b", re.I
+)
+
+
+def _is_ratio(label: str, fact: dict[str, Any] | None = None) -> bool:
+    if fact is not None and (
+        str(fact.get("style") or "") == "ratio"
+        or str(fact.get("unit") or "").lower() in ("pure", "%", "percent")
+    ):
+        return True
+    return bool(RATIO_LABEL.search(label or ""))
 
 
 def _quarterly(facts: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -185,7 +199,13 @@ def _quarterly(facts: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             continue
         year = int(m.group(2)) + (2000 if len(m.group(2)) == 2 else 0)
         row = out.setdefault(
-            item_key(raw), {"label": f.get("line_label") or raw, "quarters": {}, "source": f.get("source")}
+            item_key(raw),
+            {
+                "label": f.get("line_label") or raw,
+                "quarters": {},
+                "source": f.get("source"),
+                "ratio": _is_ratio(str(f.get("line_label") or raw), f),
+            },
         )
         row["quarters"][f"Q{m.group(1)} FY{year}"] = round(v, 6)
     return out
@@ -227,6 +247,8 @@ def _kpis(
         quarters = dict(q.get("quarters") or {})
         if not kind or not (annual or quarters):
             continue
+        if q.get("ratio") or ln.get("style") == "ratio" or _is_ratio(label):
+            continue
         slug = k.split(".")[-1]
         out.append(
             {
@@ -246,6 +268,7 @@ def _kpis(
             }
         )
         seen.add(dt.node_key(label))
+        seen.add(out[-1]["street_metric"])
     if run_id:
         try:
             from erw.services import research_docs as docs
@@ -256,14 +279,20 @@ def _kpis(
         by_metric: dict[str, dict[str, Any]] = {}
         for r in rows:
             # kpi.* operating measures and fin.* family lines (a bank's loans, deposits)
-            if not str(r.get("metric", "")).startswith(("kpi.", "fin.")) or not re.fullmatch(
-                r"FY\d{4}", str(r.get("period"))
+            period = str(r.get("period") or "").strip()
+            if not str(r.get("metric", "")).startswith(("kpi.", "fin.")) or not (
+                re.fullmatch(r"FY\d{4}", period) or QUARTER_RE.match(period)
             ):
                 continue
             kind = dt.classify_kpi(str(r.get("label") or "")) or dt.classify_kpi(
                 str(r["metric"]).split(".", 1)[1].replace("_", " ")
             )
-            if not kind or dt.node_key(str(r.get("label") or "")) in seen:
+            if (
+                not kind
+                or dt.node_key(str(r.get("label") or "")) in seen
+                or str(r["metric"]) in seen
+                or _is_ratio(f"{r.get('label') or ''} {str(r['metric']).replace('_', ' ')}")
+            ):
                 continue
             item = by_metric.setdefault(
                 r["metric"],
@@ -271,6 +300,7 @@ def _kpis(
                     "label": r.get("label") or r["metric"],
                     "kind": kind,
                     "values": {},
+                    "quarters": {},
                     "source": f"Upload {r.get('doc_title', '')}",
                     "street_metric": r["metric"],
                     "evidence": Evidence(
@@ -285,9 +315,56 @@ def _kpis(
             )
             v = dt._f(r.get("value"))
             if v is not None:
-                item["values"][str(r["period"])] = v
-        out += [v for v in by_metric.values() if v["values"]]
+                if QUARTER_RE.match(period):
+                    qm = QUARTER_RE.match(period)
+                    y = int(qm.group(2)) + (2000 if len(qm.group(2)) == 2 else 0)  # type: ignore[union-attr]
+                    item["quarters"][f"Q{qm.group(1)} FY{y}"] = v  # type: ignore[union-attr]
+                else:
+                    item["values"][period] = v
+        for item in by_metric.values():
+            item["values"] = {**_fy_from_quarters(item["kind"], item["quarters"]), **item["values"]}
+        out += [v for v in by_metric.values() if v["values"] or v["quarters"]]
     return out
+
+
+def kpi_inventory(t: HistoryTable, facts: list[dict[str, Any]], used: dict[str, str]) -> list[dict[str, Any]]:
+    """Every KPI line approved in Stage 3 that is not a filing line (Segments & KPIs tab, spreadsheet
+    import, uploaded documents), with what Stage 4 does with it: the build it drives, or why not."""
+    quarterly = _quarterly(facts)
+    rows = []
+    for k in dict.fromkeys([*t.lines, *quarterly]):
+        if k.startswith(SEGMENT_PREFIX) or "." not in k:  # filing lines and statement items are not KPIs
+            continue
+        ln, q = t.lines.get(k) or {}, quarterly.get(k) or {}
+        label = str(ln.get("label") or q.get("label") or k)
+        annual = _by_fy(t.flows.get(k) or t.stocks.get(k) or {})
+        quarters = dict(q.get("quarters") or {})
+        if not (annual or quarters):
+            continue
+        kind = dt.classify_kpi(label)
+        ratio = bool(q.get("ratio") or ln.get("style") == "ratio" or _is_ratio(label))
+        if dt.node_key(label) in used:
+            how = used[dt.node_key(label)]
+        elif ratio:
+            how = "A rate about a measure, not the measure itself: shown for reference"
+        elif not kind:
+            how = (
+                "Not an operating driver the builds use (units, subscribers, ARR, stores, balances, volumes, "
+                "market size): shown for reference"
+            )
+        else:
+            how = "Available to the builds; not chosen (see the Revenue build for each segment's reason)"
+        rows.append(
+            {
+                "line": k,
+                "label": label,
+                "kind": "ratio" if ratio else (kind or "other"),
+                "values": annual,
+                "quarters": quarters,
+                "used": how,
+            }
+        )
+    return rows
 
 
 def _kpi_order(k: dict[str, Any]) -> tuple[int, int, int, float]:
@@ -419,11 +496,44 @@ NEED_TEXT = {
 }
 
 
+WHOLE = re.compile(r"\b(?:total|company|firm|group|consolidated|overall|enterprise)\b", re.I)
+
+
+def group_members(kpi: dict[str, Any], segs: list[dict[str, Any]]) -> list[str]:
+    """Segments a company-wide KPI covers when no single segment owns it: every segment when its label says
+    it is a total ("Total ending ARR", "Total loans") or its kind describes none of them (paid members of a
+    retailer reporting by region), else the two or more segments its kind describes ("ARR" -> the digital
+    / subscription segments). [] when the company has fewer than two segments."""
+    if len(segs) < 2:
+        return []
+    ids = [str(s["line_id"]) for s in segs]
+    if WHOLE.search(kpi["label"]):
+        return ids
+    rx = dt.KIND_AFFINITY.get(kpi["kind"])
+    hits = [str(s["line_id"]) for s in segs if rx and re.search(rx, s["label"].lower())]
+    return hits if len(hits) >= 2 else ids
+
+
+def current_for(est: dict[str, dict[str, Any]], share: float) -> dict[str, Any] | None:
+    """A tree's slice of the current-year estimate (erw.engine.quarters.estimate per case)."""
+    base = est.get("base") or {}
+    if dt._f(base.get("total")) is None:
+        return None
+    return {
+        "fy": base["fy"],
+        "period": base["period"],
+        "revenue": {c: round(float(e["total"]) * share, 4) for c, e in est.items() if dt._f(e.get("total"))},
+        "method": base["method"] + ("" if abs(share - 1) < 1e-9 else f", x {share:.1%} share of revenue"),
+    }
+
+
 class DriverTreeAgent:
     agent_id = "engine-driver-trees"
     stage = StageId.FORECAST
 
     def propose(self, ctx: AgentContext) -> list[Proposal]:
+        from erw.engine import quarters
+
         effective = ctx.input.effective()
         facts = (effective.get("history") or {}).get("facts") or []
         t = history_table(facts)
@@ -441,6 +551,7 @@ class DriverTreeAgent:
         periods: list[str] = list(base["periods"])
         base_fy = dt.fy(base.get("label") or "")
         base_end = base.get("fy_end") or ""
+        rev0 = float(base["revenue"])
         segs = [s for s in base.get("segments") or [] if dt._f(s.get("value")) is not None]
         try:
             from erw.ingest.kpi_vocab import industry_of
@@ -452,10 +563,25 @@ class DriverTreeAgent:
         hints = _hints(effective)
         street = _street_lines(ctx.run_id, industry)
         gross = base.get("gross_profit") is not None
+        # the current year from reported quarters + accepted guidance (what an anchored build starts from)
+        block = (current.get("schedules") or {}).get("current_year") or quarters.current_year_block(
+            facts, base, t.fy_ends
+        )
+        est = {
+            c: e
+            for c in dt.CASES
+            if (e := quarters.estimate(block, current.get("guidance_track") or [], c))
+            and dt._f(e.get("total")) is not None
+        }
         proposals: list[Proposal] = []
-        targets: list[tuple[str, str, str, float, dict[str, Any] | None]] = []
+        # targets: (key, target, label, base revenue, segment or None, members, kpis)
+        targets: list[
+            tuple[str, str, str, float, dict[str, Any] | None, list[str], list[dict[str, Any]]]
+        ] = []
+        groups: dict[tuple[str, ...], list[dict[str, Any]]] = {}
         if segs:
             for s in segs:
+                mine = [k for k in kpis if _assign(k, segs) == s["line_id"]]
                 targets.append(
                     (
                         dt.tree_key(s["line_id"], s.get("label") or ""),
@@ -463,30 +589,59 @@ class DriverTreeAgent:
                         s.get("label") or s["line_id"],
                         float(s["value"]),
                         s,
+                        [],
+                        mine,
                     )
                 )
+            for k in kpis:
+                if _assign(k, segs) is None and (members := group_members(k, segs)):
+                    groups.setdefault(tuple(members), []).append(k)
         else:
-            targets.append(("total_revenue", dt.TOTAL_TARGET, "Total revenue", float(base["revenue"]), None))
-        unused = sorted({k["label"] for k in kpis if segs and _assign(k, segs) is None})
-        if unused:
-            ctx.notes.append(
-                "Company-wide KPIs not matched to one segment (not used in a driver tree): "
-                + ", ".join(unused)
-                + ". Name the segment in the line's label on the Segments & KPIs tab to use it."
+            targets.append(("total_revenue", dt.TOTAL_TARGET, "Total revenue", rev0, None, [], kpis))
+        by_id = {str(s["line_id"]): s for s in segs}
+        for member_ids, mine in groups.items():
+            members = list(member_ids)
+            label = (
+                "All segments"
+                if len(members) == len(segs)
+                else " + ".join(str(by_id[m].get("label") or m) for m in members)
             )
-        for order, (key, target, label, value, seg) in enumerate(targets):
-            if key in have:
-                continue
-            rev = _by_fy(t.flows.get(seg["line_id"] if seg else "revenue") or {})
+            gkey = dt.tree_key("group:" + "+".join(members), f"group {label}")
+            targets.append(
+                (
+                    gkey,
+                    f"{dt.GROUP_PREFIX}{gkey}",
+                    label,
+                    sum(float(by_id[m]["value"]) for m in members),
+                    None,
+                    list(members),
+                    mine,
+                )
+            )
+        used: dict[str, str] = {}
+        seg_chosen: dict[str, str] = {}
+        group_trees: list[tuple[dict[str, Any], Proposal]] = []
+        for order, (key, target, label, value, seg, members, mine) in enumerate(targets):
+            is_group = bool(members)
+            if is_group:
+                hist: dict[str, float] = {}
+                for end in t.fy_ends:
+                    vals = [t.flow(m, end) for m in members]
+                    if all(v is not None for v in vals):
+                        hist[fy_label(end)] = round(sum(v for v in vals if v is not None), 6)
+                rev = hist
+            else:
+                rev = _by_fy(t.flows.get(seg["line_id"] if seg else "revenue") or {})
             rev.setdefault(base_fy, value)
+            whole = not seg and (not is_group or len(members) == len(segs))
             series: dict[str, dt.Series] = {
                 "revenue": dt.Series(
                     "revenue",
                     label,
                     "usd_m",
                     rev,
-                    source=seg["line_id"] if seg else "revenue",
-                    street_metric=f"seg.{_slug(label)}" if seg else "revenue",
+                    source=seg["line_id"] if seg else ("revenue" if whole else "+".join(members)),
+                    street_metric=f"seg.{_slug(label)}" if seg else ("revenue" if whole else ""),
                 )
             }
             evidence = [
@@ -505,7 +660,6 @@ class DriverTreeAgent:
                     series[m.name] = m
                     facts_used.append(f"its {m.label.split(': ', 1)[-1]}")
                 series |= _components(t, seg, base_end)
-            mine = [k for k in kpis if (_assign(k, segs) == (seg or {}).get("line_id"))] if segs else kpis
             for k in sorted(mine, key=_kpi_order):
                 name = k["kind"]
                 if name in series:
@@ -520,7 +674,11 @@ class DriverTreeAgent:
                     quarters=k.get("quarters") or {},
                 )
                 evidence.append(k["evidence"])
-            tree = dt.new_tree(key, target, label, base_fy, value, series, order)
+            share = value / rev0 if rev0 else 0.0
+            cur = current_for(est, share) if (not seg) else None
+            tree = dt.new_tree(key, target, label, base_fy, value, series, order, members, cur)
+            if is_group:
+                tree["order"] = -1  # the company-wide build first
             options = dt.applicable(tree)
             # choose: the data-backed operating pattern ranked first, else components, else growth
             chosen, why = "growth", ""
@@ -541,14 +699,27 @@ class DriverTreeAgent:
                 kind_series = [s for s in series.values() if dt.PATTERN_FOR_KIND.get(s.name) == chosen]
                 src = kind_series[0] if kind_series else None
                 years = sorted(src.values) if src else []
-                why = (
-                    f"{dt.PATTERNS[chosen].label} applies: {src.label if src else 'the KPI'} is reported "
-                    f"{years[0]}-{years[-1]} ({src.source if src else ''}), so revenue is built from it and "
-                    "the "
-                    "implied rate is read from history."
-                    if years
-                    else f"{dt.PATTERNS[chosen].label} applies."
-                )
+                anchor = dt.quarter_anchor(tree, chosen) if src and base_fy not in src.values else None
+                if anchor:
+                    why = (
+                        f"{dt.PATTERNS[chosen].label} applies: {src.label} is reported by quarter "  # type: ignore[union-attr]
+                        f"({quarter_span(src.quarters)}, {src.source}), so the build starts from "  # type: ignore[union-attr]
+                        f"{anchor['quarter']}: {anchor['fy']} year end {anchor['method']}, and "
+                        f"{anchor['fy']}E "
+                        f"revenue is {cur['method'] if cur else 'year-to-date + remaining quarters'}."
+                    )
+                else:
+                    why = (
+                        f"{dt.PATTERNS[chosen].label} applies: {src.label if src else 'the KPI'} is reported "
+                        f"{years[0]}-{years[-1]} ({src.source if src else ''}), so revenue is built from it "
+                        "and the implied rate is read from history."
+                        if years
+                        else f"{dt.PATTERNS[chosen].label} applies."
+                    )
+                if src:
+                    used[dt.node_key(src.label)] = (
+                        f"Drives the revenue build '{label}' ({dt.PATTERNS[chosen].label})"
+                    )
             elif "components" in options:
                 chosen = "components"
                 parts = [s.label for n, s in series.items() if n.startswith("component:")]
@@ -556,6 +727,25 @@ class DriverTreeAgent:
                     f"The segment reports its revenue in parts ({' + '.join(parts)}) that add up to its "
                     f"{base_fy} revenue, so each part gets its own growth."
                 )
+            if is_group and chosen == "growth":
+                # a company-wide KPI that cannot anchor a build: no group tree (the members keep theirs)
+                ctx.notes.append(
+                    f"Company-wide KPIs for {label} ("
+                    + ", ".join(k["label"] for k in mine)
+                    + ") cannot start a build yet: "
+                    + "; ".join(_unanchored_text(s) for n, s in series.items() if n in dt.PATTERN_FOR_KIND)
+                    + ". They are listed with the KPIs."
+                )
+                continue
+            if key in have:
+                if not is_group and seg:
+                    seg_chosen[seg["line_id"]] = str(
+                        (((current.get("schedules") or {}).get("driver_trees") or {}).get(key) or {}).get(
+                            "pattern"
+                        )
+                        or "growth"
+                    )
+                continue
             tree = dt.build(tree, chosen, periods)
             g = dt.last_growth(rev, base_fy)
             # operating KPIs the company reports but with no base-year value (e.g. only quarters after it)
@@ -577,9 +767,13 @@ class DriverTreeAgent:
                 why = (
                     "No operating driver is reported for this "
                     + ("segment" if seg else "company")
-                    + " (no units, subscribers, ARR, stores, balances, volumes or market data in Stage 3 or "
-                    "the uploads), so revenue grows at a rate" + growth_txt
+                    + " on its own (no units, subscribers, ARR, stores, balances, volumes or market data for "
+                    + ("it" if seg else "the company")
+                    + " in Stage 3 or the uploads), so revenue grows at a rate"
+                    + growth_txt
                 )
+            if seg:
+                seg_chosen[seg["line_id"]] = chosen
             if any(n["key"] in dt.MARGIN_NODES for n in tree["nodes"]):
                 mnode = next(n for n in tree["nodes"] if n["key"] in dt.MARGIN_NODES)
                 why += (
@@ -632,15 +826,69 @@ class DriverTreeAgent:
             tree["reason"] = why.strip()
             tree["alternatives"] = alternatives
             tree["evidence"] = [e.model_dump(mode="json") for e in evidence]
+            prop = Proposal(
+                agent_id=self.agent_id,
+                target_path=f"schedules.driver_trees.{key}",
+                proposed_value=tree,
+                rationale=f"Revenue build for {label}: {dt.PATTERNS[chosen].label}. {why}".strip(),
+                evidence=evidence,
+                claim_type=ClaimType.ANALYST_ASSUMPTION,
+                confidence=0.6 if chosen != "growth" else 0.4,
+            )
+            if is_group:
+                group_trees.append((tree, prop))
+            else:
+                proposals.append(prop)
+        # a group build drives its members unless one of them has a better build of its own
+        for tree, prop in group_trees:
+            own = {m: seg_chosen.get(m, "growth") for m in tree.get("members") or []}
+            better = [by_id[m].get("label") or m for m, pat in own.items() if pat != "growth"]
+            if better:
+                tree["active"] = False
+                tree["reason"] += (
+                    f" Proposed switched off: {', '.join(better)} already "
+                    f"{'has' if len(better) == 1 else 'have'} a build from its own KPIs; switch this on to "
+                    "use the company-wide build instead."
+                )
+            else:
+                tree["reason"] += (
+                    " It sets the growth of "
+                    + ", ".join(str(by_id[m].get("label") or m) for m in tree.get("members") or [])
+                    + "; their own builds below keep feeding the margin mix."
+                )
+            prop.rationale = (
+                f"Revenue build for {tree['label']}: {dt.PATTERNS[tree['pattern']].label}. {tree['reason']}"
+            )
+            prop.proposed_value = tree
+            proposals.insert(0, prop)
+        # segments whose own reason would say "no KPI" while a group build covers them
+        member_of = {
+            m: tree["label"] for tree, _ in group_trees if tree.get("active", True) for m in tree["members"]
+        }
+        for prop in proposals:
+            tv = prop.proposed_value
+            sid = str(tv.get("target") or "").removeprefix(dt.SEG_PREFIX)
+            if sid in member_of and tv.get("pattern") == "growth":
+                tv["reason"] += (
+                    f" The company-wide build '{member_of[sid]}' sets this segment's growth while it is on."
+                )
+                prop.rationale = (
+                    f"Revenue build for {tv['label']}: {dt.PATTERNS['growth'].label}. {tv['reason']}"
+                )
+        inventory = kpi_inventory(t, facts, used)
+        if inventory and (current.get("schedules") or {}).get("kpis") != inventory:
             proposals.append(
                 Proposal(
                     agent_id=self.agent_id,
-                    target_path=f"schedules.driver_trees.{key}",
-                    proposed_value=tree,
-                    rationale=f"Revenue build for {label}: {dt.PATTERNS[chosen].label}. {why}".strip(),
-                    evidence=evidence,
-                    claim_type=ClaimType.ANALYST_ASSUMPTION,
-                    confidence=0.6 if chosen != "growth" else 0.4,
+                    target_path="schedules.kpis",
+                    proposed_value=inventory,
+                    rationale=f"{len(inventory)} KPI line(s) approved in Stage 3, each with what the "
+                    "forecast does with it: "
+                    + "; ".join(f"{r['label']}: {r['used'].split(':')[0].lower()}" for r in inventory[:8])
+                    + ("; ..." if len(inventory) > 8 else ""),
+                    evidence=[Evidence(source_type="stage3", ref=r["line"]) for r in inventory[:10]],
+                    claim_type=ClaimType.REPORTED_FACT,
+                    confidence=0.9,
                 )
             )
         return proposals

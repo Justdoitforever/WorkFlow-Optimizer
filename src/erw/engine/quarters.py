@@ -1,0 +1,399 @@
+"""Fiscal quarters: the current year from reported quarters plus guidance, and the next four quarters.
+
+A broker never forecasts a year that is three quarters reported as if nothing were known: the current year
+is *year-to-date actual + the remaining quarters*, taken from the company's guidance where it gave one, else
+from the same quarters last year grown at the year-to-date rate. This module
+
+* reads quarterly revenue from approved Stage 3 facts (``3M start..end`` periods from the 10-Qs, or
+  ``Q3 FY2026`` labels from documents), maps each to its fiscal quarter with the company's own fiscal year
+  ends, and derives Q4 as the year less Q1-Q3 when the 10-K gives only the year;
+* builds ``schedules.current_year`` (proposed by the Stage 4 agent as reported facts): the current fiscal
+  year, its reported quarters and the quarters of the prior year;
+* estimates the current year per case (:func:`estimate`) from that block and the accepted guidance
+  (``guidance_track``): base = guidance midpoint, upside / downside = the top / bottom of the range;
+  without guidance, last year's quarter x (1 + year-to-date growth), +-2% for the cases;
+* lays out the next four quarters (:func:`next_quarters`) from the model's annual revenue and the last full
+  year's seasonality, with guidance beside each quarter.
+
+Nothing here invents a figure: without reported quarters for the current year there is no block, and
+without last year's quarters or guidance a remaining quarter has no estimate (the year is then left to the
+annual drivers, and the reason is given).
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import date, timedelta
+from typing import Any
+
+QUARTER_LABEL = re.compile(r"^Q([1-4])\s*FY\s?(\d{4}|\d{2})$", re.I)
+THREE_MONTHS = re.compile(r"^3M\s+(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$")
+FULL_YEAR = re.compile(r"^FY\s+(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$")
+CASE_SPREAD = {"base": 0.0, "upside": 0.02, "downside": -0.02}  # on the remaining quarters, no guidance
+TOLERANCE_DAYS = 12  # 52/53-week years end on a weekday near the nominal date
+
+
+def _f(v: Any) -> float | None:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _d(s: str) -> date:
+    return date.fromisoformat(s[:10])
+
+
+def qlabel(q: int, fy: int) -> str:
+    return f"Q{q} FY{fy}"
+
+
+def qkey(label: str) -> tuple[int, int]:
+    """Sort key for 'Q3 FY2026': (2026, 3)."""
+    m = QUARTER_LABEL.match(label.strip())
+    if not m:
+        return (0, 0)
+    y = int(m.group(2))
+    return (y + 2000 if y < 100 else y, int(m.group(1)))
+
+
+def fiscal_quarter(end: str, fy_ends: list[str]) -> tuple[int, int] | None:
+    """(fiscal year, quarter) of a quarter ending on ``end``, from the company's fiscal year ends (ISO
+    dates, a fiscal year named for the calendar year it ends in, as Stage 3 does). Years after the last known
+    end repeat its month and day."""
+    if not fy_ends:
+        return None
+    e = _d(end)
+    last = _d(max(fy_ends))
+    known = sorted({_d(x) for x in fy_ends})
+    ends = [*known, *[_safe(last, last.year + k) for k in range(1, 4)]]
+    for i, f in enumerate(ends):
+        if e <= f + timedelta(days=TOLERANCE_DAYS):
+            prev = ends[i - 1] if i > 0 else _safe(f, f.year - 1)
+            q = round((e - prev).days / 91.3)
+            if 1 <= q <= 4:
+                return f.year, q
+            return None
+    return None
+
+
+def _safe(d: date, year: int) -> date:
+    try:
+        return d.replace(year=year)
+    except ValueError:  # 29 February
+        return d.replace(year=year, day=28)
+
+
+def _millions(fact: dict[str, Any]) -> float | None:
+    from erw.engine.history import _millions as m
+
+    return m(fact)
+
+
+def quarterly(facts: list[dict[str, Any]], item: str, fy_ends: list[str]) -> dict[str, dict[str, Any]]:
+    """Quarterly values of one Stage 3 line (approved facts only): {"Q3 FY2026": {value, source}}. Q4 is
+    derived as the fiscal year less Q1-Q3 when the year is reported and Q4 is not."""
+    from erw.engine.statements import item_key
+
+    out: dict[str, dict[str, Any]] = {}
+    years: dict[int, tuple[float, str]] = {}
+    for f in facts:
+        if f.get("status", "approved") != "approved" or item_key(str(f.get("line_item") or "")) != item:
+            continue
+        v = _millions(f)
+        if v is None:
+            continue
+        period = str(f.get("period") or "").strip()
+        src = str(f.get("source") or "")
+        c = concept(src)
+        if m := THREE_MONTHS.match(period):
+            fq = fiscal_quarter(m.group(2), fy_ends)
+            if fq:
+                out.setdefault(qlabel(fq[1], fq[0]), {"value": round(v, 4), "source": src, "concept": c})
+        elif m := QUARTER_LABEL.match(period):
+            y = int(m.group(2))
+            out.setdefault(
+                qlabel(int(m.group(1)), y + 2000 if y < 100 else y), {"value": v, "source": src, "concept": c}
+            )
+        elif m := FULL_YEAR.match(period):
+            years[_d(m.group(2)).year] = (v, src)
+    for y, (total, src) in years.items():
+        parts = [out.get(qlabel(q, y)) for q in (1, 2, 3)]
+        same = all(p and _same_concept(p.get("concept", ""), concept(src)) for p in parts)
+        if qlabel(4, y) not in out and all(parts) and same:
+            out[qlabel(4, y)] = {
+                "value": round(total - sum(p["value"] for p in parts if p), 4),
+                "source": f"derived: FY{y} less Q1-Q3 ({src.split(';')[0]})",
+                "derived": True,
+            }
+    return dict(sorted(out.items(), key=lambda kv: qkey(kv[0])))
+
+
+CONCEPT = re.compile(r"\b(us-gaap|dei|[a-z]{2,6}):([A-Za-z0-9]+)")
+
+
+def concept(source: str) -> str:
+    """The XBRL concept a Stage 3 source names ('us-gaap:Revenues'), '' when it names none."""
+    m = CONCEPT.search(source or "")
+    return f"{m.group(1)}:{m.group(2)}" if m and m.group(1) != "https" else ""
+
+
+def _same_concept(a: str, b: str) -> bool:
+    """Same measure as far as the sources tell: equal concepts, or one side untagged (hand-entered)."""
+    return not a or not b or a == b
+
+
+def basis_check(facts: list[dict[str, Any]], item: str, fy_ends: list[str]) -> str:
+    """'' when the quarters and the fiscal years of ``item`` are the same measure; else why they cannot be
+    added together. Different XBRL concepts (a bank's quarters as revenue net of interest expense, its years
+    as revenues) are the same measure only when four reported quarters add up to a reported year (1%)."""
+    from erw.engine.statements import item_key
+
+    q = quarterly(facts, item, fy_ends)
+    q_concepts = {str(v["concept"]) for v in q.values() if not v.get("derived") and v.get("concept")}
+    y_concepts: dict[int, tuple[str, float]] = {}
+    for f in facts:
+        if f.get("status", "approved") != "approved" or item_key(str(f.get("line_item") or "")) != item:
+            continue
+        m = FULL_YEAR.match(str(f.get("period") or "").strip())
+        v = _millions(f)
+        if m and v is not None:
+            y_concepts[_d(m.group(2)).year] = (concept(str(f.get("source") or "")), v)
+    a_concepts = {c for c, _ in y_concepts.values() if c}
+    if not q_concepts or not a_concepts or q_concepts == a_concepts:
+        return ""
+    for y, (_c, total) in y_concepts.items():
+        parts = [q.get(qlabel(i, y)) for i in range(1, 5)]
+        if all(p and not p.get("derived") for p in parts) and total:
+            if abs(sum(p["value"] for p in parts if p) / total - 1) <= 0.01:
+                return ""
+    return (
+        f"the quarters are reported as {', '.join(sorted(q_concepts))} and the years as "
+        f"{', '.join(sorted(a_concepts))}, and no full year of quarters shows they are the same measure"
+    )
+
+
+def current_year_block(
+    facts: list[dict[str, Any]], base: dict[str, Any], fy_ends: list[str]
+) -> dict[str, Any]:
+    """``schedules.current_year``: the first forecast year's reported quarters (revenue) and last year's,
+    or {"fy": ..., "quarters": {}, "reason": ...} when the current year has no reported quarter yet."""
+    periods = list(base.get("periods") or [])
+    if not periods:
+        return {}
+    fy = int(periods[0][2:6])
+    q = quarterly(facts, "revenue", fy_ends)
+    this = {k: v for k, v in q.items() if qkey(k)[0] == fy and qkey(k)[1] < 4}
+    prior = {k: v for k, v in q.items() if qkey(k)[0] == fy - 1}
+    older = {k: v for k, v in q.items() if qkey(k)[0] < fy - 1}
+    done = sorted(qkey(k)[1] for k in this)
+    block: dict[str, Any] = {
+        "fy": f"FY{fy}",
+        "period": periods[0],
+        "line": "revenue",
+        "quarters": {k: v["value"] for k, v in this.items()},
+        "prior": {k: v["value"] for k, v in prior.items()},
+        "older": {k: v["value"] for k, v in older.items()},
+        "sources": {k: v.get("source", "") for k, v in {**this, **prior}.items()},
+        "apply": True,
+    }
+    mismatch = basis_check(facts, "revenue", fy_ends)
+    if this and mismatch:
+        block["reason"] = (
+            f"FY{fy} year-to-date is not added to the annual figures: {mismatch}. The year is set by the "
+            "annual drivers."
+        )
+        block["apply"] = False
+    elif not this:
+        block["reason"] = (
+            f"No quarter of FY{fy} is reported in Stage 3 yet: the year is set by the annual drivers."
+        )
+        block["apply"] = False
+    elif done != list(range(1, len(done) + 1)):
+        block["reason"] = (
+            f"FY{fy} quarters reported out of sequence ({', '.join(sorted(this))}): year-to-date cannot be "
+            "added up, so the year is set by the annual drivers."
+        )
+        block["apply"] = False
+    return block
+
+
+def _guidance(guidance: list[dict[str, Any]], period: str, metric: str = "revenue") -> dict[str, Any] | None:
+    """The accepted guidance row for (metric, period), latest report first; None when there is none."""
+    rows = [
+        g
+        for g in guidance or []
+        if str(g.get("metric") or "") == metric
+        and str(g.get("period") or "").replace(" ", "") == period.replace(" ", "")
+        and (
+            _f(g.get("value")) is not None or (_f(g.get("low")) is not None and _f(g.get("high")) is not None)
+        )
+        and str(g.get("unit") or "usd_m") in ("usd_m", "")
+    ]
+    if not rows:
+        return None
+    g = sorted(rows, key=lambda r: str(r.get("report_date") or ""), reverse=True)[0]
+    lo, hi = _f(g.get("low")), _f(g.get("high"))
+    mid = _f(g.get("value"))
+    if mid is None and lo is not None and hi is not None:
+        mid = (lo + hi) / 2
+    who = g.get("cited_by") or g.get("doc_title") or "accepted guidance"
+    return {
+        "mid": mid,
+        "low": lo if lo is not None else mid,
+        "high": hi if hi is not None else mid,
+        "source": who,
+    }
+
+
+def estimate(
+    block: dict[str, Any], guidance: list[dict[str, Any]] | None, case: str = "base"
+) -> dict[str, Any] | None:
+    """The current year for one case: {total, ytd, remaining {quarter: value}, methods {quarter: text},
+    method}. None when the block is off; ``total`` None with a ``reason`` when a remaining quarter has no
+    basis (no guidance and last year's quarter not reported): nothing is guessed."""
+    if not block or not block.get("apply") or not block.get("quarters"):
+        return None
+    fy = int(str(block["fy"])[2:6])
+    reported = {k: float(v) for k, v in block["quarters"].items()}
+    prior = {k: float(v) for k, v in (block.get("prior") or {}).items()}
+    ytd = sum(reported.values())
+    done = max(qkey(k)[1] for k in reported)
+    remaining = [qlabel(q, fy) for q in range(done + 1, 5)]
+    pick = {"base": "mid", "upside": "high", "downside": "low"}.get(case, "mid")
+    out_rem: dict[str, float] = {}
+    methods: dict[str, str] = {}
+    # full-year guidance takes precedence: the remainder is the guided year less year-to-date
+    fy_g = _guidance(guidance or [], f"FY{fy}")
+    if fy_g and fy_g.get(pick) is not None and remaining:
+        rest = float(fy_g[pick]) - ytd
+        q_g = [_guidance(guidance or [], q) for q in remaining]
+        if len(remaining) == 1:
+            out_rem[remaining[0]] = rest
+        else:
+            weights = [prior.get(qlabel(qkey(q)[1], fy - 1)) for q in remaining]
+            if any(w is None for w in weights):
+                weights = [1.0] * len(remaining)
+            tot_w = sum(w for w in weights if w)
+            for q, w in zip(remaining, weights, strict=True):
+                out_rem[q] = rest * float(w or 0) / tot_w
+        for q, g in zip(remaining, q_g, strict=True):
+            methods[q] = f"FY{fy} guidance {_rng(fy_g)} ({fy_g['source']}) less year-to-date" + (
+                f"; quarter guided {_rng(g)}" if g else ""
+            )
+        how = f"FY{fy} guidance {_rng(fy_g)} ({fy_g['source']})"
+    else:
+        ytd_prior = [prior.get(qlabel(qkey(k)[1], fy - 1)) for k in reported]
+        prior_sum = sum(v for v in ytd_prior if v is not None)
+        g_ytd = (ytd / prior_sum - 1) if all(v is not None for v in ytd_prior) and prior_sum else None
+        for q in remaining:
+            g = _guidance(guidance or [], q)
+            if g and g.get(pick) is not None:
+                out_rem[q] = float(g[pick])
+                methods[q] = f"Guidance {_rng(g)} ({g['source']})" + (
+                    "" if case == "base" else f", {'top' if case == 'upside' else 'bottom'} of the range"
+                )
+                continue
+            last = prior.get(qlabel(qkey(q)[1], fy - 1))
+            k = 1 + CASE_SPREAD.get(case, 0.0)
+            spread = f" {'+' if k > 1 else '-'}2% ({case})" if k != 1 else ""
+            if last is not None and g_ytd is not None:
+                out_rem[q] = last * (1 + g_ytd) * k
+                methods[q] = (
+                    f"{qlabel(qkey(q)[1], fy - 1)} {last:,.0f} x (1 + year-to-date growth {g_ytd:+.1%})"
+                    + spread
+                )
+                continue
+            # no guidance and no matching quarter last year: hold the latest reported quarter (run-rate)
+            latest = max(reported, key=qkey)
+            out_rem[q] = reported[latest] * k
+            missing = qlabel(qkey(q)[1], fy - 1) if last is None else "last year's matching quarters"
+            methods[q] = (
+                f"held at {latest} {reported[latest]:,.0f} (run-rate: no accepted guidance for {q} and "
+                f"{missing} not reported in Stage 3)" + spread
+            )
+        how = "; ".join(f"{q}: {m}" for q, m in methods.items())
+    total = ytd + sum(out_rem.values())
+    span = f"Q1-Q{done}" if done > 1 else "Q1"
+    return {
+        "fy": block["fy"],
+        "period": block.get("period"),
+        "ytd": round(ytd, 4),
+        "done": done,
+        "reported": reported,
+        "remaining": {q: round(v, 4) for q, v in out_rem.items()},
+        "methods": methods,
+        "total": round(total, 4),
+        "method": (
+            f"{block['fy']}E = {span} reported {ytd:,.0f}"
+            + (f" + {', '.join(remaining)} {sum(out_rem.values()):,.0f} ({how})" if remaining else "")
+        ),
+    }
+
+
+def _rng(g: dict[str, Any] | None) -> str:
+    if not g:
+        return ""
+    lo, hi = g.get("low"), g.get("high")
+    if lo is not None and hi is not None and abs(float(hi) - float(lo)) > 1e-9:
+        return f"{float(lo):,.0f}-{float(hi):,.0f}"
+    return f"{float(g['mid']):,.0f}"
+
+
+def seasonality(block: dict[str, Any]) -> tuple[dict[int, float], str]:
+    """Share of the year by fiscal quarter from the last complete year (prior, else older), else even."""
+    for src in ("prior", "older"):
+        q = block.get(src) or {}
+        years = sorted({qkey(k)[0] for k in q}, reverse=True)
+        for y in years:
+            vals = [q.get(qlabel(i, y)) for i in range(1, 5)]
+            if all(v is not None for v in vals) and sum(vals):  # type: ignore[arg-type]
+                tot = sum(vals)  # type: ignore[arg-type]
+                return {i: float(vals[i - 1]) / tot for i in range(1, 5)}, f"FY{y} quarterly mix"  # type: ignore[arg-type]
+    return {i: 0.25 for i in range(1, 5)}, "even split (no full year of quarters reported)"
+
+
+def next_quarters(
+    block: dict[str, Any],
+    annual: dict[str, float],
+    guidance: list[dict[str, Any]] | None = None,
+    n: int = 4,
+) -> dict[str, Any]:
+    """The next ``n`` fiscal quarters after the last reported one: our revenue (the model's annual revenue
+    split by seasonality; the current year's remaining quarters take what is left after year-to-date) with
+    the accepted guidance beside it. ``annual``: {"FY2026E": revenue}."""
+    if not block or not block.get("fy"):
+        return {}
+    fy = int(str(block["fy"])[2:6])
+    reported = {k: float(v) for k, v in (block.get("quarters") or {}).items()}
+    done = max((qkey(k)[1] for k in reported), default=0)
+    shares, how = seasonality(block)
+    by_fy = {int(str(p)[2:6]): v for p, v in annual.items() if re.match(r"^FY\d{4}", str(p))}
+    rows = []
+    y, q = fy, done
+    for _ in range(n):
+        q += 1
+        if q > 4:
+            y, q = y + 1, 1
+        total = by_fy.get(y)
+        if total is None:
+            break
+        if y == fy and done:
+            rest = [i for i in range(done + 1, 5)]
+            left = total - sum(reported.values())
+            w = sum(shares[i] for i in rest)
+            value = left * shares[q] / w if w else None
+            method = (
+                f"{block['fy']}E {total:,.0f} less year-to-date {sum(reported.values()):,.0f}, split by {how}"
+            )
+        else:
+            value = total * shares[q]
+            method = f"FY{y}E {total:,.0f} x {shares[q]:.1%} ({how})"
+        label = qlabel(q, y)
+        g = _guidance(guidance or [], label)
+        rows.append(
+            {
+                "quarter": label,
+                "revenue": None if value is None else round(value, 2),
+                "method": method,
+                "guidance": g,
+            }
+        )
+    return {"rows": rows, "seasonality": how, "last_reported": qlabel(done, fy) if done else None}
