@@ -163,16 +163,21 @@ _BREAK = {
 }  # fmt: skip
 _ADJ = r"\w+(?:ant|ent|ive|al|ous|ful|ic|able|ible|ing|ed)"
 _CONSEQUENCE = (
-    r"(?:could|may|might|would|can|will) (?:not )?(?:also )?(?:in the future )?(?:be |have |cause |result |"
+    r"(?:could|may|might|would|can|will) (?:not )?(?:also )?(?:in the future )?(?:be |become |have |cause |"
+    r"result |"
     r"lead |adversely|negatively|materially|significantly|harm|affect|impair|disrupt|reduce|increase|"
     r"decrease|subject|expose|limit|damage|suffer|require|trigger|put|make|create|incur|impact|weaken|"
     r"hurt|threaten|negatively)"
 )
+_HARM = re.compile(r"\b(?:can|will) (?:\w+ )?(?:affect|harm|hurt|reduce|impair|disrupt)\w*\b", re.I)
 _CO = "CO"  # the company, wherever the headline names it
+# jurisdictions listed before a noun ("federal, state and foreign tax rates"): dropped from a long title
+_PLACES = r"(?:federal|state|local|foreign|international|domestic|national|provincial|municipal|regional)"
 _GERUND = {"incur": "incurring", "occur": "occurring", "commit": "committing", "permit": "permitting"}
 # (pattern, replacement) on a clause whose subject may be the company (CO): what the risk is, as a noun
 _PHRASES: tuple[tuple[str, str], ...] = (
     (r"^there (?:is|are|may be|could be) (?:a |an )?(.+)$", r"\1"),
+    (r"^changes (?:in|to) or (?:failure|inability) to comply with (.+)$", r"Compliance with changing \1"),
     (r"^CO (?:\w+ ){0,2}?(?:is|are|be) unable to (.+)$", r"Inability to \1"),
     (r"^CO (?:may|could|might|would) not be able to (.+)$", r"Inability to \1"),
     (
@@ -207,6 +212,7 @@ _PHRASES: tuple[tuple[str, str], ...] = (
     (r"^CO (?:faces?|participates? in|operates? in|competes? in|confronts?) (.+)$", r"\1"),
     (r"^CO seeks? to (.+)$", r"Plans to \1"),
     (r"^(.+?) exposes? CO to .*$", r"\1"),
+    (r"^(.+?) (?:has|have) (?:resulted|may result|could result) in (.+)$", r"\2"),
     (r"^(.+?) (?:is|are|was|were|be|been|become|becomes) (?:damaged|harmed)$", r"Damage to \1"),
     (r"^(.+?) (?:is|are|was|were|be|been|become|becomes) impaired$", r"Impairment of \1"),
     (r"^(.+?) (?:is|are|was|were|be|been) (?:disrupted|interrupted)$", r"Disruption of \1"),
@@ -230,7 +236,17 @@ def title(headline: str, company: str, names: list[str] | None = None) -> str:
     maintain sales channels", "Legal risks from civil and governmental proceedings". The headline itself
     stays the risk's description. Rules about how risk factors are worded, nothing about any company."""
     s = _LEAD_IN.sub("", third_person(headline, company).rstrip(". "))
-    s = re.split(r"(?<=[a-z)])\. (?=[A-Z])", s)[0]  # one sentence
+    # one sentence: the first that names a harm ("We seek to expand in existing markets. A new warehouse
+    # may draw members away ..." -> the second)
+    sents = re.split(r"(?<=[a-z)])\. (?=[A-Z])", s)
+    s = next(
+        (
+            x
+            for i, x in enumerate(sents)
+            if (_MODAL.search(x) or _HARM.search(x)) and not (i and _CONTINUES.match(x))
+        ),
+        sents[0],
+    )
     s = _acronyms(s)
     s = re.sub(r"\s*\([^()]*\)", "", s)
     s = re.sub(r"\b(\w+) or perceived \1\b", r"\1", s, flags=re.I)
@@ -250,8 +266,26 @@ def title(headline: str, company: str, names: list[str] | None = None) -> str:
     m = re.match(cond + r", (?=CO\b|(?:\w+ ){0,3}?(?:may|could|might|would|will|can)\b)", s) or re.match(
         cond + r", ", s
     )
-    if m:
+    if m and re.match(r"^CO (?:is|are|were|becomes?) able to\b", m.group(1)):
+        s = s[m.end() :]  # "In the event that we are able to sell X, we may not ...": the risk follows
+    elif m:
         cands.append(m.group(1))
+    m = re.match(
+        r"^(?:actions|efforts|steps) to (?:\w+ly )?(\w+) (.+?),? (?:could|may|might) result in "
+        r"(?:\w+ )?costs\b",
+        s,
+    )
+    if m:  # "Actions to protect our IP rights could result in substantial costs"
+        cands.append(f"Cost of {_ing(m.group(1))} {m.group(2)}")
+    m = re.match(r"^(.+?) exposes? CO to (.+)$", s)
+    if m and len(f"{m.group(2)} from {m.group(1)}".split()) <= 7:  # "Counterparty risks from commercial ..."
+        first = m.group(1) if m.group(1)[:2].isupper() else m.group(1)[:1].lower() + m.group(1)[1:]
+        cands.append(f"{m.group(2)} from {first}")
+    m = re.search(r".\bCO (?:may|could|might) not be able to (.+)$", s)
+    if m and not s.startswith(
+        _CO
+    ):  # "Our IP portfolio is a valuable asset and we may not be able to protect it"
+        cands.append(f"Inability to {m.group(1)}")
     m = re.search(r"\b(?:could|may|might) (?:\w+ ){0,3}?suffer if (.+)$", s)
     if m:
         cands.append(m.group(1))
@@ -269,6 +303,12 @@ def title(headline: str, company: str, names: list[str] | None = None) -> str:
     parts = re.split(rf",? \b{_CONSEQUENCE}\b", s, maxsplit=1)
     if len(parts) > 1:
         cands.append(parts[0])
+    m = re.match(
+        r"^((?:[\w-]+ ){0,3}[\w-]+) (?:may|could|might) (?!be\b|not\b|have\b|also\b|\w+ly\b)(\w+) (.+)$", s
+    )
+    if m and not cands and not m.group(1).startswith(_CO):  # "A new warehouse may draw members away from ..."
+        what = re.split(r",? and (?:\w+ly )?(?:affect|harm|hurt|reduce|impair|lower)\w*\b", m.group(3))[0]
+        cands.append(f"{m.group(1)} {_ing(m.group(2))} {what}")
     short = ""
     for cand in cands:
         t = _noun_phrase(cand)
@@ -285,6 +325,14 @@ def title(headline: str, company: str, names: list[str] | None = None) -> str:
         words.pop()
     t = " ".join(words).strip(" ,;:")
     return t[:1].upper() + t[1:]
+
+
+def _ing(verb: str) -> str:
+    """ "sell" -> "selling", "draw" -> "drawing", "protect" -> "protecting", "incur" -> "incurring"."""
+    verb = verb.lower()
+    if verb in _GERUND:
+        return _GERUND[verb]
+    return verb[:-1] + "ing" if verb.endswith("e") and not verb.endswith("ee") else verb + "ing"
 
 
 def _infinitive(stem: str) -> str:
@@ -316,6 +364,24 @@ def _acronyms(s: str) -> str:
     return re.sub(r"((?:[\w-]+,? ){1,8}[\w-]+) \(([A-Z]{2,6})\)", one, s)
 
 
+def _short_lists(s: str) -> str:
+    """A long title's lists, shortened: places before a noun go ("federal, state and foreign tax rates" ->
+    "tax rates"), a list of modifiers keeps two ("legislative, judicial, accounting and economic factors" ->
+    "legislative, judicial and other factors"), a trailing "and other X" item goes ("laws, rules,
+    regulations and other obligations" -> "laws, rules and regulations"), and a title opening with two
+    adjectives keeps the second ("Stringent and changing data privacy laws" -> "Changing data privacy
+    laws")."""
+    s = re.sub(rf"\b{_PLACES}(?:, {_PLACES})*,? (?:and|or) {_PLACES} ", "", s, flags=re.I)
+    m = re.search(r"\b([\w-]+), ([\w-]+), (?:[\w-]+, )*(?:[\w-]+,? )?(?:and|or) [\w-]+ (?=([\w-]+))", s)
+    if m and m.group(3).lower() not in _BREAK and m.group(3).lower() != "other":
+        s = f"{s[: m.start()]}{m.group(1)}, {m.group(2)} and other {s[m.end() :]}"
+    t = re.sub(r",? (?:and|or) (?:[\w-]+ (?:and|or) )?other(?: [\w-]+)+$", "", s)
+    if t != s and t.count(",") >= 2:
+        head, _, last = t.rpartition(", ")
+        s = f"{head} and {last}"
+    return re.sub(rf"^({_ADJ}) and ({_ADJ}) ", lambda m: m.group(2).capitalize() + " ", s)
+
+
 def _noun_phrase(clause: str) -> str:
     """A clause as a short noun phrase (at most 7 words), or "" when it cannot be made one."""
     s = clause.strip(" ,;:.")
@@ -324,12 +390,24 @@ def _noun_phrase(clause: str) -> str:
     s = re.sub(r"\s+(?:have|has|had) \w+ed(?: and)?$", "", s)
     s = re.sub(
         r",? (?:including|such as|on which|that|which|whether|as well as|combined with|due to|in response to|"
-        r"as a result of)\b.*$",
+        r"as a result of|specific to|(?:required|imposed|mandated) by|and (?:some|all|any|many|each|none) of "
+        r"(?:these|those|them|which))\b.*$|, (?:impacting|affecting|limiting|"
+        r"restricting|reducing)\b.*$",
         "",
         s,
     )
     s = re.sub(r"^(?:any|a|an|the|certain|significant|substantial)\s+", "", s, flags=re.I)
     s = re.sub(r"^(?:any|a|an|the|significant|substantial)\s+", "", s, flags=re.I)
+    s = re.sub(r"^(?:a )?(?:number|variety|range|series|portion) of\s+", "", s, flags=re.I)
+    s = re.sub(r"\ball or (?:any|part|some) of (?:the )?", "", s)
+    s = re.sub(r"\baway from\b", "from", s)
+    s = re.sub(r"\bthat (?:targets?|affects?|appl(?:y|ies) to|covers?|restricts?)\b", "on", s)
+    s = re.sub(
+        r"\b(controls|restrictions|limits|bans|rules) (?:restricting|limiting) (?:CO )?(?:the )?ability to "
+        r"(?:sell|export|ship|serve|offer) ",
+        r"\1 on ",
+        s,
+    )
     for pat, rep in _PHRASES:
         if re.search(pat, s, re.I):
             s = re.sub(pat, rep, s, count=1, flags=re.I)
@@ -340,10 +418,7 @@ def _noun_phrase(clause: str) -> str:
             verb = m.group(1).lower()
             if verb in ("is", "are", "be", "has", "have", "was", "were", "may", "can", "could", "might"):
                 return ""
-            ing = _GERUND.get(verb) or (
-                verb[:-1] + "ing" if verb.endswith("e") and not verb.endswith("ee") else verb + "ing"
-            )
-            s = f"{ing.capitalize()} {m.group(2)}"
+            s = f"{_ing(verb).capitalize()} {m.group(2)}"
         elif re.match(r"^CO\b", s):
             return ""
     s = re.sub(
@@ -354,20 +429,31 @@ def _noun_phrase(clause: str) -> str:
     if re.search(r"\bCO\b", s):
         s = re.sub(r"\s*\bCO\b\s*", " ", s)
     s = re.sub(r"\b(?:a|an) (?:number|variety|range|series|portion) of ", "", s)
+    s = re.sub(r"^(?:a )?(?:number|variety|range|series|portion) of\s+", "", s, flags=re.I)
+    s = re.sub(r"^(Dependence on) (?:the )?(?:financial )?(?:performance|results|success) of ", r"\1 ", s)
     s = re.sub(r"\s+", " ", s).strip(" ,;:")
     if len(s.split()) > 7:
         s = re.sub(r"\bto (\w+)(?:, \w+)*,? and \w+\b", r"to \1", s)  # "to develop, manage and maintain"
+    if len(s.split()) > 7:
+        s = _short_lists(s)
     if len(s.split()) > 7:
         first, _, rest = s.partition(" ")
         rest = re.sub(rf"\b{_ADJ} and {_ADJ} (?=\w)", "", rest)  # "relevant and comprehensive digital"
         rest = re.sub(
             r"\b(?:a|an|the|any|certain|significant|substantial|potential|"
-            r"\w+(?:ally|ively|ently|antly|ously|fully|ingly|edly|ately))\b\s*",
+            r"\w+(?:ally|ively|ently|antly|ously|fully|ingly|edly|ately)|timely)\b\s*",
             "",
             rest,
         )
+        rest = re.sub(
+            r"\bto (\w+) or (\w+) (to|with|for|on)\b", r"to \2 \3", rest
+        )  # "identify or respond to"
         s = f"{first} {rest}".strip()
     words = s.split()
+    if len(words) > 7:  # a list opening the title: its first item ("Security incidents, improper access ...")
+        comma = next((j for j in range(7) if words[j].endswith(",")), 0)
+        if comma and not words[0].endswith("ing") and not any(w.lower() in _BREAK for w in words[:comma]):
+            words = words[: comma + 1]
     if len(words) > 7:
         # cut at the last joining word within seven words, unless that leaves a list hanging ("X, Y");
         # else before the list starts

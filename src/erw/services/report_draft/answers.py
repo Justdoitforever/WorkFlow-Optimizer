@@ -88,7 +88,17 @@ _TOPICS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
 _GENERIC = re.compile(
     r"rating bands|company-specific risks to the target|rated 1 to 5 by rule|^In the model:|^Mitigation:|"
     r"not mixed in any one comparison|following the brokers' basis|^The investment case|^Our case for|"
-    r"^We see \d|^Probability \d of 5",  # a risk's rating, cut off from the risk it rates
+    r"^We see \d|^Probability \d of 5|"  # a risk's rating, cut off from the risk it rates
+    r"^(?:It|They|These|This|Those|Weighted by \w+ they)\b",  # leans on the sentence before it
+    re.I,
+)
+# a question about a named risk: "How likely and how costly is the risk UBS names: “...”?"
+_RISK_FRAME = re.compile(r"\bhow (?:likely|costly|probable|severe)\b|\bprobability\b|\bimpact\b", re.I)
+_QUOTED = re.compile(r"[“\"]([^”\"]{12,})[”\"]")
+# our own price target and its basis: the base case, not an answer to how likely or costly a risk is
+_TARGET = re.compile(
+    r"\bprice target\b|\btarget (?:rests|multiple|uses|is set)\b|\bour \$[\d,.]+ target\b|"
+    r"\bset the\b.*\btarget\b",
     re.I,
 )
 _ORDER = {
@@ -140,11 +150,22 @@ class Answerer:
         q = question.lower()
         own = {w.lower() for n in self.names for w in n.split()}
         qw = _words(q) - own
+        # a quoted risk ("... names: “Valuation: at 8x ... downside if ARR growth slows”"): the question's own
+        # words say what it asks (how likely, how costly); the quote only adds what the risk is about
+        quoted = _QUOTED.search(question)
+        frame = (q[: quoted.start()] + " " + q[quoted.end() :]) if quoted else q
+        about = quoted.group(1).lower() if quoted else ""
+        named_risk = bool(quoted) and bool(_RISK_FRAME.search(frame))
         # what the question asks about, in the order it asks (its first subject counts most)
         found = sorted(
-            ((m.start(), secs, words) for pat, secs, words in _TOPICS if (m := re.search(pat, q))),
+            ((m.start(), secs, words) for pat, secs, words in _TOPICS if (m := re.search(pat, frame))),
             key=lambda x: x[0],
         )
+        found += [
+            (len(frame) + m.start(), secs, words)
+            for pat, secs, words in _TOPICS
+            if (m := re.search(pat, about)) and all(secs != f[1] for f in found)
+        ]
         bonus: dict[str, float] = {}
         cues: dict[str, float] = {}
         for k, (_pos, secs, words) in enumerate(found):
@@ -155,7 +176,7 @@ class Answerer:
         scored = []
         for i, (topic, cl) in enumerate(self.pool()):
             text = cl["text"]
-            if text in self.used or _GENERIC.search(text):
+            if text in self.used or _GENERIC.search(text) or (named_risk and _TARGET.search(text)):
                 continue
             low = text.lower()
             hit = len(qw & (_words(text) - own))

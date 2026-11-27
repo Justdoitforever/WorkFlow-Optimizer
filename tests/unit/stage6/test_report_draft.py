@@ -317,6 +317,50 @@ def test_risk_titles_are_three_to_seven_words_from_the_headline():
         "Failure or perceived failure to meet our environmental, social or governance (ESG) goals could "
         "adversely affect our business.": "Failure to meet ESG goals",
         "Climate change may have a long-term impact on our business.": "Exposure to climate change",
+        # lists: places dropped, modifiers kept to two, "and other X" dropped, an opening list's first item
+        "Changes in federal, state and foreign tax rates and legislation, could adversely affect our "
+        "results.": "Changes in tax rates and legislation",
+        "We are subject to risks associated with the legislative, judicial, accounting, regulatory, "
+        "political and economic factors specific to the places where we operate, which could adversely "
+        "affect our business.": "Risks of legislative, judicial and other factors",
+        "We are subject to complex laws, rules, regulations, and political and other actions, including "
+        "restrictions on the export of our products, which may adversely impact our business.": (
+            "Complex laws, rules and regulations"
+        ),
+        "We are subject to stringent and changing data privacy and security laws, rules, regulations and "
+        "other obligations.": "Changing data privacy and security laws",
+        "Security incidents, improper access to or disclosure of our customers’ data or other cybersecurity "
+        "incidents may harm our reputation.": "Exposure to security incidents",
+        "Changes in or failure to comply with laws and regulations could adversely impact our business.": (
+            "Compliance with changing laws and regulations"
+        ),
+        # the risk in the headline's second sentence; a good-news condition is not the risk
+        "We seek to expand in existing markets to attain a greater overall market share. A new warehouse "
+        "may draw members away from our existing warehouses and adversely affect their sales.": (
+            "New warehouse drawing members from existing warehouses"
+        ),
+        "In the event that we are able to sell licensed products into a new market, we may not be able "
+        "to pass along all or any of the tariff to our customers.": (
+            "Inability to pass along tariff to customers"
+        ),
+        "Our intellectual property portfolio is a valuable asset and we may not be able to protect our "
+        "intellectual property rights from infringement.": (
+            "Inability to protect intellectual property rights"
+        ),
+        "Commercial arrangements expose us to counterparty risks.": (
+            "Counterparty risks from commercial arrangements"
+        ),
+        "We may not timely identify or effectively respond to consumer tastes and preferences, which could "
+        "negatively affect our market share.": "Failure to respond to consumer tastes",
+        "We are highly dependent on the financial performance of our U.S. and Canadian operations.": (
+            "Dependence on U.S. and Canadian operations"
+        ),
+        "We are involved in a number of legal proceedings and audits and some of these outcomes could "
+        "adversely affect our business.": "Legal proceedings and audits",
+        "Over the past three years, we have been subject to a series of shifting and expanding export "
+        "control restrictions, impacting our ability to serve customers.": (
+            "Shifting and expanding export control restrictions"
+        ),
     }
     for headline, want in cases.items():
         got = title(headline, "Acme", ["ACME", "Acme Holdings"])

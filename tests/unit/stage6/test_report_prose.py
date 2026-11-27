@@ -154,6 +154,34 @@ def test_a_question_nothing_bears_on_says_so_instead_of_borrowing_an_answer():
     assert odd.claim_type == ClaimType.ANALYST_JUDGMENT.value
 
 
+def test_a_brokers_valuation_risk_is_answered_with_the_downside_not_our_target():
+    # the quote says "Valuation" and "multiples", but the question asks how likely and how costly the risk is
+    a = ans.Answerer(SECTIONS, ["Acme"])
+    got = a.answer(
+        'How likely and how costly is the risk Broker (2026-09-10) names: "Valuation: At CY27e multiples of '
+        '12x on EPS, Acme shares may have further downside if unit growth slows."?'
+    )
+    assert got.found
+    assert "downside case" in got.text
+    assert "price target" not in got.text  # our base case is not an answer about a risk
+    # the target is still there for a question about the valuation itself
+    assert (
+        "price target" in ans.Answerer(SECTIONS, ["Acme"]).answer("What is our price target based on?").text
+    )
+
+
+def test_a_sentence_that_leans_on_the_one_before_is_never_an_answer():
+    sec = _section(
+        "valuation",
+        ("Scenario values per share: downside $40.00, base $60.00 and upside $70.00.", ASSUMPTION),
+        ("Weighted by probability they give $58.00.", ASSUMPTION),
+        ("It drives our build for units: the base case has 120 at the end of FY26E.", ASSUMPTION),
+    )
+    got = ans.Answerer([sec], ["Acme"]).answer("What are the scenario values and their probability?")
+    assert "Scenario values" in got.text
+    assert "they give" not in got.text and "It drives" not in got.text
+
+
 def test_agent_answers_each_key_question_from_the_draft():
     inh = industrial()
     inh[StageId.BRIEF.key] = {
