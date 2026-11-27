@@ -111,6 +111,16 @@ VOCAB: tuple[Metric, ...] = (
     _m("net_margin", "Net margin", PCT, r"net (?:income |profit )?margins?"),
     _m("fcf_margin", "FCF margin", PCT, r"(?:FCF|free cash flow) margins?"),
     _m("tax_rate", "Tax rate", PCT, r"(?:effective )?tax rate", strict=False),
+    # ---- banks (the bank template, erw.engine.bank_model)
+    _m("net_interest_income", "Net interest income", MONEY, r"net interest income", r"NII"),
+    _m("fee_income", "Noninterest income", MONEY, r"non-?interest income", r"fee income"),
+    _m("provision", "Provision for credit losses", MONEY, r"provisions? for credit losses"),
+    _m("nim", "Net interest margin", PCT, r"net interest margins?", r"NIM"),
+    _m("efficiency_ratio", "Efficiency ratio", PCT, r"efficiency ratio"),
+    _m("credit_cost", "Cost of credit", PCT, r"cost of credit", strict=False),
+    _m("cet1_ratio", "CET1 ratio", PCT, r"CET1(?: ratio)?", r"common equity tier 1(?: ratio)?"),
+    _m("rotce", "ROTCE", PCT, r"ROTCE", r"return on tangible common equity"),
+    _m("tbvps", "Tangible book value per share", PER_SHARE, r"tangible book value per share", r"TBVPS"),
     # ---- valuation (no fiscal period)
     _m(
         "price_target",
@@ -377,7 +387,10 @@ def references(inherited: dict[str, Any], view: dict[str, Any] | None = None) ->
         if "periods" in st:  # linked model: line -> values per period, base year first
             years = [_year_of(p) for p in st["periods"]]
             est = [not str(p).endswith("A") for p in st["periods"]]
-            parts = [st.get(p) or {} for p in ("income_statement", "cash_flow", "balance_sheet")]
+            parts = [
+                st.get(p) or {}
+                for p in ("income_statement", "cash_flow", "balance_sheet", "capital", "ratios")
+            ]
             lines = {k: v for part in parts for k, v in part.items() if isinstance(v, list)}
             lines["unlevered_fcf"] = st.get("unlevered_fcf") or []
             for seg in (st.get("segments") or {}).get("lines") or []:

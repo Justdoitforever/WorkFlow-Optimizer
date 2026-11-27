@@ -618,7 +618,18 @@ def _other_headline(title: str, view: dict[str, Any], refs: rn.Refs | None) -> s
 
 
 # ------------------------------------------------------------------------------------ 5. freshness
-HEADLINES = ("revenue", "operating_income", "eps_diluted", "fcf")
+# a bank's headline lines (the bank template) are its spread, credit cost, returns and capital
+HEADLINES = (
+    "revenue",
+    "operating_income",
+    "eps_diluted",
+    "fcf",
+    "nim",
+    "provision",
+    "rotce",
+    "cet1_ratio",
+    "tbvps",
+)
 
 
 def _headline(inherited: dict[str, Any]) -> dict[str, float]:

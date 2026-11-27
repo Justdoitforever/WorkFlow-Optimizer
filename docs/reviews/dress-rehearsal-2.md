@@ -175,6 +175,13 @@ measured on the sell-side layout this time (the CFA layout scored 95% in the gap
    working-capital model with debt 0; the Stage 2 bank driver tree (earning assets x NIM, provisions,
    efficiency) does not drive the forecast; Stage 5 bank inputs (CET1, tangible book) are empty and the WACC
    controls stay on screen. A bank forecast template keyed off the industry library is a bigger item.
+   **Closed** (session bank-template, `8ee99d2` and the Stage 6 commit after it): the `banks` module's
+   `forecast_template: "bank"` switches Stage 4 to `erw.engine.bank_model` (NIM x average earning assets,
+   fees, efficiency ratio, provisions from charge-offs and the reserve build, a balanced balance sheet,
+   ROTCE, TBVPS, CET1 from the analyst's input with buybacks held to the target); Stage 5 prices it on
+   P/TBV against ROTCE with the cost of equity; the Excel model gets bank sheets with live formulas;
+   Stage 6 writes NIM, provisions, CET1 and ROTCE instead of margins. CET1 and RWA are not in SEC XBRL:
+   without the analyst's figures capital is reported as not modelled. Insurers: same mechanism, not built.
 3. **ARR and segment defaults, and scenario spread.** Company-wide ARR growth is applied to every segment;
    net new ARR defaults flat at the last quarter's run rate; upside and downside revenue end within 0.4% of
    base when the ARR build is on, so only margins separate the cases.
@@ -215,6 +222,6 @@ measured on the sell-side layout this time (the CFA layout scored 95% in the gap
 ## Bigger items for the owner to decide (not built)
 
 - A data source for forward peer multiples and consensus (gap 5; same decision as the first review's gap 7).
-- A bank (and insurer) forecast template driven by the industry library's driver trees (gap 2).
+- An insurer forecast template (gap 2's bank template is built; insurers reuse its dispatch).
 - An optional AI model to rewrite drafted prose, with every number re-checked against the model (gap 4).
 - The estimate-changes table and the document-hygiene step (gaps 6 and 1) are build work without a decision.

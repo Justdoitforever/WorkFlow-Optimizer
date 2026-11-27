@@ -135,7 +135,8 @@ class ReportData:
             if item == "unlevered_fcf":
                 vals = st.get("unlevered_fcf")
             else:
-                for part in ("income_statement", "cash_flow", "balance_sheet"):
+                # capital and ratios: the bank template's CET1, NIM, ROTCE, ... (erw.engine.bank_model)
+                for part in ("income_statement", "cash_flow", "balance_sheet", "capital", "ratios"):
                     if item in (st.get(part) or {}):
                         vals = st[part][item]
                         break

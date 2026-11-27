@@ -512,6 +512,28 @@ def _scen_build(d: ReportData, o: dict[str, Any]) -> Built:
     )
 
 
+def _bank_rows(d: ReportData, nh: int, nf: int) -> list[tuple[str, list[str]]]:
+    """The bank template's lines (erw.engine.bank_model): the reported base year in the last history
+    column, then the forecast; none for another model."""
+    st = d.statement("base")
+    periods = list(st.get("periods") or [])
+    if st.get("template") != "bank" or not periods or not str(periods[0]).endswith("A"):
+        return []
+    out: list[tuple[str, list[str]]] = []
+    for label, part, item in (
+        ("Net interest margin", "ratios", "nim"),
+        ("Efficiency ratio", "ratios", "efficiency_ratio"),
+        ("ROTCE", "ratios", "rotce"),
+        ("CET1 ratio", "ratios", "cet1_ratio"),
+    ):
+        vals = list((st.get(part) or {}).get(item) or [])
+        if not any(isinstance(v, (int, float)) for v in vals):
+            continue
+        cells = ["-"] * (nh - 1) + [pct(v, 1) if isinstance(v, (int, float)) else "-" for v in vals[: nf + 1]]
+        out.append((label, cells + ["-"] * (nh + nf - len(cells))))
+    return out
+
+
 def _kfin_applies(d: ReportData) -> str | None:
     return "reported revenue (and forecast when approved)" if d.has("revenue", 2) else None
 
@@ -555,6 +577,7 @@ def _kfin_build(d: ReportData, o: dict[str, Any]) -> Built:
                 + ["-"] * (len(labels) - nh),
             )
         )
+        rows += _bank_rows(d, nh, len(labels) - nh)
     elif d.has("cfo") and d.has("capex"):
         fcf_h = [
             (d.annual("cfo")[i] or 0) - abs(d.annual("capex")[i] or 0)

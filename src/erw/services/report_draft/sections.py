@@ -871,6 +871,18 @@ def proof_points(c: Ctx) -> list[str]:
 
 
 # ------------------------------------------------------------------ estimates / financial analysis
+BANK_TABLE = (
+    ("Net interest income", "net_interest_income", "m"),
+    ("Net interest margin", "nim", "%"),
+    ("Noninterest income", "fee_income", "m"),
+    ("Efficiency ratio", "efficiency_ratio", "%"),
+    ("Provision for credit losses", "provision", "m"),
+    ("ROTCE", "rotce", "%"),
+    ("CET1 ratio", "cet1_ratio", "%"),
+    ("Tangible book value per share ($)", "tbvps", "$"),
+)
+
+
 def _table(c: Ctx) -> list[list[str]]:
     f = c.f
     hist_n = min(3, len(f.years))
@@ -903,12 +915,25 @@ def _table(c: Ctx) -> list[list[str]]:
                 cells.append(f"{v:,.2f}")
         rows.append([label] + cells)
 
+    def bank(item: str) -> list[float | None]:
+        """A bank template line: the reported base year in the last history column, then the forecast."""
+        vals = list(f.bank.get(item) or [])
+        h: list[float | None] = [None] * hist_n
+        if hist_n and vals:
+            h[-1] = vals[0]
+        fc = vals[1 : fc_n + 1]
+        return h + fc + [None] * (fc_n - len(fc))
+
     add("Revenue", series("revenue"), "m")
     add("Revenue growth", series("growth"), "%")
-    if not f.financial:
-        add("Gross margin", series("gross_margin"), "%")
-    add("Operating income", series("operating_income"), "m")
-    add("Operating margin", series("op_margin"), "%")
+    if f.is_bank:  # a bank is read through its spread, credit, costs, returns and capital, not margins
+        for label, item, fmt in BANK_TABLE:
+            add(label, bank(item), fmt)
+    else:
+        if not f.financial:
+            add("Gross margin", series("gross_margin"), "%")
+        add("Operating income", series("operating_income"), "m")
+        add("Operating margin", series("op_margin"), "%")
     if f.non_gaap:
         add("Non-GAAP operating margin", series("op_margin_ng"), "%")
     add("Net income", series("net_income"), "m")
@@ -946,11 +971,13 @@ def estimates(c: Ctx, full: bool = False) -> Writer:
         line = f"We forecast {f.fc_years[i]} revenue of {musd(rev)} ({pct(g, 1, sign=True)} growth)"
         om, eps = f.f("op_margin", i), f.f("eps_diluted", i)
         gw = "GAAP " if f.non_gaap else ""
-        if om is not None:
+        if om is not None and not f.is_bank:
             line += f", {'a GAAP' if gw else 'an'} operating margin of {pct(om)}"
         if eps is not None:
             line += f" and {gw}diluted EPS of {money(eps)}"
         w.say(line, ASSUMPTION, c.r(4))
+        if f.is_bank and (bank_line := _bank_forecast(f, i)):
+            w.say(f"That rests on {bank_line}", ASSUMPTION, c.r(4))
         ng = _non_gaap_line(c, i)
         if ng:
             w.say(ng, ASSUMPTION, c.r(4))
@@ -1165,9 +1192,46 @@ def _estimate_changes(c: Ctx, w: Writer) -> None:
         c.notes.append(f"Estimate changes: {name} left out, {why}")
 
 
+def _bank_forecast(f: Fin, i: int) -> str:
+    """The bank lines of one forecast year's sentence: NIM, provisions and ROTCE (whichever exist)."""
+    parts = []
+    if (nim := f.b("nim", i + 1)) is not None:
+        parts.append(f"a net interest margin of {pct(nim, 2)}")
+    if (prov := f.b("provision", i + 1)) is not None:
+        parts.append(f"provisions for credit losses of {musd(prov)}")
+    if (rotce := f.b("rotce", i + 1)) is not None:
+        parts.append(f"a ROTCE of {pct(rotce)}")
+    return join_names(parts)
+
+
+def _bank_profitability(c: Ctx, w: Writer) -> None:
+    """A bank's profitability: spread, cost efficiency, credit cost and returns on tangible equity, the
+    reported base year against the last forecast year (the bank template, erw.engine.bank_model)."""
+    f = c.f
+    n = len(f.bank.get("nim") or []) - 1
+    last = f.fc_years[n - 1] if 0 < n <= len(f.fc_years) else ""
+    for label, item, decimals in (
+        ("net interest margin", "nim", 2),
+        ("efficiency ratio (noninterest expense over revenue)", "efficiency_ratio", 1),
+        ("cost of credit (provisions over average loans)", "credit_cost", 2),
+        ("return on tangible common equity (ROTCE)", "rotce", 1),
+    ):
+        v0 = f.b(item, 0)
+        if v0 is None:
+            continue
+        w.say(f"The {label} was {pct(v0, decimals)} in {f.last}", FACT, c.r(3, 4))
+        v1 = f.b(item, n) if last else None
+        if v1 is not None:
+            w.say(f"We forecast {pct(v1, decimals)} by {last}", ASSUMPTION, c.r(4))
+
+
 def _profitability(c: Ctx, w: Writer) -> None:
     f = c.f
     w.lead("Profitability")
+    if f.is_bank:
+        _bank_profitability(c, w)
+        w.end()
+        return
     if not f.financial and f.h("gross_margin", 0) is not None and f.h("gross_margin") is not None:
         w.say(
             f"The gross margin moved from {pct(f.h('gross_margin', 0))} in {f.years[0]} to "
@@ -1226,6 +1290,8 @@ def _cash_and_balance(c: Ctx, w: Writer) -> None:
             FACT,
             c.r(3),
         )
+    if f.is_bank:
+        _bank_capital(c, w)
     elif f.financial and (eq := f.h("equity")) and (ta := f.h("total_assets")):
         w.say(
             f"Equity was {pct(eq / ta)} of total assets at the {f.last} year end "
@@ -1234,6 +1300,36 @@ def _cash_and_balance(c: Ctx, w: Writer) -> None:
             c.r(3),
         )
     w.end()
+
+
+def _bank_capital(c: Ctx, w: Writer) -> None:
+    """CET1 and tangible book from the bank template. CET1 is shown only when the analyst entered it (it
+    is not in SEC XBRL); otherwise the text says capital was not modelled, never a ratio."""
+    f = c.f
+    cet0 = f.b("cet1_ratio", 0)
+    n = len(f.bank.get("tbvps") or []) - 1
+    last = f.fc_years[n - 1] if 0 < n <= len(f.fc_years) else ""
+    if cet0 is not None:
+        w.say(f"The CET1 ratio was {pct(cet0)} at the {f.last} year end", FACT, c.r(3, 4))
+        cet1 = f.b("cet1_ratio", n) if last else None
+        if cet1 is not None:
+            w.say(
+                f"We forecast {pct(cet1)} by {last}, with buybacks limited to the capital above the CET1 "
+                "target",
+                ASSUMPTION,
+                c.r(4),
+            )
+    else:
+        w.note(
+            "CET1 and risk-weighted assets are not in the SEC XBRL data and none were entered, so the "
+            "forecast does not model regulatory capital"
+        )
+    t0, t1 = f.b("tbvps", 0), f.b("tbvps", n) if last else None
+    if t0 is not None:
+        line = f"Tangible book value per share was {money(t0)} in {f.last}"
+        w.say(line, FACT, c.r(3, 4))
+        if t1 is not None:
+            w.say(f"We forecast {money(t1)} by {last}", ASSUMPTION, c.r(4))
 
 
 def _period_order(p: str) -> tuple[int, int]:
@@ -1607,7 +1703,12 @@ def catalysts(c: Ctx) -> Writer:
     w.end()
     first = next((x for x in c.catalysts if "results" in x.event.lower()), None)
     if first and c.f.fc_years:
-        watch = join_names(kpis[:2]) if kpis else "revenue growth and the operating margin"
+        usual = (
+            "the net interest margin and credit costs"
+            if c.f.is_bank
+            else "revenue growth and the operating margin"
+        )
+        watch = join_names(kpis[:2]) if kpis else usual
         w.say(
             f"At the next results, {watch} against our {c.f.fc_years[0]} path ({pct(c.f.f('growth'))} "
             "revenue growth) is what would move the shares toward or away from the target",

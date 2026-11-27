@@ -52,6 +52,17 @@ REVENUE_WORDS = re.compile(
     r"subscri\w+|bookings|churn|retention|volume|traffic|deposits?|loans?|members?|users?)\b",
     re.I,
 )
+# a bank's risks act on its credit cost and its spread (the bank template, erw.engine.bank_model)
+CREDIT_WORDS = re.compile(
+    r"\b(?:credit (?:loss(?:es)?|quality|risk|cycle)|loan losses|defaults?|delinquenc\w+|charge-?offs?|"
+    r"provisions?|borrowers?)\b",
+    re.I,
+)
+RATE_WORDS = re.compile(
+    r"\b(?:interest rates?|rate (?:cuts?|environment)|net interest (?:margin|income)|"
+    r"deposit (?:costs?|betas?)|yield curve|funding costs?)\b",
+    re.I,
+)
 MARGIN_WORDS = re.compile(
     r"\b(?:costs?|margins?|expenses?|inflation|wages?|labor|supply|suppliers?|manufactur\w+|commodit\w+|"
     r"credit losses|provisions?|charge-?offs?|investment in|spending)\b",
@@ -320,12 +331,36 @@ def _downside_drop(src: Sources) -> float | None:
     return down / base - 1 if down and base else None
 
 
+def _bank_downside(src: Sources, text: str, yr: str, i: int) -> str:
+    """A bank risk through the downside case's provisions (credit) or net interest margin (rates)."""
+    d = src.data
+    if CREDIT_WORDS.search(text):
+        b, dn = d.fc_line("provision", "base"), d.fc_line("provision", "downside")
+        if len(b) > i and len(dn) > i and b[i] and dn[i] is not None:
+            return (
+                f"a credit loss of this kind is what the downside case models: {yr} provisions for credit "
+                f"losses {pct(dn[i] / b[i] - 1, 0, sign=True)} against the base case"
+            )
+    if RATE_WORDS.search(text):
+        b, dn = d.fc_line("nim", "base"), d.fc_line("nim", "downside")
+        if len(b) > i and len(dn) > i and b[i] is not None and dn[i] is not None:
+            return (
+                f"the rate side of this risk is what the downside case models: a {yr} net interest margin "
+                f"{pts(dn[i] - b[i], 2).replace(' pts', ' points')} against the base case"
+            )
+    return ""
+
+
 def _downside(src: Sources, f: Fin, text: str) -> str:
     """How the risk would show in the approved downside case, through the line it acts on: revenue for a
     demand or competition risk, the margin for a cost risk, the value otherwise."""
     d = src.data
     yr = f.fc_years[1] if len(f.fc_years) > 1 else (f.fc_years[0] if f.fc_years else "")
     i = 1 if len(f.fc_years) > 1 else 0
+    if f.is_bank:
+        bank = _bank_downside(src, text, yr, i)
+        if bank:
+            return bank
     rev_b, rev_d = d.fc_line("revenue", "base"), d.fc_line("revenue", "downside")
     oi_b, oi_d = d.fc_line("operating_income", "base"), d.fc_line("operating_income", "downside")
     if REVENUE_WORDS.search(text) and len(rev_b) > i and len(rev_d) > i and rev_b[i] and rev_d[i]:

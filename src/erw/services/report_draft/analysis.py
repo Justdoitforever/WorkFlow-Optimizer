@@ -68,6 +68,18 @@ class Fin:
     basis: str = bs.GAAP
     layer: dict[str, Any] = field(default_factory=dict)
     basis_why: str = ""
+    # the bank template's lines (erw.engine.bank_model), base case, the reported base year first then the
+    # forecast years: NIM, provisions, efficiency, CET1, ROTCE, TBVPS ... ({} for any other model)
+    bank: dict[str, list[float | None]] = field(default_factory=dict)
+
+    @property
+    def is_bank(self) -> bool:
+        return bool(self.bank)
+
+    def b(self, item: str, i: int = 0) -> float | None:
+        """A bank line: ``i`` 0 is the reported base year, 1 the first forecast year."""
+        vals = self.bank.get(item) or []
+        return vals[i] if 0 <= i < len(vals) else None
 
     @property
     def non_gaap(self) -> bool:
@@ -188,7 +200,49 @@ def fin(src: Sources) -> Fin:
         basis=cb["basis"],
         layer=layer,
         basis_why=str(cb["why"]),
+        bank=_bank_lines(d.statement("base")),
     )
+
+
+BANK_LINES = (
+    "net_interest_income",
+    "fee_income",
+    "noninterest_expense",
+    "ppnr",
+    "provision",
+    "net_income_common",
+    "loans",
+    "deposits",
+    "tangible_common_equity",
+    "common_dividends",
+    "buybacks",
+    "cet1_ratio",
+    "nim",
+    "efficiency_ratio",
+    "credit_cost",
+    "nco_rate",
+    "reserve_ratio",
+    "roe",
+    "rotce",
+    "tbvps",
+    "payout_ratio",
+)
+
+
+def _bank_lines(st: dict[str, Any]) -> dict[str, list[float | None]]:
+    """The bank template's lines from one case's statements, base year first; {} for another template or
+    when the first column is not a reported year."""
+    from erw.engine import bank_model
+
+    periods = list(st.get("periods") or [])
+    if st.get("template") != bank_model.TEMPLATE or not periods or not str(periods[0]).endswith("A"):
+        return {}
+    out: dict[str, list[float | None]] = {}
+    for part in ("ratios", "capital", "balance_sheet", "income_statement"):
+        for key, vals in (st.get(part) or {}).items():
+            if key in BANK_LINES and isinstance(vals, list) and key not in out:
+                out[key] = [_num(v) for v in vals[: len(periods)]]
+    return out
 
 
 # ------------------------------------------------------------------ the Street

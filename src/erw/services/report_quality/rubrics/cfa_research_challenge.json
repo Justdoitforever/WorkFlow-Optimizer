@@ -266,7 +266,7 @@
                 "growth": ["grow", "cagr", "increase", "decline"],
                 "profitability": ["margin", "profitab", "efficiency ratio", "combined ratio", "operating income", "net income"],
                 "cash generation": ["cash flow", "free cash", "fcf", "cash conversion", "dividend", "buyback", "capital return"],
-                "the balance sheet": ["debt", "leverage", "liquidity", "balance sheet", "capital ratio", "net cash", "coverage"],
+                "the balance sheet": ["debt", "leverage", "liquidity", "balance sheet", "capital ratio", "cet1", "tangible book", "net cash", "coverage"],
                 "returns on capital": ["roe", "roic", "roa", "return on"]
               }
             }
