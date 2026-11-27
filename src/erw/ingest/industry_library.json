@@ -1,10 +1,11 @@
 {
   "version": 1,
-  "about": "The industry library: one module per industry or business model. id and label; sic (SEC SIC code prefixes, longest prefix wins); segment_words (words that name a business of this kind in a segment's name or description, for matching a module to each segment); measures (what brokers model: key, label, wordings, unit usd_m | usd | pct | count | x, kind stock | flow | rate, optional breakdown_of); pack (Stage 2 methodology: revenue and cost drivers, KPIs, external factors, sample peers; null when not written yet). families: the KPI vocabulary (key, label, regex pattern on the normalised label, industries = module ids or 'any'). Read through erw.ingest.industry_library; add an industry by adding a module here, not code. Design: docs/design/company-first-industry-fit.md.",
+  "about": "The industry library: one module per industry or business model. id and label; forecast_template (optional Stage 4 template for the industry, e.g. bank; absent = the general three-statement model); sic (SEC SIC code prefixes, longest prefix wins); segment_words (words that name a business of this kind in a segment's name or description, for matching a module to each segment); measures (what brokers model: key, label, wordings, unit usd_m | usd | pct | count | x, kind stock | flow | rate, optional breakdown_of); pack (Stage 2 methodology: revenue and cost drivers, KPIs, external factors, sample peers; null when not written yet). families: the KPI vocabulary (key, label, regex pattern on the normalised label, industries = module ids or 'any'). Read through erw.ingest.industry_library; add an industry by adding a module here, not code. Design: docs/design/company-first-industry-fit.md.",
   "modules": [
     {
       "id": "banks",
       "label": "Banks",
+      "forecast_template": "bank",
       "sic": ["6021", "6022", "6029", "6035", "6036", "6081", "6082", "6111", "6141", "6153", "6159", "6162", "6172", "6199", "6712"],
       "segment_words": ["bank", "banking", "lending", "loans", "deposits", "credit card", "card services", "mortgage", "wealth management", "asset management", "consumer lending", "commercial banking", "investment banking", "treasury services"],
       "measures": [

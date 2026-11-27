@@ -2031,7 +2031,9 @@ def target_evidence(payload: dict[str, Any]) -> Any:
         rows.append(("History mean", bands["mean"]))
         rows.append(("History +1σ / −1σ", f"{bands['plus1']:.1f}x / {bands['minus1']:.1f}x"))
     if pt.get("justified_pb") is not None:
-        rows.append((f"Justified P/B (ROE {pt.get('roe_fwd') or 0:.1%})", pt["justified_pb"]))
+        what = "P/TBV" if pt.get("method") == "p_tbv" else "P/B"
+        ret = pt.get("return_label") or "ROE"
+        rows.append((f"Justified {what} ({ret} {pt.get('roe_fwd') or 0:.1%})", pt["justified_pb"]))
     return dbc.Table(
         html.Tbody(
             [

@@ -68,6 +68,7 @@ def _year(s: str) -> int:
 def history_table(facts: list[dict[str, Any]]) -> HistoryTable:
     """Only approved facts enter the model (blueprint 2.4, Stage 3 gate)."""
     from erw.engine.statements import item_key
+    from erw.ingest.model_tags import line_model_key
 
     t = HistoryTable()
     approved = [f for f in facts if f.get("status", "approved") == "approved"]
@@ -112,6 +113,9 @@ def history_table(facts: list[dict[str, Any]]) -> HistoryTable:
         (t.stocks if stock else t.flows).setdefault(item, {})[end] = value
         t.sources[f"{item}@{end}"] = str(f.get("source", ""))
         mk = str(f.get("model_key") or "")
+        if not mk and raw_item.startswith("co."):
+            # bank-template keys for runs filed before those tags existed (erw.ingest.model_tags)
+            mk = line_model_key(raw_item, str(f.get("line_label") or ""))
         if mk and mk != item:
             tagged.setdefault((mk, stock), {}).setdefault(item, {})[end] = value
             tagged_labels[item] = str(f.get("line_label") or item)

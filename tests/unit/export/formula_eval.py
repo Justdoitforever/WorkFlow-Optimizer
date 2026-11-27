@@ -2,9 +2,10 @@
 against the app without Excel or LibreOffice.
 
 Supports: numbers, cell references (``C5``, ``$B$7``, ``IS!C5``, ``'Sheet name'!C5``), + - * / with
-unary minus, comparison ``>`` / ``<`` / ``>=`` / ``<=``, parentheses, and MAX, MIN, IF, SUM (of
-arguments, not ranges). Anything else raises, so the test fails loudly if the export starts writing
-formulas this cannot check.
+unary minus, comparison ``>`` / ``<`` / ``>=`` / ``<=`` / ``=`` / ``<>``, parentheses, string literals
+(evaluate to NaN), and MAX, MIN, IF, SUM (of arguments, not ranges), ROUND, ISNUMBER (of one cell) and
+SUMPRODUCT (of two same-sized row ranges). Anything else raises, so the test fails loudly if the export
+starts writing formulas this cannot check.
 """
 
 from __future__ import annotations
@@ -16,9 +17,11 @@ from openpyxl import Workbook
 
 TOKEN = re.compile(
     r"\s*(?:(?P<num>\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)"
+    r'|(?P<str>"[^"]*")'
+    r"|(?P<range>(?:(?:'[^']+'|[A-Za-z_][A-Za-z0-9_]*)!)?\$?[A-Z]{1,3}\$?\d+:\$?[A-Z]{1,3}\$?\d+)"
     r"|(?P<ref>(?:'[^']+'|[A-Za-z_][A-Za-z0-9_]*)!\$?[A-Z]{1,3}\$?\d+|\$?[A-Z]{1,3}\$?\d+)"
     r"|(?P<fn>[A-Z]+)\("
-    r"|(?P<op>>=|<=|[-+*/(),<>]))"
+    r"|(?P<op>>=|<=|<>|[-+*/(),<>=]))"
 )
 
 
@@ -78,10 +81,10 @@ class Evaluator:
     def _compare(self) -> float:
         v = self._add()
         t = self._peek()
-        if t and t[0] == "op" and t[1] in (">", "<", ">=", "<="):
+        if t and t[0] == "op" and t[1] in (">", "<", ">=", "<=", "=", "<>"):
             op = self._take()[1]
             w = self._add()
-            return float({">": v > w, "<": v < w, ">=": v >= w, "<=": v <= w}[op])
+            return float({">": v > w, "<": v < w, ">=": v >= w, "<=": v <= w, "=": v == w, "<>": v != w}[op])
         return v
 
     def _add(self) -> float:
@@ -123,6 +126,8 @@ class Evaluator:
         kind, text = self._take()
         if kind == "num":
             return float(text)
+        if kind == "str":
+            return float("nan")
         if kind == "ref":
             if "!" in text:
                 sheet, addr = text.rsplit("!", 1)
@@ -133,6 +138,23 @@ class Evaluator:
             v = self.value(sheet, addr)
             self.toks, self.i, self.sheet = saved
             return v
+        if kind == "fn" and text == "ISNUMBER":
+            k, ref = self._take()
+            if k != "ref" or self._take() != ("op", ")"):
+                raise ValueError("ISNUMBER takes one cell")
+            sheet, addr = ref.rsplit("!", 1) if "!" in ref else (self.sheet, ref)
+            raw = self.wb[sheet.strip("'")][addr.replace("$", "")].value
+            return float(isinstance(raw, (int, float)) or (isinstance(raw, str) and raw.startswith("=")))
+        if kind == "fn" and text == "SUMPRODUCT":
+            ranges = []
+            while True:
+                k, rng = self._take()
+                if k != "range":
+                    raise ValueError("SUMPRODUCT takes ranges")
+                ranges.append(self._range(rng))
+                if self._take() == ("op", ")"):
+                    break
+            return float(sum(a * b for a, b in zip(ranges[0], ranges[1], strict=True)))
         if kind == "fn":
             args = self._args()
             if text == "MAX":
@@ -141,6 +163,8 @@ class Evaluator:
                 return min(args)
             if text == "SUM":
                 return sum(args)
+            if text == "ROUND":
+                return round(args[0], int(args[1]) if len(args) > 1 else 0)
             if text == "IF":
                 return args[1] if args[0] else (args[2] if len(args) > 2 else 0.0)
             raise ValueError(f"unsupported function {text}")
@@ -150,6 +174,25 @@ class Evaluator:
                 raise ValueError("expected )")
             return v
         raise ValueError(f"unexpected token {text!r}")
+
+    def _range(self, text: str) -> list[float]:
+        """A one-row range's values, left to right."""
+        from openpyxl.utils import column_index_from_string, get_column_letter
+
+        sheet, cells = text.rsplit("!", 1) if "!" in text else (self.sheet, text)
+        sheet = sheet.strip("'")
+        a, b = (x.replace("$", "") for x in cells.split(":"))
+        row_a, row_b = re.sub(r"[A-Z]+", "", a), re.sub(r"[A-Z]+", "", b)
+        if row_a != row_b:
+            raise ValueError("only one-row ranges")
+        c0, c1 = (
+            column_index_from_string(re.sub(r"\d+", "", a)),
+            column_index_from_string(re.sub(r"\d+", "", b)),
+        )
+        saved = (self.toks, self.i, self.sheet)
+        out = [self.value(sheet, f"{get_column_letter(c)}{row_a}") for c in range(c0, c1 + 1)]
+        self.toks, self.i, self.sheet = saved
+        return out
 
 
 def evaluate_all(wb: Workbook) -> dict[tuple[str, str], Any]:

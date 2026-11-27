@@ -111,6 +111,10 @@ def series(
         return [_n(v) for v in (vals + [None] * n)[:n]]
 
     rev, ni, oi = col(inc, "revenue"), col(inc, "net_income"), col(inc, "operating_income")
+    nic = col(inc, "net_income_common")
+    if any(v is not None for v in nic):
+        # a bank (erw.engine.bank_model): earnings and book value belong to common shareholders
+        ni = [c if c is not None else n for c, n in zip(nic, ni, strict=True)]
     da = col(inc, "da") if any(v is not None for v in col(inc, "da")) else col(cf, "da")
     ebitda = col(inc, "ebitda")
     ebitda = [
@@ -158,6 +162,9 @@ def series(
     ]
     if eq[0] is None:
         eq[0] = _n(base.get("equity"))
+    ce, tce = col(bs, "common_equity"), col(bs, "tangible_common_equity")
+    if any(v is not None for v in ce):
+        eq = ce
     cash = [
         (a or 0.0) + (b or 0.0) if a is not None else None
         for a, b in zip(col(bs, "cash"), col(bs, "securities"), strict=True)
@@ -178,6 +185,11 @@ def series(
         end0 = anchor
     ends = [_add_years(end0, i) if end0 else None for i in range(n)]
     bvps = [e / s if e is not None and s else None for e, s in zip(eq, sh, strict=True)]
+    tbvps = [e / s if e is not None and s else None for e, s in zip(tce, sh, strict=True)]
+    ratios = st.get("ratios") or {}
+    if any(v is not None for v in col(ratios, "tbvps")):
+        # the bank model's per-share book is on closing shares (its statements and workbook agree)
+        tbvps, bvps = col(ratios, "tbvps"), col(ratios, "bvps")
     gains = _n((industry or {}).get("gains_on_sale")) or 0.0
     ffo = [x + (d or 0.0) - gains if x is not None else None for x, d in zip(ni, da, strict=True)]
     ffops = [x / s if x is not None and s else None for x, s in zip(ffo, sh, strict=True)]
@@ -194,6 +206,8 @@ def series(
         "fcf": fcf,
         "equity": eq,
         "bvps": bvps,
+        "tce": tce,
+        "tbvps": tbvps,
         "ffops": ffops,
         "shares": sh,
         "net_debt": [
@@ -333,7 +347,7 @@ def price_target(
     if basis == "equity":
         equity_ps = multiple * fwd_t
         out["per_share_metric"] = fwd_t
-        xc = excess_capital(industry) if method == "p_b" else None
+        xc = excess_capital(industry) if method in ("p_b", "p_tbv") else None
         if xc and xc > 0 and shares and fwd_t > xc / shares:
             # capital above the target ratio is worth its face value: the multiple applies to the rest
             x_ps = xc / shares

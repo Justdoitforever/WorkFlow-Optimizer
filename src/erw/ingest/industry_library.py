@@ -42,6 +42,7 @@ class Module:
     segment_words: tuple[str, ...]  # words naming a business of this kind (matching modules to segments)
     measures: tuple[dict[str, Any], ...]  # raw measure records (kpi_templates turns them into Measure)
     pack: dict[str, Any] | None  # raw Stage 2 pack (stage2_packs turns it into Pack)
+    forecast_template: str = ""  # Stage 4 template ("bank"); "" = the general three-statement model
 
 
 @lru_cache(maxsize=1)
@@ -60,6 +61,7 @@ def modules() -> tuple[Module, ...]:
             segment_words=tuple(str(w).lower() for w in m.get("segment_words") or ()),
             measures=tuple(m.get("measures") or ()),
             pack=m.get("pack") or None,
+            forecast_template=str(m.get("forecast_template") or ""),
         )
         for m in _raw().get("modules") or []
     )
@@ -82,6 +84,12 @@ def module_for_sic(sic: str) -> Module | None:
     return best[1] if best else None
 
 
+def forecast_template(module_id: str | None) -> str:
+    """The Stage 4 forecast template an industry module asks for ("bank"), or "" for the general model."""
+    m = module_by_id(module_id) if module_id else None
+    return m.forecast_template if m else ""
+
+
 def families() -> tuple[dict[str, Any], ...]:
     """The KPI vocabulary's families as stored: {key, label, pattern, industries}."""
     return tuple(_raw().get("families") or ())
@@ -92,4 +100,14 @@ def labels() -> dict[str, str]:
     return {m.id: m.label for m in modules()}
 
 
-__all__ = ["DATA", "GENERIC_ID", "Module", "families", "labels", "module_by_id", "module_for_sic", "modules"]
+__all__ = [
+    "DATA",
+    "GENERIC_ID",
+    "Module",
+    "families",
+    "forecast_template",
+    "labels",
+    "module_by_id",
+    "module_for_sic",
+    "modules",
+]

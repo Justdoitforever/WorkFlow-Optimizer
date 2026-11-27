@@ -30,7 +30,7 @@ from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html, no_updat
 from app.components import driver_rank, driver_tree, estimate_changes_panel, non_gaap_panel, street_chip
 from app.components.stage_panel import pid
 from erw.domain.models import StageId
-from erw.engine import case_edits, model3
+from erw.engine import bank_model, case_edits, model3
 from erw.engine import consensus as cons
 from erw.engine import discount as disc
 from erw.engine import inputs_catalog as catalog
@@ -50,6 +50,7 @@ P = "fc"
 CHECK_LABELS = {
     "all_drivers_complete": "Every driver set for every year",
     **model3.CHECKS,
+    **bank_model.CHECKS,
 }
 # statement rows: (key, label, style, sign); style item | subtotal | ratio | memo | shares | per_share
 # sign -1 shows a cost as a bracketed (negative) number
@@ -492,6 +493,133 @@ def schedules_view(st: dict[str, Any], drivers: dict[str, dict[str, float]]) -> 
     )
 
 
+# ------------------------------------------------------------------ the bank template (erw.engine.bank_model)
+BANK_IS_ROWS: list[Row] = [
+    ("net_interest_income", "Net interest income", "item", 1),
+    ("fee_income", "Noninterest (fee) income", "item", 1),
+    ("revenue", "Total net revenue", "subtotal", 1),
+    ("noninterest_expense", "Noninterest expense", "item", -1),
+    ("ppnr", "Pre-provision net revenue", "subtotal", 1),
+    ("provision", "Provision for credit losses", "item", -1),
+    ("pretax_income", "Pre-tax income", "subtotal", 1),
+    ("income_tax", "Income tax", "item", -1),
+    ("net_income", "Net income", "subtotal", 1),
+    ("preferred_dividends", "Preferred dividends", "item", -1),
+    ("net_income_common", "Net income to common", "subtotal", 1),
+    ("diluted_shares", "Diluted shares (millions, average)", "shares", 1),
+    ("eps_diluted", "Diluted EPS ($)", "per_share", 1),
+    ("dps", "Dividends per share ($)", "per_share", 1),
+]
+BANK_BS_ROWS: list[Row] = [
+    ("cash", "Cash and deposits at banks", "item", 1),
+    ("securities", "Investment securities", "item", 1),
+    ("loans_gross", "Loans (gross)", "item", 1),
+    ("allowance", "Allowance for loan losses", "item", -1),
+    ("loans", "Loans, net", "subtotal", 1),
+    ("other_earning_assets", "Other earning assets (resale agreements, trading)", "item", 1),
+    ("earning_assets", "Earning assets", "memo", 1),
+    ("goodwill", "Goodwill", "item", 1),
+    ("intangibles", "Other intangibles", "item", 1),
+    ("other_assets", "Other assets", "item", 1),
+    ("excess_liquidity", "Excess liquidity (funding above assets)", "item", 1),
+    ("total_assets", "Total assets", "subtotal", 1),
+    ("deposits", "Deposits", "item", 1),
+    ("short_term_borrowings", "Short-term borrowings (funding plug)", "item", 1),
+    ("long_term_borrowings", "Long-term borrowings", "item", 1),
+    ("other_liabilities", "Other liabilities", "item", 1),
+    ("total_liabilities", "Total liabilities", "subtotal", 1),
+    ("preferred_stock", "Preferred stock", "item", 1),
+    ("common_equity", "Common equity", "item", 1),
+    ("equity", "Total equity", "subtotal", 1),
+    ("liabilities_and_equity", "Total liabilities and equity", "subtotal", 1),
+    ("tangible_common_equity", "Tangible common equity", "memo", 1),
+]
+BANK_RATIO_ROWS: list[Row] = [
+    ("nim", "Net interest margin", "ratio", 1),
+    ("efficiency_ratio", "Efficiency ratio", "ratio", 1),
+    ("credit_cost", "Provision % average loans", "ratio", 1),
+    ("nco_rate", "Net charge-offs % average loans", "ratio", 1),
+    ("reserve_ratio", "Allowance % loans", "ratio", 1),
+    ("loan_to_deposit", "Loans / deposits", "ratio", 1),
+    ("roe", "ROE (common)", "ratio", 1),
+    ("rotce", "ROTCE", "ratio", 1),
+    ("roa", "ROA", "ratio", 1),
+    ("bvps", "Book value per share ($)", "per_share", 1),
+    ("tbvps", "Tangible book value per share ($)", "per_share", 1),
+    ("payout_ratio", "Payout % net income to common", "ratio", 1),
+]
+BANK_CAPITAL_ROWS: list[Row] = [
+    ("common_dividends", "Common dividends", "item", -1),
+    ("buybacks", "Buybacks", "item", -1),
+    ("buyback_capacity", "Buybacks the CET1 target allows", "memo", 1),
+    ("rwa", "Risk-weighted assets", "item", 1),
+    ("cet1_capital", "CET1 capital", "subtotal", 1),
+    ("cet1_ratio", "CET1 ratio", "ratio", 1),
+]
+
+
+def is_bank_statement(st: dict[str, Any] | None) -> bool:
+    return bool(st) and (st or {}).get("model") == "bank-v1"
+
+
+def bank_income_view(st: dict[str, Any]) -> html.Div:
+    rows = _rows(BANK_IS_ROWS, st["income_statement"])
+    fees = st.get("fees") or []
+    if fees:
+        at = next((i for i, r in enumerate(rows) if r[0].startswith("Noninterest")), 1)
+        rows = rows[: at + 1] + [(f"   {f['label']}", "memo", f["values"]) for f in fees] + rows[at + 1 :]
+    return _table("Income statement (bank)", st["periods"], rows)
+
+
+def bank_balance_view(st: dict[str, Any]) -> html.Div:
+    return _table("Balance sheet (bank)", st["periods"], _rows(BANK_BS_ROWS, st["balance_sheet"]))
+
+
+def bank_capital_view(st: dict[str, Any]) -> html.Div:
+    """A bank has no free-cash-flow statement: this tab shows capital, payout and returns instead."""
+    periods = st["periods"]
+    cap = _rows(BANK_CAPITAL_ROWS, st.get("capital") or {})
+    ratios = _rows(BANK_RATIO_ROWS, st.get("ratios") or {})
+    note = (st.get("schedules") or {}).get("capital_note") or ""
+    return html.Div(
+        [
+            html.P(
+                "A bank's cash flows are not modelled: deposits and borrowings are its raw material, so "
+                "value comes from earnings, book value and capital (Stage 5).",
+                className="erw-hint",
+            ),
+            html.H6("Capital and payout", className="erw-fc-sched-title"),
+            _table("Capital", periods, cap),
+            html.Small(note, className="erw-hint d-block mb-3"),
+            html.H6("Returns and ratios", className="erw-fc-sched-title"),
+            _table("Ratios", periods, ratios),
+        ]
+    )
+
+
+def bank_schedules_view(st: dict[str, Any]) -> html.Div:
+    s = st.get("schedules") or {}
+    cr = s.get("credit") or {}
+    periods = st["periods"]
+    bs = st["balance_sheet"]
+    rows = [
+        ("Average gross loans", "item", cr.get("avg_loans") or []),
+        ("Net charge-offs", "item", cr.get("net_charge_offs") or []),
+        ("+ Reserve build / (release)", "item", cr.get("reserve_build") or []),
+        ("Provision for credit losses", "subtotal", st["income_statement"].get("provision") or []),
+        ("Allowance at year end", "memo", bs.get("allowance") or []),
+    ]
+    rows = [r for r in rows if any(v is not None for v in r[2])]
+    notes = [s.get("earning_assets_note") or "", *(s.get("notes") or [])]
+    return html.Div(
+        [
+            html.H6("Credit losses", className="erw-fc-sched-title"),
+            _table("Credit", periods, rows),
+            *[html.Small(n, className="erw-hint d-block") for n in notes if n],
+        ]
+    )
+
+
 def check_strip(payload: dict[str, Any], case: str) -> list[Any]:
     """One row per check: a pill per forecast year for the selected case. Approval is blocked while any
     check fails in any case."""
@@ -596,6 +724,22 @@ def render(payload: dict[str, Any], case: str) -> tuple[list[Any], Any, Any]:
         note = html.P(f"No complete '{case}' case yet: accept or add its assumptions.", className="erw-muted")
         return blank, check_strip(payload, case), note
     drivers = _drivers_by_case(payload.get("assumptions") or []).get(case, {})
+    if is_bank_statement(st):
+        panes = [
+            bank_income_view(st),
+            bank_balance_view(st),
+            bank_capital_view(st),
+            bank_schedules_view(st),
+            non_gaap_panel.view(payload, case),
+            _rates(payload),
+        ]
+        note = html.Small(
+            "Bank template (chosen by the industry module): every number is calculated from the inputs above "
+            "(read-only). The first column is the reported base year from Stage 3. The Cash flow tab shows "
+            "capital and returns.",
+            className="erw-hint d-block",
+        )
+        return panes, check_strip(payload, case), note
     panes = [
         income_view(st, base),
         balance_view(st, base),

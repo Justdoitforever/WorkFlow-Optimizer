@@ -217,7 +217,36 @@ def merge_inputs(
     else:
         _layer(out, inputs)
     apply_bridge_items(out["bridge"])
+    _bank_industry(out, base)
     return out
+
+
+def _bank_industry(out: dict[str, Any], base: dict[str, Any]) -> None:
+    """A bank-template forecast (``erw.engine.bank_model``) fills the bank's industry inputs the analyst
+    has not typed: tangible book value (common equity - goodwill - intangibles, base year) and CET1 / RWA
+    when Stage 4 has them (never guessed: without them the fields stay empty)."""
+    if base.get("template") != "bank" or not base.get("bank"):
+        return
+    bank = base["bank"]
+    ind = out.setdefault("industry", {})
+    tce = _num(bank.get("tangible_common_equity"))
+    if tce and _num(ind.get("tangible_book")) is None:
+        ind["tangible_book"] = tce
+    cap = base.get("capital") or {}
+    for k in ("cet1_ratio", "rwa"):
+        if _num(cap.get(k)) and _num(ind.get(k)) is None:
+            ind[k] = _num(cap.get(k))
+    out.setdefault("industry_sources", {}).update(
+        {
+            "tangible_book": f"Stage 4 bank model, {base.get('label', 'base year')}: common equity less "
+            "goodwill and other intangibles",
+            **(
+                {"cet1_ratio": str(cap.get("source") or ""), "rwa": str(cap.get("source") or "")}
+                if cap
+                else {}
+            ),
+        }
+    )
 
 
 # bridge item key -> the bridge total it feeds (erw.ingest.sec_bridge item keys)
@@ -1114,12 +1143,14 @@ def price_target_block(
         out.update(tg.price_target(forecast, inp, method, multiple, "base", vd, horizon, add_div))
         out["dcf_implied_multiple"] = tg.implied_multiple(dcf_v, forecast, inp, method, vd, horizon)
         out["current_multiple"] = tg.current_multiple(price, forecast, inp, method, vd)
-        if method == "p_b":
+        if method in ("p_b", "p_tbv"):
             s = tg.series(forecast)
             roe = None
-            if s and len(s["net_income"]) > 1 and s["net_income"][1] is not None and s["equity"][0]:
-                roe = s["net_income"][1] / s["equity"][0]
+            book = "tce" if method == "p_tbv" else "equity"  # P/TBV: return on tangible common equity
+            if s and len(s["net_income"]) > 1 and s["net_income"][1] is not None and s[book][0]:
+                roe = s["net_income"][1] / s[book][0]
             out["roe_fwd"] = roe
+            out["return_label"] = "ROTCE" if method == "p_tbv" else "ROE"
             out["justified_pb"] = tg.justified_pb(roe, ke, g)
             rd = _num(ind.get("reserve_development"))
             if rd and roe is not None and s and s["equity"][0]:
@@ -1144,10 +1175,28 @@ def price_target_block(
                     "rebuilding capital would hold back buybacks and dividends."
                 )
         cases: dict[str, Any] = {}
-        for case in result["cases"]:
-            x = _num((t.get("case_multiples") or {}).get(case)) or multiple
+        # a forecast without free cash flow (the bank template) has no DCF cases: price the model's cases
+        stmts = forecast.get("statements") or {}
+        listed_cases = list(result["cases"]) or [c for c in CASES if c in stmts]
+        base_j = out.get("justified_pb") if method in ("p_b", "p_tbv") else None
+        for case in listed_cases:
+            typed = _num((t.get("case_multiples") or {}).get(case))
+            x = typed or multiple
+            note = ""
+            if typed is None and multiple and base_j and case != "base":
+                # book-value methods: a case's multiple moves with the return it earns (its justified
+                # multiple), keeping the analyst's premium or discount to the base case's justified one
+                cj = tg.justified_pb(_case_return(forecast, case, method), ke, g)
+                if cj and cj > 0:
+                    x = multiple * cj / base_j
+                    note = (
+                        f"{multiple:.2f}x scaled by the case's justified multiple "
+                        f"({cj:.2f}x vs {base_j:.2f}x)"
+                    )
             c = tg.price_target(forecast, inp, method, x, case, vd, horizon, add_div)
             cases[case] = {"multiple": x, "metric": c.get("metric_ntm_at_target"), "target": c.get("target")}
+            if note:
+                cases[case]["multiple_note"] = note
         out["cases"] = cases
     elif method == "residual_income":
         ri = tg.residual_income(forecast, ke, g)
@@ -1155,7 +1204,9 @@ def price_target_block(
     elif method == "nav":
         nv = tg.nav(forecast, inp, _num(ind.get("cap_rate")), "base", vd)
         out.update(target=nv.get("per_share"), detail=nv)
-    cw = result.get("case_weights") or {}
+    cw = result.get("case_weights") or {
+        str(k): _num(v) or 0.0 for k, v in (forecast.get("case_weights") or {}).items()
+    }
     present = {c: v["target"] for c, v in (out.get("cases") or {}).items() if v.get("target") is not None}
     tot = sum(cw.get(c, 0.0) for c in present)
     if present and tot:
@@ -1193,7 +1244,22 @@ def price_target_block(
             n_peers = int(_num(pm.get("n")) or 0)
             bm = (t.get("broker_multiples") or {}).get(m) or {}
             forward = pm.get("basis", "forward") != "trailing"
-            if x is not None:
+            if x is None and m == "p_b" and method == "p_tbv":
+                # the bank's reported-book check: justified P/B on forward ROE, like the primary on ROTCE
+                sb = tg.series(forecast)
+                if sb and len(sb["net_income"]) > 1 and sb["net_income"][1] is not None and sb["equity"][0]:
+                    roe_b = sb["net_income"][1] / sb["equity"][0]
+                    x = tg.justified_pb(roe_b, ke, g)
+                    if x is not None and x > 0:
+                        row["multiple_source"] = "justified"
+                        row["note"] = (
+                            f"Justified {x:.2f}x on forward ROE {roe_b:.1%}. Type one to replace it."
+                        )
+                    else:
+                        x = None
+            if row.get("multiple_source") == "justified":
+                pass
+            elif x is not None:
                 row["multiple_source"] = "entered"
             elif _num(bm.get("median")) and not (
                 forward and _num(pm.get("median")) and n_peers >= MIN_PEERS_FOR_MEDIAN
@@ -1239,14 +1305,14 @@ def price_target_block(
             row["current_multiple"] = tg.current_multiple(price, forecast, inp, m, vd)
             row["dcf_implied_multiple"] = tg.implied_multiple(dcf_v, forecast, inp, m, vd, horizon)
         xs.append(row)
-    if mt.applies(choice, "p_b") or method == "p_b":
+    if mt.applies(choice, "p_b") or method in ("p_b", "p_tbv"):
         for key, m, label, what, ret in (
             ("tangible_book", "p_tbv", "P/TBV against ROTCE", "goodwill and intangibles", "ROTCE"),
             ("book_ex_aoci", "p_b_ex_aoci", "P/B excluding AOCI", "AOCI", "ROE excluding AOCI"),
         ):
             book0 = _num(ind.get(key))
-            if not book0:
-                continue
+            if not book0 or m == method or any(r.get("method") == m for r in xs):
+                continue  # P/TBV already priced from the bank forecast
             adj = 0.0
             if key == "book_ex_aoci" and _num(ind.get("reserve_development")):
                 adj = (_num(ind.get("reserve_development")) or 0.0) * (1 - (_num(inp.get("tax_rate")) or 0.0))
@@ -1272,6 +1338,15 @@ def price_target_block(
             xs.append(row)
     out["cross_checks"] = xs
     return out
+
+
+def _case_return(forecast: dict[str, Any], case: str, method: str) -> float | None:
+    """A case's first forecast-year return on opening book: ROTCE for P/TBV, ROE for P/B."""
+    s = tg.series(forecast, case)
+    book = "tce" if method == "p_tbv" else "equity"
+    if not s or len(s["net_income"]) < 2 or s["net_income"][1] is None or not s[book][0]:
+        return None
+    return float(s["net_income"][1]) / float(s[book][0])
 
 
 def method_rows(pt: dict[str, Any]) -> list[dict[str, Any]]:

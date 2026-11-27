@@ -50,6 +50,7 @@ GROUPS = {
     "reinvestment": "Capex, D&A and working capital",
     "tax_capital": "Tax, payout and interest",
     "financing": "Debt schedule and share count",
+    "bank": "Bank: balance sheet, margin, costs and credit",
     "weights": "Case weights",
 }
 
@@ -229,6 +230,26 @@ SPECS: list[InputSpec] = [
         0.1,
         help="Gross issuance from stock compensation and option exercises.",
     ),
+    # the bank template (erw.engine.bank_model); growth keys fade to their final-year rate like segments
+    InputSpec("loan_growth", "Loan growth, first forecast year", "bank", -20, 40, 0.25),
+    InputSpec("deposit_growth", "Deposit growth, first forecast year", "bank", -20, 40, 0.25),
+    InputSpec("fee_growth", "Fee income growth, first forecast year", "bank", -30, 50, 0.5),
+    InputSpec(
+        "nim",
+        "Net interest margin",
+        "bank",
+        0,
+        8,
+        0.01,
+        help="Net interest income / average earning assets (cash, securities, loans, other earning assets).",
+    ),
+    InputSpec("efficiency_ratio", "Efficiency ratio (expense / revenue)", "bank", 20, 100, 0.25),
+    InputSpec("nco_rate", "Net charge-offs % average loans", "bank", 0, 8, 0.01),
+    InputSpec("reserve_ratio", "Allowance % gross loans", "bank", 0, 8, 0.01),
+    InputSpec("credit_cost", "Provision % average loans", "bank", 0, 8, 0.01),
+    InputSpec("cash_pct_deposits", "Cash % deposits", "bank", 0, 60, 0.5),
+    InputSpec("securities_pct_deposits", "Investment securities % deposits", "bank", 0, 100, 0.5),
+    InputSpec("cet1_target", "CET1 target (limits buybacks)", "bank", 4, 20, 0.1),
     InputSpec("weight_base", "Base case weight", "weights", 0, 100, 5, per_case=False),
     InputSpec("weight_upside", "Upside case weight", "weights", 0, 100, 5, per_case=False),
     InputSpec("weight_downside", "Downside case weight", "weights", 0, 100, 5, per_case=False),
@@ -274,7 +295,17 @@ DRIVER_KEYS = (
     "debt_repayment",
     "buyback_price",
     "dilution_pct",
+    "nim",
+    "efficiency_ratio",
+    "nco_rate",
+    "reserve_ratio",
+    "credit_cost",
+    "cash_pct_deposits",
+    "securities_pct_deposits",
+    "cet1_target",
 )
+# bank growth drivers: the slider sets the first forecast year, fading to the row's final-year rate
+FADE_KEYS = ("loan_growth", "deposit_growth", "fee_growth")
 TREE_METHOD = driver_tree.TREE_METHOD  # rows a driver tree compiles; sliders leave them
 
 
@@ -448,6 +479,8 @@ def available(payload: dict[str, Any]) -> set[str]:
     keys = {"weight_base", "weight_upside", "weight_downside"}
     if base:
         need = set(required_drivers(base))
+        if base.get("template") == "bank":
+            return keys | (need & {*DRIVER_KEYS, *FADE_KEYS})
         keys |= {"growth_y1", "growth_final"} | (need & set(DRIVER_KEYS))
         keys |= {k for k, parts in COMPOSITE.items() if need & set(parts)}
     return keys
@@ -475,6 +508,8 @@ def read(payload: dict[str, Any], case: str) -> dict[str, float | None]:
             out[k] = v.get(periods[0])
     for k in growth_keys:
         out[k] = (vals[k] or {}).get(periods[0]) if periods else None
+    for k in FADE_KEYS:
+        out[k] = (vals.get(k) or {}).get(periods[0]) if periods and vals.get(k) else None
     weights = payload.get("case_weights") or DEFAULT_WEIGHTS
     for c in CASES:
         out[f"weight_{c}"] = weights.get(c, 0.0)
@@ -507,7 +542,7 @@ def write(payload: dict[str, Any], case: str, key: str, value: float | None) -> 
         return _set_driver(out, case, "revenue_growth", path)
     if key in owned:
         return out
-    if key.startswith(SEG_PREFIX) and value is not None:
+    if (key.startswith(SEG_PREFIX) or key in FADE_KEYS) and value is not None:
         cur_vals = _case_values(out, case).get(key) or {}
         final = cur_vals.get(periods[-1]) if periods else None
         yn = float(final) if isinstance(final, (int, float)) and len(periods) > 1 else value

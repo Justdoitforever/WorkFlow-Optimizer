@@ -46,7 +46,15 @@ def test_stage4_has_operating_inputs_only():
     """Discount rate, capital structure and terminal value are Stage 5's inputs."""
     assert not set(disc.DISCOUNT_KEYS) & set(disc.SPEC)
     assert {"tax_rate", "debt_rate", "growth_final", "weight_base"} <= set(disc.SPEC)
-    assert set(disc.GROUPS) == {"revenue", "margins", "reinvestment", "tax_capital", "financing", "weights"}
+    assert set(disc.GROUPS) == {
+        "revenue",
+        "margins",
+        "reinvestment",
+        "tax_capital",
+        "financing",
+        "bank",  # the bank forecast template's drivers (shown for banks only)
+        "weights",
+    }
 
 
 # ------------------------------------------------------------------ CAPM / WACC

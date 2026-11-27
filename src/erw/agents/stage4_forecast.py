@@ -19,7 +19,7 @@ from typing import Any
 
 from erw.agents.base import AgentContext, register
 from erw.domain.models import ClaimType, Evidence, Proposal, StageId
-from erw.engine import quarters
+from erw.engine import bank_model, quarters
 from erw.engine.forecast import CASES, DRIVERS, default_cases, required_drivers
 from erw.engine.history import HistoryTable, base_rates, base_year, history_table
 
@@ -60,6 +60,48 @@ class ForecastAgent:
         )
         return None
 
+    def _template(
+        self,
+        ctx: AgentContext,
+        table: HistoryTable,
+        history: dict[str, Any],
+        base: dict[str, Any],
+        rates: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Switch ``base`` (and ``rates``) to the forecast template the run's industry module asks for
+        (``industry_library.json`` ``forecast_template``). A bank whose filings lack a line the template
+        needs keeps the general model, with a note naming the lines. Returns the CET1 / RWA input, if any."""
+        from erw.ingest import industry_library
+
+        pack = _pack_id(ctx)
+        if industry_library.forecast_template(pack) != bank_model.TEMPLATE:
+            return None
+        missing = bank_model.missing_lines(table)
+        if missing:
+            ctx.notes.append(
+                f"The {pack} industry module asks for the bank forecast template, but the approved "
+                f"Stage 3 facts have no {', '.join(missing)} for {base['label']}: the general "
+                "three-statement model is used instead. Approve those lines in Stage 3 and run the agent "
+                "again."
+            )
+            return None
+        bank = bank_model.bank_base(table, history.get("lines") or [])
+        if not bank:
+            return None
+        base["template"] = bank_model.TEMPLATE
+        base["template_from"] = pack
+        base["bank"] = bank
+        rates.update(bank_model.bank_rates(table))
+        capital = _capital_input(ctx)
+        if not capital:
+            ctx.notes.append(
+                "Bank template: CET1 and risk-weighted assets are not in SEC XBRL, so capital is not "
+                "modelled and buybacks are not limited by a CET1 target. Add both under Add inputs (for "
+                "example 'CET1 15.0%, RWA $1.85 trillion, 10-K 2025 regulatory capital note') and run the "
+                "agent again."
+            )
+        return capital
+
     def propose(self, ctx: AgentContext) -> list[Proposal]:
         history = ctx.input.effective().get("history", {})
         table = history_table(history.get("facts", []))
@@ -68,22 +110,34 @@ class ForecastAgent:
             return []
         rates = base_rates(table)
         current = ctx.current_payload or {}
+        capital = self._template(ctx, table, history, base, rates)
         have = {(a.get("case"), a.get("driver")) for a in current.get("assumptions", [])}
         evidence = [
             Evidence(source_type="stage3", ref=item, locator=src.split(";")[0], page=src.rsplit("; ", 1)[-1])
             for item, src in base.get("sources", {}).items()
         ]
+        if bank_model.is_bank(base):
+            b = base["bank"]
+            base_text = (
+                f"Bank template (industry module {base.get('template_from')}). Base year {base['label']} "
+                f"(ended {base['fy_end']}) from approved Stage 3 facts: net interest income "
+                f"{b['net_interest_income']:,.0f}, fees {b['fee_income']:,.0f}, loans {b['loans']:,.0f}, "
+                f"deposits {b['deposits']:,.0f}, common equity {b['common_equity']:,.0f} ($ millions). "
+                f"Forecast years {base['periods'][0]} to {base['periods'][-1]}."
+            )
+        else:
+            base_text = (
+                f"Base year {base['label']} (ended {base['fy_end']}) from approved Stage 3 facts: "
+                f"revenue {base['revenue']:,.0f}, cash {base['cash']:,.0f}, debt {base['debt']:,.0f}, "
+                f"equity {base['equity']:,.0f} ($ millions). "
+                f"Forecast years {base['periods'][0]} to {base['periods'][-1]}."
+            )
         proposals = [
             Proposal(
                 agent_id=self.agent_id,
                 target_path="schedules.base",
                 proposed_value=base,
-                rationale=(
-                    f"Base year {base['label']} (ended {base['fy_end']}) from approved Stage 3 facts: "
-                    f"revenue {base['revenue']:,.0f}, cash {base['cash']:,.0f}, debt {base['debt']:,.0f}, "
-                    f"equity {base['equity']:,.0f} ($ millions). "
-                    f"Forecast years {base['periods'][0]} to {base['periods'][-1]}."
-                ),
+                rationale=base_text,
                 evidence=evidence,
                 claim_type=ClaimType.REPORTED_FACT,
                 confidence=0.95,
@@ -103,22 +157,38 @@ class ForecastAgent:
             ),
         ]
         proposals += _current_year(table, history.get("facts", []), base, current, evidence, ctx.notes)
+        if capital and capital != (current.get("schedules") or {}).get("bank_capital"):
+            proposals.append(
+                Proposal(
+                    agent_id=self.agent_id,
+                    target_path="schedules.bank_capital",
+                    proposed_value=capital,
+                    rationale=f"CET1 {capital['cet1_ratio']:.1%} on risk-weighted assets of "
+                    f"${capital['rwa']:,.0f}M, from {capital['source']}. The bank template moves RWA with "
+                    "total assets and limits buybacks to what keeps CET1 at the target.",
+                    evidence=[],
+                    claim_type=ClaimType.REPORTED_FACT,
+                    confidence=0.8,
+                )
+            )
         needs_price = "buyback_price" in required_drivers(base) and not any(
             d == "buyback_price" for _, d in have
         )
-        defaults = default_cases(base, rates, self.share_price(ctx) if needs_price else None)
+        have_capital = capital or (current.get("schedules") or {}).get("bank_capital")
+        defaults = default_cases(base, rates, self.share_price(ctx) if needs_price else None, have_capital)
         for case in CASES:
             rows = [a for a in defaults if a["case"] == case and (case, a["driver"]) not in have]
             if not rows:
                 continue
-            growth = next((a for a in rows if a["driver"] == "revenue_growth"), None)
+            growth = next((a for a in rows if a["driver"] in ("revenue_growth", "loan_growth")), None)
             path = ", ".join(f"{v:.1%}" for v in growth["values"].values()) if growth else ""
+            what = "Loan" if growth and growth["driver"] == "loan_growth" else "Revenue"
             proposals.append(
                 Proposal(
                     agent_id=self.agent_id,
                     target_path="assumptions[]",
                     proposed_value=rows,
-                    rationale=f"{case.capitalize()} case, {len(rows)} drivers. Revenue growth {path}. "
+                    rationale=f"{case.capitalize()} case, {len(rows)} drivers. {what} growth {path}. "
                     + rows[0]["rationale"].split(".")[0]
                     + ". Defaults anchored on history; edit them before approving.",
                     evidence=evidence[:1],
@@ -139,6 +209,20 @@ class ForecastAgent:
                 )
             )
         return proposals
+
+
+def _pack_id(ctx: AgentContext) -> str:
+    business = ctx.input.effective().get(StageId.BUSINESS.key) or {}
+    return str(business.get("industry_pack_id") or "")
+
+
+def _capital_input(ctx: AgentContext) -> dict[str, Any] | None:
+    """CET1 ratio and RWA from the newest Add-inputs entry that gives both (the analyst's own figures)."""
+    for u in reversed(ctx.input.user_inputs):
+        got = bank_model.parse_capital(str(u.content))
+        if got:
+            return got
+    return None
 
 
 def _current_year(

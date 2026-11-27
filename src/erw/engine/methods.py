@@ -34,6 +34,7 @@ METHODS: dict[str, tuple[str, str, str]] = {
     "ev_sales": ("EV/Sales", "ev", "revenue"),
     "ev_fcf": ("EV/FCF (unlevered)", "ev", "fcf"),
     "p_b": ("P/B against ROE", "equity", "bvps"),
+    "p_tbv": ("P/TBV against ROTCE", "equity", "tbvps"),
     "p_ffo": ("P/FFO", "equity", "ffops"),
     "dcf": ("DCF (cross-check)", "intrinsic", ""),
     "residual_income": ("Residual income", "intrinsic", ""),
@@ -114,6 +115,7 @@ class Facts:
     history_operating_margins: list[float] = field(default_factory=list)
     segments: list[str] = field(default_factory=list)  # reportable operating segments (not products)
     dividends: float | None = None
+    bank_template: bool = False  # the Stage 4 forecast is the bank template (tangible book, ROTCE)
 
 
 @dataclass
@@ -175,6 +177,7 @@ def facts_from(business: dict[str, Any] | None, forecast: dict[str, Any] | None)
         operating_income=_n(base.get("operating_income")),
         da=_n(base.get("da")),
         dividends=_n(base.get("dividends")),
+        bank_template=base.get("template") == "bank",
     )
     base_case = (forecast.get("statements") or {}).get("base") or {}
     if base_case and "income_statement" not in base_case:  # older per-year forecast
@@ -282,6 +285,14 @@ def choose(f: Facts) -> Choice:
         primary = _m(
             "p_b", "Banks trade on book value; the justified P/B is (ROE - g) / (cost of equity - g)."
         )
+        if f.bank_template:
+            # the bank forecast carries tangible book and ROTCE: price tangible book, as brokers quote banks
+            primary = _m(
+                "p_tbv",
+                "Banks trade on tangible book value; the justified P/TBV is (ROTCE - g) / "
+                "(cost of equity - g), with ROTCE from the bank forecast.",
+            )
+            cross.append(_m("p_b", "P/B against ROE: the same test on reported book, goodwill included."))
         cross += [
             _m("residual_income", "Values the excess of ROE over the cost of equity on book value."),
             _m("pe", "Forward P/E as a market cross-check."),

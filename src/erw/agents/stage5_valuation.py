@@ -753,10 +753,16 @@ def method_proposals(
         pt = tmp.get("price_target") or {}
         use = current or choice.as_dict()
         x, why = None, ""
-        if method == "p_b" and isinstance(pt.get("justified_pb"), int | float) and pt["justified_pb"] > 0:
+        if (
+            method in ("p_b", "p_tbv")
+            and isinstance(pt.get("justified_pb"), int | float)
+            and pt["justified_pb"] > 0
+        ):
             x = pt["justified_pb"]
+            ret = pt.get("return_label") or "ROE"
+            what = "P/TBV" if method == "p_tbv" else "P/B"
             why = (
-                "the justified P/B (ROE - g) / (cost of equity - g) at forward ROE "
+                f"the justified {what} ({ret} - g) / (cost of equity - g) at forward {ret} "
                 f"{pt.get('roe_fwd') or 0:.1%}, with the cost of equity and terminal growth on this page"
             )
         elif mt.applies(use, "dcf") and isinstance(pt.get("dcf_implied_multiple"), int | float):

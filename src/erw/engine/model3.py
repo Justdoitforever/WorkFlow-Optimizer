@@ -76,12 +76,34 @@ DRIVER_SPECS: dict[str, DriverSpec] = {
     "buyback_price": DriverSpec("Buyback price ($ per share)", "price", "financing"),
     "dilution_pct": DriverSpec("New shares issued % opening shares", "rate", "financing"),
 }
+# the bank template's drivers (erw.engine.bank_model); fee lines are "fee:<line_id>"
+FEE_PREFIX = "fee:"
+BANK_DRIVER_SPECS: dict[str, DriverSpec] = {
+    "loan_growth": DriverSpec("Loan growth (gross loans)", "growth", "balance_sheet"),
+    "deposit_growth": DriverSpec("Deposit growth", "growth", "balance_sheet"),
+    "cash_pct_deposits": DriverSpec("Cash and deposits at banks % deposits", "rate", "balance_sheet"),
+    "securities_pct_deposits": DriverSpec("Investment securities % deposits", "rate", "balance_sheet"),
+    "other_growth": DriverSpec("Other assets and liabilities growth", "growth", "balance_sheet"),
+    "lt_debt_growth": DriverSpec("Long-term borrowings growth", "growth", "balance_sheet"),
+    "nim": DriverSpec("Net interest margin (NII / average earning assets)", "margin", "income"),
+    "fee_growth": DriverSpec("Fee (noninterest) income growth", "growth", "income"),
+    "efficiency_ratio": DriverSpec("Efficiency ratio (noninterest expense / revenue)", "margin", "costs"),
+    "nco_rate": DriverSpec("Net charge-offs % average loans", "rate", "credit"),
+    "reserve_ratio": DriverSpec("Allowance % gross loans", "rate", "credit"),
+    "credit_cost": DriverSpec("Provision % average loans", "rate", "credit"),
+    "preferred_dividends": DriverSpec("Preferred dividends ($M)", "money", "capital"),
+    "cet1_target": DriverSpec("CET1 target ratio (limits buybacks)", "rate", "capital"),
+}
 GROUP_LABELS = {
     "revenue": "Revenue",
     "costs": "Costs, SBC and tax",
     "capital_assets": "Capex, PP&E and intangibles",
     "working_capital": "Working capital",
     "financing": "Debt, interest, payout and shares",
+    "balance_sheet": "Loans, deposits and balance sheet",
+    "income": "Net interest income and fees",
+    "credit": "Credit losses",
+    "capital": "Capital, payout and shares",
 }
 DEFAULT_SETTINGS: dict[str, Any] = {
     "years": 5,
@@ -95,7 +117,14 @@ def spec(driver: str, base: dict[str, Any] | None = None) -> DriverSpec:
     if driver.startswith(SEG_PREFIX):
         label = segment_label(base or {}, driver)
         return DriverSpec(f"Growth: {label}", "growth", "revenue")
-    return DRIVER_SPECS.get(driver, DriverSpec(driver, "rate", "costs"))
+    if driver.startswith(FEE_PREFIX):
+        line_id = driver.removeprefix(FEE_PREFIX)
+        fees = ((base or {}).get("bank") or {}).get("fee_lines") or []
+        label = next((str(f.get("label") or line_id) for f in fees if f.get("line_id") == line_id), line_id)
+        return DriverSpec(f"Growth: {label}", "growth", "income")
+    if driver in DRIVER_SPECS:
+        return DRIVER_SPECS[driver]
+    return BANK_DRIVER_SPECS.get(driver, DriverSpec(driver, "rate", "costs"))
 
 
 def segment_label(base: dict[str, Any], driver: str) -> str:

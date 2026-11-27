@@ -54,6 +54,9 @@ CONCEPTS: dict[str, dict[str, str]] = {
         "ProvisionForCreditLossesNet": "provision_credit_losses",
         "NoninterestIncome": "noninterest_income",
         "NoninterestExpense": "noninterest_expense",
+        # banks: what the bank forecast template reads (erw.engine.bank_model)
+        "NetIncomeLossAvailableToCommonStockholdersDiluted": "net_income_common",
+        "PreferredStockDividendsIncomeStatementImpact": "preferred_dividends",
     },
     "balance": {
         "ContractWithCustomerLiability": "deferred_revenue",
@@ -71,6 +74,33 @@ CONCEPTS: dict[str, dict[str, str]] = {
         "LoansAndLeasesReceivableNetOfDeferredIncome": "loans",
         "Deposits": "deposits",
         "AccumulatedOtherComprehensiveIncomeLossNetOfTax": "aoci",
+        # banks (erw.engine.bank_model): lines sharing a key are added up (AFS + HTM securities ...)
+        "FinancingReceivableAllowanceForCreditLossExcludingAccruedInterest": "loan_allowance",
+        "FinancingReceivableAllowanceForCreditLosses": "loan_allowance",
+        "LoansAndLeasesReceivableAllowance": "loan_allowance",
+        "DebtSecuritiesAvailableForSaleExcludingAccruedInterest": "investment_securities",
+        "AvailableForSaleSecuritiesDebtSecurities": "investment_securities",
+        "DebtSecuritiesHeldToMaturityExcludingAccruedInterestAfterAllowanceForCreditLoss": (
+            "investment_securities"
+        ),
+        "DebtSecuritiesHeldToMaturityAmortizedCostAfterAllowanceForCreditLoss": "investment_securities",
+        "HeldToMaturitySecurities": "investment_securities",
+        "FederalFundsSoldAndSecuritiesPurchasedUnderAgreementsToResell": "other_earning_assets",
+        "SecuritiesPurchasedUnderAgreementsToResell": "other_earning_assets",
+        "SecuritiesBorrowed": "other_earning_assets",
+        "TradingSecurities": "other_earning_assets",
+        "LoansHeldForSaleFairValueDisclosure": "other_earning_assets",
+        "ShortTermBorrowings": "short_term_borrowings",
+        "FederalFundsPurchasedAndSecuritiesSoldUnderAgreementsToRepurchase": "short_term_borrowings",
+        "SecuritiesSoldUnderAgreementsToRepurchase": "short_term_borrowings",
+        "OtherShortTermBorrowings": "short_term_borrowings",
+        "CommercialPaper": "short_term_borrowings",
+        "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities": "long_term_borrowings",
+        "AdvancesFromFederalHomeLoanBanks": "long_term_borrowings",
+        "OtherBorrowings": "long_term_borrowings",
+        "PreferredStockValue": "preferred_stock",
+        "PreferredStockIncludingAdditionalPaidInCapitalNetOfDiscount": "preferred_stock",
+        "PreferredStockIncludingAdditionalPaidInCapital": "preferred_stock",
     },
     "cash_flow": {
         "ShareBasedCompensation": "sbc",
@@ -101,6 +131,7 @@ LABELS: dict[str, list[tuple[re.Pattern[str], str]]] = {
     ],
     "balance": [
         (re.compile(r"^(deferred revenue|unearned revenue|contract liabilit)"), "deferred_revenue"),
+        (re.compile(r"^trading assets"), "other_earning_assets"),
     ],
     "cash_flow": [
         (re.compile(r"^(stock|share|equity)[- ]based compensation"), "sbc"),
@@ -117,6 +148,40 @@ NON_GAAP = frozenset(
         "investment_gains",
     }
 )
+
+
+# the keys only the bank template reads: Stage 3 runs filed before they existed carry no model_key for these
+# lines, so ``line_model_key`` recovers them from the line id (``co.<statement>.us-gaap.<concept>``)
+BANK_KEYS = frozenset(
+    {
+        "net_income_common",
+        "preferred_dividends",
+        "loan_allowance",
+        "investment_securities",
+        "other_earning_assets",
+        "short_term_borrowings",
+        "long_term_borrowings",
+        "preferred_stock",
+    }
+)
+_BANK_BY_LOWER = {
+    (statement, concept.lower()): key
+    for statement, by in CONCEPTS.items()
+    for concept, key in by.items()
+    if key in BANK_KEYS
+}
+
+
+def line_model_key(line_id: str, label: str = "") -> str:
+    """A bank-template key for a company line id without a stored model_key ("" when none)."""
+    parts = line_id.split(".", 3)
+    if len(parts) < 4 or parts[0] != "co":
+        return ""
+    statement, prefix, name = parts[1], parts[2], parts[3]
+    if prefix == "us-gaap":
+        return _BANK_BY_LOWER.get((statement, name), "")
+    key = model_key(statement, f"{prefix}:{name}", label)
+    return key if key in BANK_KEYS else ""
 
 
 def model_key(statement: str, concept: str, label: str = "") -> str:

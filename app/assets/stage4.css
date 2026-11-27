@@ -17,6 +17,8 @@
 .erw-in-readout { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin: 6px 0 12px; }
 .erw-in-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; }
 .erw-in-group { background: var(--erw-surface-2); border: 1px solid var(--erw-border); border-radius: var(--erw-radius-sm); padding: 10px 12px 4px; }
+/* a group with no slider shown for this company (a bank has no working-capital days, a software company no NIM) */
+.erw-in-group:not(:has(.erw-in-row:not([style*="display: none"]))) { display: none; }
 .erw-in-group-title { display: flex; justify-content: space-between; align-items: baseline; font-weight: 600; color: var(--erw-ink); font-size: 14.5px; font-family: var(--erw-serif); margin-bottom: 6px; }
 .erw-in-scope { font-weight: 500; font-size: 12px; color: var(--erw-muted); }
 .erw-in-row { padding: 6px 0 8px; border-top: 1px solid var(--erw-border); }

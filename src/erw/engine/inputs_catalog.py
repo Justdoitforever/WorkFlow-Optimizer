@@ -86,6 +86,16 @@ def status(payload: dict[str, Any]) -> dict[str, Status]:
         return out
     have = _case_drivers(payload)
     need = set(required_drivers(base))
+    bank_keys = {s.key for s in disc.SPECS if s.group == "bank"}
+    if base.get("template") == "bank":
+        # the bank forecast template (erw.engine.bank_model): its own drivers, nothing industrial
+        for k in keys:
+            out[k] = (
+                Status("relevant", "Drives the bank forecast")
+                if k in need or k in have
+                else Status("na", "Not part of the bank forecast template")
+            )
+        return out
     if not model3.is_detailed(base):
         # older bases (no balance-sheet detail): today's summary drivers only
         avail = disc.available(payload)
@@ -126,7 +136,9 @@ def status(payload: dict[str, Any]) -> dict[str, Status]:
         return Status("na", why)
 
     for k in keys:
-        if k in GROWTH_KEYS:
+        if k in bank_keys:
+            out[k] = na("Bank forecast template only")
+        elif k in GROWTH_KEYS:
             out[k] = rel("Revenue growth path")
         elif k.startswith(disc.SEG_PREFIX):
             out[k] = (

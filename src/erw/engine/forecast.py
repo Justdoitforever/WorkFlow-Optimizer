@@ -17,9 +17,11 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from erw.engine import driver_tree, model3, non_gaap, quarters
+from erw.engine import bank_model, driver_tree, model3, non_gaap, quarters
 
-DRIVERS: dict[str, tuple[str, str]] = {k: (s.label, s.kind) for k, s in model3.DRIVER_SPECS.items()}
+DRIVERS: dict[str, tuple[str, str]] = {
+    k: (s.label, s.kind) for k, s in {**model3.BANK_DRIVER_SPECS, **model3.DRIVER_SPECS}.items()
+}
 # outlier tolerance beyond the historical range, per kind (days in days, the rest in fraction points)
 TOLERANCE = {"growth": 0.10, "margin": 0.05, "rate": 0.03, "payout": 0.25, "days": 20.0}
 TERMINAL_GROWTH = 0.03
@@ -46,6 +48,8 @@ def required_drivers(base: dict[str, Any]) -> list[str]:
 
     Detailed bases get one driver per forecast line (segments, R&D / SG&A, SBC, PP&E and intangibles,
     days, debt schedule, dividends and buybacks, shares); older bases the original summary drivers."""
+    if bank_model.is_bank(base):
+        return bank_model.required_drivers(base, base.get("capital"))
     has = lambda k: base.get(k) is not None  # noqa: E731
     gross = has("gross_profit")
     out: list[str] = [f"{model3.SEG_PREFIX}{s['line_id']}" for s in model3.base_segments(base)]
@@ -217,13 +221,19 @@ def buyback_prices(price: float, growth: list[float]) -> list[float]:
 
 
 def default_cases(
-    base: dict[str, Any], rates: dict[str, Any], price: dict[str, Any] | None = None
+    base: dict[str, Any],
+    rates: dict[str, Any],
+    price: dict[str, Any] | None = None,
+    capital: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Base, upside and downside assumption sets anchored on history. Starting points, not views:
     growth fades from the last reported year to 3% by the final year; ratios use the 3-year average (or
     last year where noted), each with the method shown. ``price``: the current share price
     ({value, date, source}) for the buyback price; without one the buyback price is a labelled
-    placeholder."""
+    placeholder. A bank (``base["template"] == "bank"``) gets the bank template's drivers
+    (``erw.engine.bank_model``); ``capital`` = ``schedules.bank_capital`` adds the CET1 target."""
+    if bank_model.is_bank(base):
+        return bank_model.default_cases(base, rates, price, capital)
     periods: list[str] = base["periods"]
     n = len(periods)
     g0 = _clip(rates["revenue_growth"]["last"], -0.20, 0.50) if rates.get("revenue_growth") else 0.05
@@ -317,11 +327,15 @@ def project(
     base: dict[str, Any], drivers: dict[str, dict[str, float]], settings: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     """One case. ``drivers``: driver -> period -> value. Returns statements with the base year first."""
+    if bank_model.is_bank(base):
+        return bank_model.project(base, drivers, settings)
     return model3.project(base, drivers, settings)
 
 
 def can_project(base: dict[str, Any], drivers: dict[str, dict[str, float]]) -> bool:
     """Revenue and a margin are enough to project; everything else defaults to zero / held flat."""
+    if bank_model.is_bank(base):
+        return bank_model.can_project(base, drivers)
     revenue = "revenue_growth" in drivers or model3.segments_active(base, drivers)
     margin = ("gross_margin" in drivers) or ("ebit_margin" in drivers)
     return revenue and margin
@@ -329,6 +343,8 @@ def can_project(base: dict[str, Any], drivers: dict[str, dict[str, float]]) -> b
 
 def scale_growth(drivers: dict[str, dict[str, float]], k: float) -> dict[str, dict[str, float]]:
     """Copy with every revenue growth driver (total and segments) multiplied by ``k``."""
+    if "loan_growth" in drivers:  # the bank template: loans, deposits and fees
+        return bank_model.scale_growth(drivers, k)
     d = copy.deepcopy(drivers)
     for key in d:
         if key == "revenue_growth" or key.startswith(model3.SEG_PREFIX):
@@ -338,6 +354,8 @@ def scale_growth(drivers: dict[str, dict[str, float]], k: float) -> dict[str, di
 
 def shift_margin(drivers: dict[str, dict[str, float]], dm: float) -> dict[str, dict[str, float]]:
     """Copy with the operating margin shifted by ``dm`` (decimal points) through the cost driver in use."""
+    if "efficiency_ratio" in drivers:  # the bank template: through the efficiency ratio
+        return bank_model.shift_margin(drivers, dm)
     d = copy.deepcopy(drivers)
     if "gross_margin" not in d:
         key, sign = "ebit_margin", 1.0
@@ -361,6 +379,8 @@ def _drivers_by_case(assumptions: list[dict[str, Any]]) -> dict[str, dict[str, d
 
 def complete(base: dict[str, Any], drivers: dict[str, dict[str, float]]) -> bool:
     """Every part of the model has a driver for every year (one of each group's alternatives)."""
+    if bank_model.is_bank(base):
+        return bank_model.complete(base, drivers)
     periods = base["periods"]
 
     def full(keys: list[str]) -> bool:
@@ -385,7 +405,7 @@ def model_checks(
         and "base" in by_case
         and all(complete(base, d) for d in by_case.values())
     }
-    for name in model3.CHECKS:
+    for name in bank_model.CHECKS if bank_model.is_bank(base) else model3.CHECKS:
         ok[name] = all(all(st.get("checks", {}).get(name, [True])) for st in statements.values())
     return ok
 
@@ -433,7 +453,9 @@ def with_years(payload: dict[str, Any], years: int) -> dict[str, Any]:
 def recalc(payload: dict[str, Any]) -> dict[str, Any]:
     """Copy of a Stage 4 payload with statements, model checks and outlier flags recomputed. Active driver
     trees (``schedules.driver_trees``) first rewrite the revenue (and mix margin) drivers they own."""
-    out = driver_tree.compile_into(dict(payload))
+    pre = (payload.get("schedules") or {}).get("base")
+    # a bank's forecast runs on loans, deposits and the margin: segment revenue trees do not drive it
+    out = dict(payload) if bank_model.is_bank(pre) else driver_tree.compile_into(dict(payload))
     schedules = out.get("schedules") or {}
     base = schedules.get("base")
     if not base:
@@ -443,6 +465,9 @@ def recalc(payload: dict[str, Any]) -> dict[str, Any]:
     assumptions = flag_outliers(list(out.get("assumptions") or []), rates)
     by_case = _drivers_by_case(assumptions)
     settings = settings_of(schedules)
+    if bank_model.is_bank(base):
+        settings["capital"] = schedules.get("bank_capital") or {}
+        base = {**base, "capital": settings["capital"]}  # Stage 5 reads CET1 / RWA from the base
     statements = {
         case: project(base, drivers, settings)
         for case, drivers in by_case.items()
@@ -453,6 +478,7 @@ def recalc(payload: dict[str, Any]) -> dict[str, Any]:
     out["statements"] = statements
     out["model_checks"] = model_checks(base, by_case, statements)
     sched = dict(schedules)
+    sched["base"] = base
     sched["scenario_checks"] = scenario_checks(statements, rates, street_half_range(schedules))
     block = schedules.get("current_year") or {}
     if block.get("quarters"):
@@ -472,7 +498,12 @@ def recalc(payload: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-SCENARIO_LINES = (("revenue", "Revenue"), ("operating_income", "Operating income"), ("eps_diluted", "EPS"))
+SCENARIO_LINES = (
+    ("revenue", "Revenue"),
+    ("operating_income", "Operating income"),
+    ("ppnr", "Pre-provision net revenue"),  # banks (erw.engine.bank_model)
+    ("eps_diluted", "EPS"),
+)
 
 
 def _annual(st: dict[str, Any], line: str) -> dict[str, float]:

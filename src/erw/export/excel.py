@@ -34,6 +34,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
 from erw.domain.models import StageId
+from erw.export.bank_sheets import add_bank_model, add_bank_valuation
 from erw.export.model_sheets import add_linked_model
 from erw.services.coverage import Company, CompletedRun
 
@@ -217,9 +218,32 @@ def _valuation(ws: Worksheet, run: CompletedRun) -> None:
         c.number_format, c.font = fmt, font
     r += len(summary) + 1
 
-    r = _section(ws, r, "WACC build (each input with its source)")
+    # a valuation that leaves the DCF out (banks, insurers) shows the cost of equity, not a WACC build,
+    # reverse DCF or DCF sensitivities
+    no_dcf = any(
+        e.get("method") == "dcf"
+        for e in ((val.get("inputs") or {}).get("method") or {}).get("excluded") or []
+    )
+    build = val.get("wacc_build") or {}
+    if no_dcf:
+        keep = (
+            "risk_free",
+            "equity_risk_premium",
+            "beta",
+            "size_premium",
+            "cost_of_equity",
+            "terminal_growth",
+        )
+        build = {k: build[k] for k in (*keep, "share_price", "diluted_shares_m") if k in build}
+    r = _section(
+        ws,
+        r,
+        "Cost of equity (each input with its source)"
+        if no_dcf
+        else "WACC build (each input with its source)",
+    )
     _header(ws, r, ["Input", "Value", "Source"])
-    for k, v in (val.get("wacc_build") or {}).items():
+    for k, v in build.items():
         r += 1
         value, source = (v.get("value"), v.get("source", "")) if isinstance(v, dict) else (v, "")
         ws.cell(row=r, column=1, value=k.replace("_", " "))
@@ -229,7 +253,7 @@ def _valuation(ws: Worksheet, run: CompletedRun) -> None:
         ws.cell(row=r, column=3, value=source).alignment = Alignment(wrap_text=True)
     r += 2
 
-    rev = val.get("reverse_dcf") or {}
+    rev = {} if no_dcf else val.get("reverse_dcf") or {}
     if rev:
         r = _section(ws, r, "Reverse DCF (what the price implies)")
         for k, v in rev.items():
@@ -247,7 +271,7 @@ def _valuation(ws: Worksheet, run: CompletedRun) -> None:
                 r += 1
         r += 1
 
-    for name, grid in (val.get("sensitivities") or {}).items():
+    for name, grid in ({} if no_dcf else val.get("sensitivities") or {}).items():
         if not isinstance(grid, dict) or not grid:
             continue
         r = _section(ws, r, f"Sensitivity: {name.replace('_', ' ')}")
@@ -572,12 +596,19 @@ def master_model_xlsx(co: Company, run: CompletedRun | None = None, estimates: A
             "Estimate changes",
             offset=wb.sheetnames.index("Forecast") + 1 - wb.sheetnames.index("Estimate changes"),
         )
-    # the linked model with live formulas, after Valuation
-    if add_linked_model(wb, run.payloads.get(StageId.FORECAST, {})):
-        for i, name in enumerate(("Inputs", "IS", "BS", "CF", "Schedules")):
-            wb.move_sheet(name, offset=wb.sheetnames.index("Valuation") + 1 + i - wb.sheetnames.index(name))
+    # the linked model with live formulas, after Valuation (a bank: the bank template's sheets)
+    fc = run.payloads.get(StageId.FORECAST, {})
+    model_sheets: tuple[str, ...] = ()
+    if add_linked_model(wb, fc):
+        model_sheets = ("Inputs", "IS", "BS", "CF", "Schedules")
+    elif add_bank_model(wb, fc):
+        model_sheets = ("Inputs", "IS", "BS", "Capital")
+        if add_bank_valuation(wb, fc, run.payloads.get(StageId.VALUATION, {})):
+            model_sheets = ("Bank valuation", *model_sheets)
+    for i, name in enumerate(model_sheets):
+        wb.move_sheet(name, offset=wb.sheetnames.index("Valuation") + 1 + i - wb.sheetnames.index(name))
     for sheet in wb.worksheets:
-        if sheet.title in ("Inputs", "IS", "BS", "CF", "Schedules"):
+        if sheet.title in model_sheets:
             sheet.sheet_view.showGridLines = False
             continue
         sheet.sheet_view.showGridLines = False
