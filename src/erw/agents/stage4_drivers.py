@@ -599,6 +599,20 @@ class DriverTreeAgent:
     agent_id = "engine-driver-trees"
     stage = StageId.FORECAST
 
+    @staticmethod
+    def _bank(base: dict[str, Any], effective: dict[str, Any], t: Any) -> bool:
+        """The run uses the bank template, or will once its base year is accepted (the industry module asks
+        for it and Stage 3 has the lines): its tree is the template, not segment builds."""
+        from erw.engine import bank_model
+        from erw.ingest import industry_library
+
+        if bank_model.is_bank(base):
+            return True
+        pack = str((effective.get(StageId.BUSINESS.key) or {}).get("industry_pack_id") or "")
+        return industry_library.forecast_template(
+            pack
+        ) == bank_model.TEMPLATE and not bank_model.missing_lines(t)
+
     def propose(self, ctx: AgentContext) -> list[Proposal]:
         from erw.engine import quarters
 
@@ -608,6 +622,13 @@ class DriverTreeAgent:
         current = ctx.current_payload or {}
         base = (current.get("schedules") or {}).get("base") or base_year(t)
         if not base or not base.get("periods"):
+            return []
+        if self._bank(base, effective, t):
+            ctx.notes.append(
+                "Bank: no segment revenue trees. The bank forecast template is the Stage 2 bank driver tree "
+                "(interest income from yields on loans and other earning assets, interest expense from "
+                "deposit and funding costs, fees by line, efficiency, credit): see the driver tree panel."
+            )
             return []
         fresh = base_year(t) or {}
         if not base.get("segments") and fresh.get("segments"):

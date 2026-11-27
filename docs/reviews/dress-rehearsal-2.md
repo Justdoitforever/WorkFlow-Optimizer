@@ -182,6 +182,12 @@ measured on the sell-side layout this time (the CFA layout scored 95% in the gap
    P/TBV against ROTCE with the cost of equity; the Excel model gets bank sheets with live formulas;
    Stage 6 writes NIM, provisions, CET1 and ROTCE instead of margins. CET1 and RWA are not in SEC XBRL:
    without the analyst's figures capital is reported as not modelled. Insurers: same mechanism, not built.
+   Since then net interest income is the standard spread build, not a flat NIM: yields on loans and on
+   other earning assets less the cost of interest-bearing deposits and of borrowings, on average balances,
+   each from the bank's own reported interest (USB and PNC report all of it; JPM's statements give
+   interest income and expense only, so one yield and one cost of funds, and the page says so). The
+   Stage 4 page shows the bank's driver tree in place of segment builds and drops the minimum-cash and
+   interest-basis settings, which a bank model does not have.
 3. **ARR and segment defaults, and scenario spread.** Company-wide ARR growth is applied to every segment;
    net new ARR defaults flat at the last quarter's run rate; upside and downside revenue end within 0.4% of
    base when the ARR build is on, so only margins separate the cases.

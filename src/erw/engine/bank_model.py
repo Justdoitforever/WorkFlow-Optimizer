@@ -14,9 +14,18 @@ export, ``erw.export.bank_sheets``, writes the same formulas in the same order):
    securities are a share of deposits; other earning assets, other assets and other liabilities grow at
    ``other_growth``; long-term borrowings at ``lt_debt_growth``; goodwill, intangibles and preferred stock are
    held flat.
-2. Net interest income = ``nim`` x average earning assets (cash + securities + net loans + other earning
-   assets). Fee income: each of the company's own noninterest income lines grows at its ``fee:<line>`` rate
-   (or the total at ``fee_growth``). Revenue = NII + fees.
+2. Net interest income, built as banks and their analysts build it (the spread build): interest income =
+   ``asset_yield`` x average earning assets (cash + securities + net loans + other earning assets), split
+   into ``loan_yield`` x average net loans + ``other_yield`` x the other earning assets when the filing
+   reports interest on loans (loans earn more than cash and securities, so loan growth adds its own
+   spread); interest expense = ``deposit_cost`` x average interest-bearing deposits (deposits less the
+   ``nib_share`` that pays nothing) + ``funding_cost`` x wholesale funding (average long-term and
+   short-term borrowings; the year's short-term borrowings in that average are its funding need before
+   this year's retained earnings, which keeps the model free of circular references). Which build runs
+   depends on what the filing reports (``spread_of``): without interest on deposits, one
+   ``cost_of_funds`` on deposits and borrowings; without interest income and expense, ``nim`` x average
+   earning assets. NIM is otherwise an output. Fee income: each of the company's own noninterest income
+   lines grows at its ``fee:<line>`` rate (or the total at ``fee_growth``). Revenue = NII + fees.
 3. Noninterest expense = ``efficiency_ratio`` x revenue; pre-provision profit (PPNR) = revenue - expense.
 4. Provision = net charge-offs (``nco_rate`` x average gross loans) + the change in the allowance; without
    a reported allowance, ``credit_cost`` x average loans.
@@ -62,6 +71,8 @@ CHECKS = {
     "equity_roll_forward": "Common equity rolls forward",
 }
 IS_LINES = [
+    "interest_income",
+    "interest_expense",
     "net_interest_income",
     "fee_income",
     "revenue",
@@ -104,6 +115,13 @@ BS_LINES = [
 CAPITAL_LINES = ["common_dividends", "buybacks", "buyback_capacity", "rwa", "cet1_capital", "cet1_ratio"]
 RATIO_LINES = [
     "nim",
+    "asset_yield",
+    "loan_yield",
+    "other_yield",
+    "deposit_cost",
+    "funding_cost",
+    "cost_of_funds",
+    "nib_share",
     "efficiency_ratio",
     "credit_cost",
     "nco_rate",
@@ -118,6 +136,15 @@ RATIO_LINES = [
     "cet1_ratio",
 ]
 LABELS = {
+    "interest_income": "Interest income",
+    "interest_expense": "Interest expense",
+    "asset_yield": "Yield on earning assets",
+    "loan_yield": "Yield on loans",
+    "other_yield": "Yield on cash, securities and other earning assets",
+    "deposit_cost": "Cost of interest-bearing deposits",
+    "funding_cost": "Cost of borrowings and other funding",
+    "cost_of_funds": "Cost of funds (deposits and borrowings)",
+    "nib_share": "Noninterest-bearing % deposits",
     "net_interest_income": "Net interest income",
     "fee_income": "Noninterest (fee) income",
     "revenue": "Total net revenue",
@@ -176,6 +203,8 @@ LABELS = {
 PCT_RATIOS = frozenset(
     {"nim", "efficiency_ratio", "credit_cost", "nco_rate", "reserve_ratio", "loan_to_deposit", "roe", "rotce"}
     | {"roa", "payout_ratio", "cet1_ratio"}
+    | {"asset_yield", "loan_yield", "other_yield", "deposit_cost", "funding_cost", "cost_of_funds"}
+    | {"nib_share"}
 )
 
 
@@ -247,6 +276,12 @@ def _parts(t: Any, end: str) -> dict[str, float | None]:
         ea = loans + (cash or 0.0) + (sec or 0.0) + (other_ea or 0.0)
     eq, pref = s("equity", end), s("preferred_stock", end)
     gw, intang = s("goodwill", end), s("intangibles", end)
+    dep = s("deposits", end)
+    ib, nib = s("interest_bearing_deposits", end), s("noninterest_bearing_deposits", end)
+    if ib is None and nib is not None and dep is not None:
+        ib = dep - nib
+    if nib is None and ib is not None and dep is not None:
+        nib = dep - ib
     ce = eq - (pref or 0.0) if eq is not None else None
     return {
         "loans": loans,
@@ -256,7 +291,9 @@ def _parts(t: Any, end: str) -> dict[str, float | None]:
         "securities": sec,
         "other_earning_assets": other_ea,
         "earning_assets": ea,
-        "deposits": s("deposits", end),
+        "deposits": dep,
+        "ib_deposits": ib,
+        "nib_deposits": nib,
         "total_assets": s("total_assets", end),
         "equity": eq,
         "preferred_stock": pref,
@@ -269,6 +306,69 @@ def _parts(t: Any, end: str) -> dict[str, float | None]:
         if s("long_term_borrowings", end) is not None
         else s("debt", end),
     }
+
+
+def spread_of(t: Any) -> dict[str, Any]:
+    """Which net-interest-income build the base year's filing supports, and the lines that decide it.
+
+    ``mode``: "deposits" (interest income, interest expense and interest on deposits: yield, deposit cost and
+    the cost of other funding), "funding" (interest income and expense only: yield and one cost of funds) or
+    "" (neither: NIM x earning assets). ``mix``: the interest-bearing / noninterest-bearing deposit split is
+    reported for the base year and the year before. ``missing``: the lines a fuller build would need."""
+    if len(t.fy_ends) < 2:
+        return {"mode": "", "mix": False, "missing": ["a prior year to average balances over"]}
+    end, prior = t.fy_ends[-1], t.fy_ends[-2]
+    f = t.flow
+    ii, ie, nii = f("interest_income", end), f("interest_expense", end), f("net_interest_income", end)
+    missing = [n for n, v in (("interest income", ii), ("interest expense", ie)) if v is None]
+    if missing:
+        return {"mode": "", "mix": False, "missing": missing}
+    if nii is not None and ii is not None and ie is not None and abs(ii - ie - nii) > 0.01 * abs(nii):
+        return {
+            "mode": "",
+            "mix": False,
+            "missing": [
+                f"interest income ({ii:,.0f}) less interest expense ({ie:,.0f}) that equals net interest "
+                f"income ({nii:,.0f})"
+            ],
+        }
+    if f("interest_income", prior) is None or f("interest_expense", prior) is None:
+        return {"mode": "", "mix": False, "missing": ["interest income and expense for the prior year"]}
+    mix = all(_parts(t, e)["ib_deposits"] is not None for e in (end, prior))
+    loans = all(f("loan_interest_income", e) is not None for e in (end, prior))
+    if f("deposit_interest_expense", end) is None:
+        return {
+            "mode": "funding",
+            "mix": False,
+            "loans": loans,
+            "missing": ["interest expense on deposits", *([] if loans else ["interest income on loans"])],
+        }
+    return {
+        "mode": "deposits",
+        "mix": mix,
+        "loans": loans,
+        "missing": [
+            *([] if mix else ["interest-bearing and noninterest-bearing deposits"]),
+            *([] if loans else ["interest income on loans"]),
+        ],
+    }
+
+
+def spread_mode(base: dict[str, Any]) -> str:
+    return str(((base.get("bank") or {}).get("spread") or {}).get("mode") or "")
+
+
+def has_mix(base: dict[str, Any]) -> bool:
+    return bool(((base.get("bank") or {}).get("spread") or {}).get("mix"))
+
+
+def loan_split(base: dict[str, Any]) -> bool:
+    """Interest on loans is reported: loans and the other earning assets carry their own yields."""
+    return bool(((base.get("bank") or {}).get("spread") or {}).get("loans")) and bool(spread_mode(base))
+
+
+def yield_keys(base: dict[str, Any]) -> list[str]:
+    return ["loan_yield", "other_yield"] if loan_split(base) else ["asset_yield"]
 
 
 def missing_lines(t: Any) -> list[str]:
@@ -323,6 +423,11 @@ def bank_base(t: Any, lines: list[dict[str, Any]] | None = None) -> dict[str, An
         "other_assets": _r(total_assets - known_assets) if total_assets is not None else 0.0,
         "other_liabilities": _r(total_assets - eq - funding) if total_assets is not None else 0.0,
         "net_interest_income": f("net_interest_income", end),
+        "interest_income": f("interest_income", end),
+        "interest_expense": f("interest_expense", end),
+        "deposit_interest_expense": f("deposit_interest_expense", end),
+        "loan_interest_income": f("loan_interest_income", end),
+        "spread": spread_of(t),
         "fee_income": f("noninterest_income", end),
         "noninterest_expense": f("noninterest_expense", end),
         "provision": f("provision_credit_losses", end),
@@ -351,6 +456,32 @@ def bank_base(t: Any, lines: list[dict[str, Any]] | None = None) -> dict[str, An
         )
     if p["securities"] is None:
         out["notes"].append("Investment securities are not tagged separately: they sit in other assets.")
+    sp = out["spread"]
+    if sp["mode"] == "":
+        out["notes"].append(
+            "Net interest income is modelled as NIM x average earning assets: the filing does not give "
+            + ", ".join(sp["missing"])
+            + ", so the yield on earning assets and the cost of funding cannot be split out."
+        )
+    elif sp["mode"] == "funding":
+        out["notes"].append(
+            "Interest expense on deposits is not on the income statement: interest expense is modelled as "
+            "one cost of funds on all deposits and borrowings."
+        )
+    if sp["mode"] and not sp.get("loans"):
+        out["notes"].append(
+            "Interest on loans is not on the income statement: one yield covers all earning assets, "
+            "so loan growth earns the average yield, not a loan yield."
+        )
+    if sp["mode"] == "deposits" and not sp["mix"]:
+        out["notes"].append(
+            "The balance sheet does not split deposits into interest-bearing and noninterest-bearing: the "
+            "deposit cost is on all deposits."
+        )
+    out["notes"].append(
+        "Loans are modelled as one book: the balance sheet reports them as one total (categories are only in "
+        "the notes, tagged with XBRL dimensions that SEC company facts leave out)."
+    )
     if nic is not None and f("net_income_common", end) is None:
         out["notes"].append("Net income to common is not reported: net income less preferred dividends.")
     return out
@@ -380,6 +511,7 @@ def bank_rates(t: Any) -> dict[str, dict[str, Any]]:
         put("securities_pct_deposits", end, ratio(p["securities"], dep))
         put("reserve_ratio", end, ratio(p["allowance"], p["loans_gross"]))
         put("loan_to_deposit", end, ratio(p["loans"], dep))
+        put("nib_share", end, ratio(p["nib_deposits"], dep))
         ni = f("net_income")
         nic = f("net_income_common")
         pref = f("preferred_dividends")
@@ -418,6 +550,21 @@ def bank_rates(t: Any) -> dict[str, dict[str, Any]]:
             return (p[k] + q[k]) / 2 if p[k] is not None and q[k] is not None else None
 
         put("nim", end, ratio(nii, avg("earning_assets")))
+        ii, ie, dep_ie = f("interest_income"), f("interest_expense"), f("deposit_interest_expense")
+        put("asset_yield", end, ratio(ii, avg("earning_assets")))
+        lii, ln, ea = f("loan_interest_income"), avg("loans"), avg("earning_assets")
+        if lii is not None and ii is not None and ln and ea:
+            put("loan_yield", end, ratio(lii, ln))
+            put("other_yield", end, ratio(ii - lii, ea - ln))
+        lt = avg("long_term_borrowings") or 0.0
+        wholesale = lt + (avg("short_term_borrowings") or 0.0)
+        ib_avg = avg("ib_deposits") or avg("deposits")
+        if dep_ie is not None and ie is not None:
+            put("deposit_cost", end, ratio(dep_ie, ib_avg))
+            put("funding_cost", end, ratio(ie - dep_ie, wholesale))
+        dep_avg = avg("deposits")
+        if ie is not None and dep_avg is not None:
+            put("cost_of_funds", end, ratio(ie, dep_avg + wholesale))
         prov = f("provision_credit_losses")
         put("credit_cost", end, ratio(prov, avg("loans_gross")))
         if prov is not None and p["allowance"] is not None and q["allowance"] is not None:
@@ -459,7 +606,14 @@ def required_drivers(base: dict[str, Any], capital: dict[str, Any] | None = None
     out = ["loan_growth", "deposit_growth", "cash_pct_deposits"]
     if _f(bank.get("securities")) is not None:
         out.append("securities_pct_deposits")
-    out += ["other_growth", "lt_debt_growth", "nim"]
+    out += ["other_growth", "lt_debt_growth"]
+    mode = spread_mode(base)
+    if mode == "deposits":
+        out += [*yield_keys(base), *(["nib_share"] if has_mix(base) else []), "deposit_cost", "funding_cost"]
+    elif mode == "funding":
+        out += [*yield_keys(base), "cost_of_funds"]
+    else:
+        out.append("nim")
     fees = bank.get("fee_lines") or []
     out += [f"{FEE_PREFIX}{x['line_id']}" for x in fees] if fees else ["fee_growth"]
     out += ["efficiency_ratio"]
@@ -481,7 +635,8 @@ def complete(base: dict[str, Any], drivers: dict[str, dict[str, float]]) -> bool
 
 
 def can_project(base: dict[str, Any], drivers: dict[str, dict[str, float]]) -> bool:
-    return all(k in drivers for k in ("loan_growth", "deposit_growth", "nim", "efficiency_ratio"))
+    spread = yield_keys(base)[0] if spread_mode(base) else "nim"
+    return all(k in drivers for k in ("loan_growth", "deposit_growth", spread, "efficiency_ratio"))
 
 
 def _clip(v: float, lo: float, hi: float) -> float:
@@ -509,6 +664,13 @@ DEFAULTS: dict[str, tuple[float, float, float, str]] = {
     "cash_pct_deposits": (0.10, 0.0, 1.0, "last"),
     "securities_pct_deposits": (0.25, 0.0, 1.5, "last"),
     "nim": (0.03, 0.0, 0.10, "last"),
+    "asset_yield": (0.05, 0.0, 0.20, "last"),
+    "loan_yield": (0.06, 0.0, 0.25, "last"),
+    "other_yield": (0.04, 0.0, 0.20, "last"),
+    "deposit_cost": (0.02, 0.0, 0.15, "last"),
+    "funding_cost": (0.04, 0.0, 0.20, "last"),
+    "cost_of_funds": (0.025, 0.0, 0.15, "last"),
+    "nib_share": (0.20, 0.0, 1.0, "last"),
     "efficiency_ratio": (0.60, 0.2, 1.2, "last"),
     "nco_rate": (0.005, 0.0, 0.08, "avg3"),
     "reserve_ratio": (0.015, 0.0, 0.10, "last"),
@@ -521,6 +683,16 @@ WHY = {
     "cash_pct_deposits": "Cash held as a share of deposits, last year's level.",
     "securities_pct_deposits": "Securities portfolio as a share of deposits, last year's level.",
     "nim": "Net interest income / average earning assets (year-end balances), last year's run-rate.",
+    "asset_yield": "Interest income / average earning assets (year-end balances), last year's level.",
+    "loan_yield": "Interest and fees on loans / average net loans, last year's level.",
+    "other_yield": "Other interest income / average cash, securities and other earning assets, last "
+    "year's level.",
+    "deposit_cost": "Interest on deposits / average interest-bearing deposits, last year's level.",
+    "funding_cost": "Other interest expense / average long-term and short-term borrowings, last "
+    "year's level.",
+    "cost_of_funds": "Interest expense / (average deposits + average long-term and short-term "
+    "borrowings), last year's level.",
+    "nib_share": "Noninterest-bearing deposits / deposits, last year's mix.",
     "efficiency_ratio": "Noninterest expense / revenue, last year's run-rate.",
     "nco_rate": "Implied net charge-offs (provision - change in allowance) / average gross loans.",
     "reserve_ratio": "Allowance for loan losses / gross loans, held at last year's level.",
@@ -571,7 +743,8 @@ def default_cases(
     loan_spread = fc.revenue_spread(rates)
     ls = float(loan_spread["value"])
     fs = ls
-    nim_sd, nim_why = _sd(rates, "nim", 0.001, 0.01)
+    # half of it on each side of the spread, 10-15bp: analysts' usual bull / bear NIM gap is 10-25bp
+    nim_sd, nim_why = _sd(rates, "nim", 0.002, 0.003)
     credit_key = "nco_rate" if credit_mode(base) == "reserve" else "credit_cost"
     cr_sd, cr_why = _sd(rates, credit_key if rates.get(credit_key) else "credit_cost", 0.002, 0.02)
     eff_sd, eff_why = _sd(rates, "efficiency_ratio", 0.01, 0.06)
@@ -586,7 +759,8 @@ def default_cases(
             "Base case: the bank's own history."
             if case == "base"
             else f"{case.capitalize()}: loans, deposits and fees "
-            f"{driver_tree.spread_note(loan_spread, periods)}; half of each: NIM {nim_why}; "
+            f"{driver_tree.spread_note(loan_spread, periods)}; half of each: NIM {nim_why}"
+            f"{' (asset yields up and funding costs down by that much each)' if spread_mode(base) else ''}; "
             f"losses {cr_why}; efficiency {eff_why}."
         )
         loan_path = [g + driver_tree.case_shift(case, i, n, ls) for i, g in enumerate(_path(loan_g0, n))]
@@ -620,10 +794,15 @@ def default_cases(
                     round(g + driver_tree.case_shift(case, i, n, fs), 4) for i, g in enumerate(_path(own, n))
                 ]
                 method, why = m, f"{model3.spec(driver, base).label}: {m}."
-            elif driver == "nim":
-                v, method = _flat("nim", rates)
-                vals = [round(v + sg * nim_sd * (1 - 0.5 * i / max(n - 1, 1)), 5) for i in range(n)]
-                why = WHY["nim"]
+            elif driver in ("nim", "asset_yield", "loan_yield", "other_yield"):
+                v, method = _flat(driver, rates)
+                vals = [round(v + sg * nim_sd, 5)] * n  # a case's rate view holds for the whole forecast
+                why = WHY[driver]
+            elif driver in ("deposit_cost", "funding_cost", "cost_of_funds"):
+                # the other side of the spread: a wider margin is cheaper funding as well as higher yields
+                v, method = _flat(driver, rates)
+                vals = [round(max(v - sg * nim_sd, 0.0), 5)] * n
+                why = WHY[driver]
             elif driver in ("nco_rate", "credit_cost"):
                 v, method = _flat(driver, rates)
                 vals = [round(max(v - sg * cr_sd, 0.0), 5)] * n
@@ -709,6 +888,9 @@ def opening(base: dict[str, Any]) -> dict[str, float]:
     }
     y["loans_gross"] = y["loans"] + y["allowance"]
     y["excess_liquidity"] = 0.0
+    ib = _f(b.get("ib_deposits"))
+    y["ib_deposits"] = ib if has_mix(base) and ib is not None else y["deposits"]
+    y["nib_deposits"] = y["deposits"] - y["ib_deposits"]
     _totals(y)
     return y
 
@@ -762,7 +944,41 @@ def _year(
     y["earning_assets"] = y["cash"] + y["securities"] + y["loans"] + y["other_earning_assets"]
     # 2. revenue
     y["avg_earning_assets"] = (prev["earning_assets"] + y["earning_assets"]) / 2
-    y["net_interest_income"] = d("nim") * y["avg_earning_assets"]
+    mode = spread_mode(base)
+    if mode:
+        if loan_split(base):
+            y["avg_loans_net"] = (prev["loans"] + y["loans"]) / 2
+            y["loan_interest_income"] = d("loan_yield") * y["avg_loans_net"]
+            y["interest_income"] = y["loan_interest_income"] + d("other_yield") * (
+                y["avg_earning_assets"] - y["avg_loans_net"]
+            )
+        else:
+            y["interest_income"] = d("asset_yield") * y["avg_earning_assets"]
+        # the year's short-term borrowings before its retained earnings (step 7 adds them): no circularity
+        pre_assets = y["earning_assets"] + y["goodwill"] + y["intangibles"] + prev["other_assets"] * og
+        pre_funding = (
+            y["deposits"]
+            + y["long_term_borrowings"]
+            + prev["other_liabilities"] * og
+            + y["preferred_stock"]
+            + prev["common_equity"]
+        )
+        y["st_borrowings_pre"] = max(pre_assets - pre_funding, 0.0)
+        y["wholesale_funding"] = (prev["long_term_borrowings"] + y["long_term_borrowings"]) / 2 + (
+            prev["short_term_borrowings"] + y["st_borrowings_pre"]
+        ) / 2
+        y["nib_deposits"] = d("nib_share") * y["deposits"] if has_mix(base) else 0.0
+        y["ib_deposits"] = y["deposits"] - y["nib_deposits"]
+        if mode == "deposits":
+            y["deposit_interest_expense"] = d("deposit_cost") * (prev["ib_deposits"] + y["ib_deposits"]) / 2
+            y["interest_expense"] = y["deposit_interest_expense"] + d("funding_cost") * y["wholesale_funding"]
+        else:
+            y["interest_expense"] = d("cost_of_funds") * (
+                (prev["deposits"] + y["deposits"]) / 2 + y["wholesale_funding"]
+            )
+        y["net_interest_income"] = y["interest_income"] - y["interest_expense"]
+    else:
+        y["net_interest_income"] = d("nim") * y["avg_earning_assets"]
     fees = bank.get("fee_lines") or []
     if fees and all(f"{FEE_PREFIX}{x['line_id']}" in drivers for x in fees):
         total = 0.0
@@ -847,11 +1063,37 @@ def _ratios(y: dict[str, float], prev: dict[str, float]) -> dict[str, float | No
     def div(a: float | None, b: float | None) -> float | None:
         return a / b if a is not None and b else None
 
-    avg = lambda k: (prev[k] + y[k]) / 2 if k in prev and k in y else None  # noqa: E731
+    def avg(k: str) -> float | None:
+        a, b = prev.get(k), y.get(k)
+        return (a + b) / 2 if a is not None and b is not None else None
+
+    lt, st = avg("long_term_borrowings"), avg("short_term_borrowings")
+    wholesale = y.get("wholesale_funding")  # the forecast's own base (see ``_year``)
+    if wholesale is None and (lt is not None or st is not None):
+        wholesale = (lt or 0.0) + (st or 0.0)
     shares = y.get("shares")
     nic = y.get("net_income_common")
     return {
         "nim": div(y.get("net_interest_income"), avg("earning_assets")),
+        "asset_yield": div(y.get("interest_income"), avg("earning_assets")),
+        "loan_yield": div(y.get("loan_interest_income"), avg("loans")),
+        "other_yield": div(
+            y["interest_income"] - y["loan_interest_income"]
+            if y.get("interest_income") is not None and y.get("loan_interest_income") is not None
+            else None,
+            (avg("earning_assets") or 0.0) - (avg("loans") or 0.0) or None,
+        ),
+        "deposit_cost": div(y.get("deposit_interest_expense"), avg("ib_deposits") or avg("deposits")),
+        "funding_cost": div(
+            (y["interest_expense"] - y["deposit_interest_expense"])
+            if y.get("interest_expense") is not None and y.get("deposit_interest_expense") is not None
+            else None,
+            wholesale,
+        ),
+        "cost_of_funds": div(
+            y.get("interest_expense"), (avg("deposits") or 0.0) + wholesale if wholesale is not None else None
+        ),
+        "nib_share": div(y.get("nib_deposits"), y.get("deposits")),
         "efficiency_ratio": div(y.get("noninterest_expense"), y.get("revenue")),
         "credit_cost": div(y.get("provision"), avg("loans_gross")),
         "nco_rate": div(y.get("net_charge_offs"), avg("loans_gross")),
@@ -877,6 +1119,10 @@ def base_column(base: dict[str, Any], capital: dict[str, Any] | None = None) -> 
     exp, prov = _f(b.get("noninterest_expense")), _f(b.get("provision"))
     rev = nii + fees if nii is not None and fees is not None else None
     col.update(
+        interest_income=_f(b.get("interest_income")),
+        interest_expense=_f(b.get("interest_expense")),
+        deposit_interest_expense=_f(b.get("deposit_interest_expense")),
+        loan_interest_income=_f(b.get("loan_interest_income")),
         net_interest_income=nii,
         fee_income=fees,
         revenue=rev,
@@ -1061,6 +1307,13 @@ def history_lines(base: dict[str, Any], rates: dict[str, Any]) -> dict[str, Any]
         k: (rates.get(k) or {}).get("by_year") or {}
         for k in (
             "nim",
+            "asset_yield",
+            "loan_yield",
+            "other_yield",
+            "deposit_cost",
+            "funding_cost",
+            "cost_of_funds",
+            "nib_share",
             "efficiency_ratio",
             "credit_cost",
             "nco_rate",

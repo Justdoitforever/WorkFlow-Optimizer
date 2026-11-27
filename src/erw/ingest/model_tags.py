@@ -44,9 +44,11 @@ CONCEPTS: dict[str, dict[str, str]] = {
         "InvestmentIncomeInterest": "interest_income",
         "InvestmentIncomeInterestAndDividend": "interest_income",
         "InterestAndDividendIncomeOperating": "interest_income",
+        "InterestIncomeOperating": "interest_income",
         "InterestExpense": "interest_expense",
         "InterestExpenseNonoperating": "interest_expense",
         "InterestExpenseDebt": "interest_expense",
+        "InterestExpenseOperating": "interest_expense",
         "InterestIncomeExpenseNet": "net_interest_income",
         "InterestIncomeExpenseAfterProvisionForLoanLoss": "net_interest_income_after_provision",
         "ProvisionForLoanLeaseAndOtherLosses": "provision_credit_losses",
@@ -57,6 +59,10 @@ CONCEPTS: dict[str, dict[str, str]] = {
         # banks: what the bank forecast template reads (erw.engine.bank_model)
         "NetIncomeLossAvailableToCommonStockholdersDiluted": "net_income_common",
         "PreferredStockDividendsIncomeStatementImpact": "preferred_dividends",
+        "InterestExpenseDeposits": "deposit_interest_expense",
+        "InterestAndFeeIncomeLoansAndLeases": "loan_interest_income",
+        "InterestAndFeeIncomeLoansAndLeasesHeldInPortfolio": "loan_interest_income",
+        "InterestAndFeeIncomeLoansAndLeasesHeldForSale": "loan_interest_income",
     },
     "balance": {
         "ContractWithCustomerLiability": "deferred_revenue",
@@ -73,6 +79,13 @@ CONCEPTS: dict[str, dict[str, str]] = {
         "FinancingReceivableExcludingAccruedInterestAfterAllowanceForCreditLoss": "loans",
         "LoansAndLeasesReceivableNetOfDeferredIncome": "loans",
         "Deposits": "deposits",
+        # banks: the deposit mix the spread build reads (domestic + foreign are added up)
+        "InterestBearingDepositLiabilities": "interest_bearing_deposits",
+        "InterestBearingDepositLiabilitiesDomestic": "interest_bearing_deposits",
+        "InterestBearingDepositLiabilitiesForeign": "interest_bearing_deposits",
+        "NoninterestBearingDepositLiabilities": "noninterest_bearing_deposits",
+        "NoninterestBearingDepositLiabilitiesDomestic": "noninterest_bearing_deposits",
+        "NoninterestBearingDepositLiabilitiesForeign": "noninterest_bearing_deposits",
         "AccumulatedOtherComprehensiveIncomeLossNetOfTax": "aoci",
         # banks (erw.engine.bank_model): lines sharing a key are added up (AFS + HTM securities ...)
         "FinancingReceivableAllowanceForCreditLossExcludingAccruedInterest": "loan_allowance",
@@ -162,13 +175,19 @@ BANK_KEYS = frozenset(
         "short_term_borrowings",
         "long_term_borrowings",
         "preferred_stock",
+        "deposit_interest_expense",
+        "loan_interest_income",
+        "interest_bearing_deposits",
+        "noninterest_bearing_deposits",
     }
 )
+# concepts added for the bank spread build under a general key: recovered the same way
+BANK_CONCEPTS = frozenset({"InterestIncomeOperating", "InterestExpenseOperating"})
 _BANK_BY_LOWER = {
     (statement, concept.lower()): key
     for statement, by in CONCEPTS.items()
     for concept, key in by.items()
-    if key in BANK_KEYS
+    if key in BANK_KEYS or concept in BANK_CONCEPTS
 }
 
 

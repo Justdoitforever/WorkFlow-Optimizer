@@ -205,6 +205,8 @@ def fin(src: Sources) -> Fin:
 
 
 BANK_LINES = (
+    "interest_income",
+    "interest_expense",
     "net_interest_income",
     "fee_income",
     "noninterest_expense",
@@ -218,6 +220,12 @@ BANK_LINES = (
     "buybacks",
     "cet1_ratio",
     "nim",
+    "asset_yield",
+    "loan_yield",
+    "other_yield",
+    "deposit_cost",
+    "funding_cost",
+    "cost_of_funds",
     "efficiency_ratio",
     "credit_cost",
     "nco_rate",

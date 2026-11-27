@@ -495,7 +495,9 @@ def schedules_view(st: dict[str, Any], drivers: dict[str, dict[str, float]]) -> 
 
 # ------------------------------------------------------------------ the bank template (erw.engine.bank_model)
 BANK_IS_ROWS: list[Row] = [
-    ("net_interest_income", "Net interest income", "item", 1),
+    ("interest_income", "Interest income", "item", 1),
+    ("interest_expense", "Interest expense", "item", -1),
+    ("net_interest_income", "Net interest income", "subtotal", 1),
     ("fee_income", "Noninterest (fee) income", "item", 1),
     ("revenue", "Total net revenue", "subtotal", 1),
     ("noninterest_expense", "Noninterest expense", "item", -1),
@@ -536,6 +538,13 @@ BANK_BS_ROWS: list[Row] = [
 ]
 BANK_RATIO_ROWS: list[Row] = [
     ("nim", "Net interest margin", "ratio", 1),
+    ("asset_yield", "Yield on earning assets", "ratio", 1),
+    ("loan_yield", "Yield on loans", "ratio", 1),
+    ("other_yield", "Yield on cash, securities and other earning assets", "ratio", 1),
+    ("nib_share", "Noninterest-bearing % deposits", "ratio", 1),
+    ("deposit_cost", "Cost of interest-bearing deposits", "ratio", 1),
+    ("funding_cost", "Cost of borrowings and other funding", "ratio", 1),
+    ("cost_of_funds", "Cost of funds (deposits and borrowings)", "ratio", 1),
     ("efficiency_ratio", "Efficiency ratio", "ratio", 1),
     ("credit_cost", "Provision % average loans", "ratio", 1),
     ("nco_rate", "Net charge-offs % average loans", "ratio", 1),
@@ -1086,6 +1095,7 @@ def settings_bar() -> html.Div:
                 ],
                 className="erw-fc-setting",
             ),
+            # the general model's cash floor and interest basis: hidden for a bank (``_sync``)
             html.Div(
                 [
                     html.Span("Minimum cash ($M, revolver plug)", className="erw-label"),
@@ -1099,6 +1109,7 @@ def settings_bar() -> html.Div:
                         placeholder="none",
                     ),
                 ],
+                id=f"{P}-mincash-setting",
                 className="erw-fc-setting",
             ),
             html.Div(
@@ -1115,11 +1126,40 @@ def settings_bar() -> html.Div:
                         className="erw-fc-basis",
                     ),
                 ],
+                id=f"{P}-basis-setting",
                 className="erw-fc-setting",
+            ),
+            html.Span(
+                BANK_SETTINGS_NOTE,
+                id=f"{P}-bank-settings-note",
+                className="erw-hint",
+                style={"display": "none"},
             ),
         ],
         className="erw-fc-settings",
     )
+
+
+BANK_SETTINGS_NOTE = (
+    "Bank: no minimum cash or revolver, and no choice of interest basis. Cash is an earning asset, "
+    "short-term borrowings fund the gap, and interest comes from the yields and funding costs on average "
+    "balances (see the driver tree below)."
+)
+
+
+def bank_settings(payload: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """Show or hide the general model's cash settings: they do nothing in the bank template."""
+    bank = bank_model.is_bank((payload.get("schedules") or {}).get("base"))
+    hide: dict[str, str] = {"display": "none"}
+    show: dict[str, str] = {}
+    return [
+        (f"{P}-mincash-setting", {"style": hide if bank else show}),
+        (f"{P}-basis-setting", {"style": hide if bank else show}),
+        (f"{P}-bank-settings-note", {"style": show if bank else hide}),
+        # the driver-tree panel: a bank's tree is its template (app.components.bank_tree), not segments
+        (f"{driver_tree.P}-title", {"children": driver_tree.BANK_TITLE if bank else driver_tree.TITLE}),
+        (f"{driver_tree.P}-hint", {"style": hide if bank else show}),
+    ]
 
 
 def work_area() -> html.Div:
@@ -1342,7 +1382,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         settings = settings_of(fresh)
         n_years = len(((fresh.get("schedules") or {}).get("base") or {}).get("periods") or []) or None
         menu, row_updates, sent = unsent(add_menu(fresh), hints, row_styles(fresh), props, sent)
-        for component_id, new_props in row_updates:
+        for component_id, new_props in [*row_updates, *bank_settings(fresh)]:
             set_props(component_id, new_props)
         return (
             write,

@@ -1261,6 +1261,29 @@ def _bank_profitability(c: Ctx, w: Writer) -> None:
         v1 = f.b(item, n) if last else None
         if v1 is not None:
             w.say(f"We forecast {pct(v1, decimals)} by {last}", ASSUMPTION, c.r(4))
+        if item == "nim":
+            spread = _bank_spread(f)
+            if spread:
+                w.say(f"In {f.last} the margin rested on {spread}", FACT, c.r(3, 4))
+
+
+def _bank_spread(f: Fin) -> str:
+    """What the base year's margin rests on: the yields earned and the costs paid (the spread build)."""
+    parts = []
+    for label, item in (
+        ("a yield on loans of", "loan_yield"),
+        ("a yield on cash, securities and other earning assets of", "other_yield"),
+        ("a cost of interest-bearing deposits of", "deposit_cost"),
+        ("a cost of borrowings and other funding of", "funding_cost"),
+    ):
+        v = f.b(item, 0)
+        if v is not None:
+            parts.append(f"{label} {pct(v, 2)}")
+    if not any(p.startswith("a yield on loans") for p in parts) and (y := f.b("asset_yield", 0)):
+        parts.insert(0, f"a yield on earning assets of {pct(y, 2)}")
+    if not any("deposits" in p for p in parts) and (cf := f.b("cost_of_funds", 0)):
+        parts.append(f"a cost of funds of {pct(cf, 2)}")
+    return join_names(parts) if len(parts) >= 2 else ""
 
 
 def _profitability(c: Ctx, w: Writer) -> None:

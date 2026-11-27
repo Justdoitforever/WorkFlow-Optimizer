@@ -670,6 +670,11 @@ def render(payload: dict[str, Any], case: str, street: dict[str, Any] | None = N
         )
         if x is not None
     ]
+    from app.components import bank_tree
+
+    bank = bank_tree.view(payload, case)
+    if bank is not None:  # a bank's tree is its forecast template: no segment revenue builds
+        return [*head, bank]
     if not trees:
         return [
             *head,
@@ -685,18 +690,20 @@ def render(payload: dict[str, Any], case: str, street: dict[str, Any] | None = N
     return [*head, *[card(t, case, periods, base, street or {}, payload) for t in trees]]
 
 
+TITLE = "Revenue build (driver trees)"
+HINT = (
+    "Revenue per segment built from its drivers. Blue cells are inputs for the selected case; history is "
+    "reported or implied (e.g. price = revenue / units). An active, complete tree sets that segment's growth "
+    "(and, when every segment has a margin, the margin from the mix) in the assumptions below."
+)
+BANK_TITLE = "Driver tree (bank: net interest income, fees, costs and credit)"
+
+
 def section() -> html.Div:
     return html.Div(
         [
-            html.Div("Revenue build (driver trees)", className="erw-form-title mt-3"),
-            html.Div(
-                "Revenue per segment built from its drivers. Blue cells are inputs for the selected case; "
-                "history is reported or implied (e.g. price = revenue / units). An active, complete tree "
-                "sets "
-                "that segment's growth (and, when every segment has a margin, the margin from the mix) in "
-                "the assumptions below.",
-                className="erw-hint mb-1",
-            ),
+            html.Div(TITLE, id=f"{P}-title", className="erw-form-title mt-3"),
+            html.Div(HINT, id=f"{P}-hint", className="erw-hint mb-1"),
             html.Div(id=f"{P}-msg", className="erw-hint"),
             html.Div(id=f"{P}-body"),
         ]

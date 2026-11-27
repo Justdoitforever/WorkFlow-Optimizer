@@ -19,8 +19,9 @@ from tests.unit.engine.bank_fixture import bank_facts, companyfacts
 CAPITAL = {"cet1_ratio": 0.15, "rwa": 1_850_000.0, "source": "test input"}
 
 
-def _model(name: str, capital: dict[str, Any] | None = None) -> dict[str, Any]:
-    t = history_table(bank_facts(companyfacts(name)))
+def _model(name: str, capital: dict[str, Any] | None = None, drop: tuple[str, ...] = ()) -> dict[str, Any]:
+    facts = [f for f in bank_facts(companyfacts(name)) if f.get("model_key") not in drop]
+    t = history_table(facts)
     base = base_year(t)
     assert base is not None
     base["template"], base["bank"] = "bank", bm.bank_base(t, [])
@@ -84,7 +85,15 @@ def test_drivers_build_the_lines_as_documented(jpm: dict[str, Any]) -> None:
     p = st["periods"][1]
     inc, bs = st["income_statement"], st["balance_sheet"]
     avg_ea = (bs["earning_assets"][0] + bs["earning_assets"][1]) / 2
-    assert inc["net_interest_income"][1] == pytest.approx(d["nim"][p] * avg_ea, rel=1e-4)
+    avg_loans_net = (bs["loans"][0] + bs["loans"][1]) / 2
+    ii = d["loan_yield"][p] * avg_loans_net + d["other_yield"][p] * (avg_ea - avg_loans_net)
+    assert inc["interest_income"][1] == pytest.approx(ii, rel=1e-4)
+    assert inc["net_interest_income"][1] == pytest.approx(
+        inc["interest_income"][1] - inc["interest_expense"][1], abs=0.05
+    )
+    # the NIM is an output of the yields and costs, not an input
+    assert "nim" not in d
+    assert st["ratios"]["nim"][1] == pytest.approx(inc["net_interest_income"][1] / avg_ea, rel=1e-3)
     assert inc["noninterest_expense"][1] == pytest.approx(
         d["efficiency_ratio"][p] * inc["revenue"][1], rel=1e-4
     )
@@ -109,10 +118,18 @@ def test_bull_above_base_above_bear(name: str) -> None:
 def test_cases_move_by_the_banks_own_history(jpm: dict[str, Any]) -> None:
     by = fc._drivers_by_case(jpm["assumptions"])
     p = jpm["schedules"]["base"]["periods"][0]
-    assert by["upside"]["nim"][p] > by["base"]["nim"][p] > by["downside"]["nim"][p]
+    assert by["upside"]["loan_yield"][p] > by["base"]["loan_yield"][p] > by["downside"]["loan_yield"][p]
+    assert by["upside"]["deposit_cost"][p] < by["base"]["deposit_cost"][p] < by["downside"]["deposit_cost"][p]
     assert by["upside"]["nco_rate"][p] < by["base"]["nco_rate"][p] < by["downside"]["nco_rate"][p]
-    note = next(a for a in jpm["assumptions"] if a["case"] == "upside" and a["driver"] == "nim")["rationale"]
-    assert "standard deviation of nim" in note
+    note = next(a for a in jpm["assumptions"] if a["case"] == "upside" and a["driver"] == "loan_yield")
+    assert "standard deviation of nim" in note["rationale"]
+
+
+@pytest.mark.parametrize("name", ["jpm_bank", "usb_bank"])
+def test_the_margin_is_ordered_in_every_year(name: str) -> None:
+    st = _model(name)["statements"]
+    up, base, down = (st[c]["ratios"]["nim"][1:] for c in ("upside", "base", "downside"))
+    assert all(u > b > d for u, b, d in zip(up, base, down, strict=True))
 
 
 def test_without_cet1_capital_is_not_available_never_guessed(jpm: dict[str, Any]) -> None:
@@ -177,7 +194,8 @@ def test_agent_uses_the_bank_template_for_a_bank_pack_and_reads_capital_input() 
     cap = _proposed(props, "schedules.bank_capital")
     assert cap["rwa"] == pytest.approx(470_000) and cap["cet1_ratio"] == pytest.approx(0.108)
     drivers = {a["driver"] for p in props if p.target_path == "assumptions[]" for a in p.proposed_value}
-    assert {"loan_growth", "nim", "efficiency_ratio", "nco_rate", "cet1_target"} <= drivers
+    assert {"loan_growth", "loan_yield", "deposit_cost", "efficiency_ratio", "cet1_target"} <= drivers
+    assert "nim" not in drivers  # USB reports the spread lines: the margin is built, not assumed
     assert not drivers & {"gross_margin", "ebit_margin", "dso", "capex_pct", "debt_rate"}
 
 
@@ -234,7 +252,8 @@ def test_slider_moves_a_bank_driver_and_keeps_the_fade() -> None:
 
     out = _model("usb_bank")
     keys = disc.available(out)
-    assert {"loan_growth", "nim", "efficiency_ratio"} <= keys and "growth_y1" not in keys
+    assert {"loan_growth", "loan_yield", "deposit_cost", "efficiency_ratio"} <= keys
+    assert "growth_y1" not in keys and "nim" not in keys
     periods = out["schedules"]["base"]["periods"]
     moved = fc.recalc(disc.write(out, "base", "loan_growth", 0.08))
     vals = fc._drivers_by_case(moved["assumptions"])["base"]["loan_growth"]
@@ -242,7 +261,8 @@ def test_slider_moves_a_bank_driver_and_keeps_the_fade() -> None:
     assert vals[periods[-1]] == pytest.approx(
         fc._drivers_by_case(out["assumptions"])["base"]["loan_growth"][periods[-1]]
     )
-    wider = fc.recalc(disc.write(out, "base", "nim", 0.035))
+    y0 = fc._drivers_by_case(out["assumptions"])["base"]["loan_yield"][periods[0]]
+    wider = fc.recalc(disc.write(out, "base", "loan_yield", y0 + 0.005))
     assert (
         wider["statements"]["base"]["income_statement"]["net_interest_income"][1]
         > out["statements"]["base"]["income_statement"]["net_interest_income"][1]
@@ -253,7 +273,8 @@ def test_sliders_shown_follow_the_template() -> None:
     from erw.engine import inputs_catalog as catalog
 
     bank = set(catalog.shown(_model("usb_bank")))
-    assert {"loan_growth", "deposit_growth", "nim", "efficiency_ratio", "nco_rate", "tax_rate"} <= bank
+    assert {"loan_growth", "deposit_growth", "loan_yield", "deposit_cost", "efficiency_ratio"} <= bank
+    assert {"nco_rate", "tax_rate"} <= bank and "nim" not in bank
     assert not bank & {"growth_y1", "gross_margin", "ebit_margin", "dso", "capex_pct", "debt_rate"}
     t = history_table(bank_facts(companyfacts("usb_bank")))
     base, rates = base_year(t), base_rates(t)
@@ -262,3 +283,73 @@ def test_sliders_shown_follow_the_template() -> None:
         {"schedules": {"base": base, "base_rates": rates}, "assumptions": fc.default_cases(base, rates)}
     )
     assert not set(catalog.shown(general)) & {"loan_growth", "nim", "efficiency_ratio", "nco_rate"}
+
+
+# ------------------------------------------------------------------ the spread build
+def test_the_base_year_spread_reproduces_reported_net_interest_income(usb: dict[str, Any]) -> None:
+    """Each yield and cost is the reported interest over the balance it is earned or paid on, so the base
+    year's own ratios rebuild its interest lines."""
+    st = usb["statements"]["base"]
+    inc, r = st["income_statement"], st["ratios"]
+    assert inc["interest_income"][0] - inc["interest_expense"][0] == pytest.approx(
+        inc["net_interest_income"][0], rel=0.01
+    )
+    rates = usb["schedules"]["base_rates"]
+    for k in ("loan_yield", "other_yield", "deposit_cost", "funding_cost", "nib_share"):
+        assert r[k][0] == pytest.approx(rates[k]["last"], rel=1e-3), k
+    # the first forecast year starts from the base year's level: no jump from how balances are averaged
+    assert r["nim"][1] == pytest.approx(r["nim"][0], abs=0.002)
+
+
+def test_without_interest_on_deposits_one_cost_of_funds_is_used_and_said() -> None:
+    out = _model("usb_bank", drop=("deposit_interest_expense",))
+    base = out["schedules"]["base"]
+    assert bm.spread_mode(base) == "funding"
+    drivers = set(fc._drivers_by_case(out["assumptions"])["base"])
+    assert {"loan_yield", "cost_of_funds"} <= drivers and not drivers & {
+        "deposit_cost",
+        "funding_cost",
+        "nim",
+    }
+    assert any("one cost of funds on all deposits and borrowings" in n for n in base["bank"]["notes"])
+    assert all(all(v) for v in out["statements"]["base"]["checks"].values())
+
+
+def test_without_interest_income_and_expense_the_margin_is_assumed_and_says_why() -> None:
+    out = _model("usb_bank", drop=("interest_income",))
+    base = out["schedules"]["base"]
+    assert bm.spread_mode(base) == ""
+    assert "nim" in fc._drivers_by_case(out["assumptions"])["base"]
+    note = next(n for n in base["bank"]["notes"] if "NIM x average earning assets" in n)
+    assert "interest income" in note
+
+
+def test_interest_lines_that_do_not_add_up_to_nii_are_not_used() -> None:
+    """A filing whose interest income less expense is not its net interest income (a tag on another basis)
+    must not drive the margin: the build falls back to NIM and names the mismatch."""
+    facts = bank_facts(companyfacts("usb_bank"))
+    t = history_table(facts)
+    end = t.fy_ends[-1]
+    t.flows["interest_income"][end] = t.flows["interest_income"][end] * 1.5
+    got = bm.spread_of(t)
+    assert got["mode"] == "" and "equals net interest income" in got["missing"][0]
+
+
+def test_a_filing_without_the_deposit_mix_prices_all_deposits() -> None:
+    out = _model("usb_bank", drop=("interest_bearing_deposits", "noninterest_bearing_deposits"))
+    base = out["schedules"]["base"]
+    assert bm.spread_mode(base) == "deposits" and not bm.has_mix(base)
+    assert "nib_share" not in fc._drivers_by_case(out["assumptions"])["base"]
+    assert any("deposit cost is on all deposits" in n for n in base["bank"]["notes"])
+
+
+def test_old_stage3_runs_recover_the_spread_lines_from_the_line_id() -> None:
+    facts = [
+        {k: v for k, v in f.items() if k != "model_key"} if str(f["line_item"]).startswith("co.") else f
+        for f in bank_facts(companyfacts("usb_bank"))
+    ]
+    t = history_table(facts)
+    end = t.fy_ends[-1]
+    assert t.flow("deposit_interest_expense", end) is not None
+    assert t.flow("loan_interest_income", end) is not None
+    assert t.stock("noninterest_bearing_deposits", end) is not None

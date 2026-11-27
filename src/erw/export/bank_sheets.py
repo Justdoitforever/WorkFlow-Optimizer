@@ -3,9 +3,11 @@ Capital sheets, plus a Bank valuation sheet (justified P/TBV against ROTCE and t
 
 Every forecast cell is a formula reading the Inputs sheet (blue cells: the case's drivers) and earlier
 lines, in the order of ``bank_model._year``, so the workbook recalculates when an input changes and agrees
-with the app. Base-year columns hold the reported Stage 3 figures (blue). Nothing is circular: the margin
-is earned on driver-set earning assets, and short-term borrowings fund whatever the other funding does
-not (excess funding is shown as excess liquidity).
+with the app. Base-year columns hold the reported Stage 3 figures (blue). Net interest income is the spread
+build (yields on loans and other earning assets less the cost of deposits and other funding) where the
+filing supports it, else NIM x earning assets. Nothing is circular: interest is earned on driver-set
+earning assets, borrowings are averaged with the year's funding need before its retained earnings, and
+short-term borrowings fund whatever the other funding does not (excess funding is excess liquidity).
 
 Layout on every sheet: column A the line label, B the base year, C onwards the forecast years.
 """
@@ -193,6 +195,20 @@ def add_bank_model(wb: Workbook, forecast: dict[str, Any], case: str = "base") -
         b0["deposits"],
         lambda c, p: f"={R('deposits', p)}*(1+{I('deposit_growth', c, 'BS')})",
     )
+    mode = bm.spread_mode(base)
+    if mode:
+        if bm.has_mix(base):
+            nib_f = lambda c, p: f"={I('nib_share', c, 'BS')}*{R('deposits', c)}"  # noqa: E731
+        else:
+            nib_f = lambda c, p: "=0"  # noqa: E731 - the cost is on all deposits
+        bk.line("BS", "nib_deposits", "  Noninterest-bearing deposits", open_bs["nib_deposits"], nib_f)
+        bk.line(
+            "BS",
+            "ib_deposits",
+            "  Interest-bearing deposits",
+            open_bs["ib_deposits"],
+            lambda c, p: f"={R('deposits', c)}-{R('nib_deposits', c)}",
+        )
     bk.line(
         "BS",
         "long_term_borrowings",
@@ -230,6 +246,17 @@ def add_bank_model(wb: Workbook, forecast: dict[str, Any], case: str = "base") -
             f"{R('other_liabilities', c)}+{R('preferred_stock', c)}+{R('common_equity', c)})"
         ),
     )
+    if mode:
+        bk.line(
+            "BS",
+            "st_borrowings_pre",
+            "Short-term borrowings before this year's retained earnings (for interest)",
+            None,
+            lambda c, p: (
+                f"=MAX({R('assets_pre', c)}-({R('deposits', c)}+{R('long_term_borrowings', c)}+"
+                f"{R('other_liabilities', c)}+{R('preferred_stock', c)}+{R('common_equity', p)}),0)"
+            ),
+        )
     bk.line(
         "BS",
         "short_term_borrowings",
@@ -291,13 +318,74 @@ def add_bank_model(wb: Workbook, forecast: dict[str, Any], case: str = "base") -
         None,
         lambda c, p: f"=({bk.ref('earning_assets', p, 'IS')}+{bk.ref('earning_assets', c, 'IS')})/2",
     )
-    bk.line(
-        "IS",
-        "net_interest_income",
-        "Net interest income (NIM x average earning assets)",
-        b0["net_interest_income"],
-        lambda c, p: f"={I('nim', c, 'IS')}*{R('avg_earning_assets', c)}",
-    )
+    if mode:
+        B = lambda k, c: bk.ref(k, c, "IS")  # noqa: E731 - a balance-sheet line
+        if bm.loan_split(base):
+            bk.line(
+                "IS",
+                "avg_loans_net",
+                "Average net loans",
+                None,
+                lambda c, p: f"=({B('loans', p)}+{B('loans', c)})/2",
+            )
+            bk.line(
+                "IS",
+                "loan_interest_income",
+                "  Interest on loans (loan yield x average net loans)",
+                b0.get("loan_interest_income"),
+                lambda c, p: f"={I('loan_yield', c, 'IS')}*{R('avg_loans_net', c)}",
+            )
+            ii_f = lambda c, p: (  # noqa: E731
+                f"={R('loan_interest_income', c)}+{I('other_yield', c, 'IS')}*"
+                f"({R('avg_earning_assets', c)}-{R('avg_loans_net', c)})"
+            )
+        else:
+            ii_f = lambda c, p: f"={I('asset_yield', c, 'IS')}*{R('avg_earning_assets', c)}"  # noqa: E731
+        bk.line("IS", "interest_income", "Interest income", b0.get("interest_income"), ii_f, total=True)
+        bk.line(
+            "IS",
+            "wholesale_funding",
+            "Average borrowings (long-term + short-term)",
+            None,
+            lambda c, p: (
+                f"=({B('long_term_borrowings', p)}+{B('long_term_borrowings', c)})/2+"
+                f"({B('short_term_borrowings', p)}+{B('st_borrowings_pre', c)})/2"
+            ),
+        )
+        if mode == "deposits":
+            bk.line(
+                "IS",
+                "deposit_interest_expense",
+                "  Interest on deposits (cost x average interest-bearing deposits)",
+                b0.get("deposit_interest_expense"),
+                lambda c, p: f"={I('deposit_cost', c, 'IS')}*({B('ib_deposits', p)}+{B('ib_deposits', c)})/2",
+            )
+            ie_f = lambda c, p: (  # noqa: E731
+                f"={R('deposit_interest_expense', c)}+"
+                f"{I('funding_cost', c, 'IS')}*{R('wholesale_funding', c)}"
+            )
+        else:
+            ie_f = lambda c, p: (  # noqa: E731
+                f"={I('cost_of_funds', c, 'IS')}*(({B('deposits', p)}+{B('deposits', c)})/2+"
+                f"{R('wholesale_funding', c)})"
+            )
+        bk.line("IS", "interest_expense", "Interest expense", b0.get("interest_expense"), ie_f, total=True)
+        bk.line(
+            "IS",
+            "net_interest_income",
+            "Net interest income",
+            b0["net_interest_income"],
+            lambda c, p: f"={R('interest_income', c)}-{R('interest_expense', c)}",
+            total=True,
+        )
+    else:
+        bk.line(
+            "IS",
+            "net_interest_income",
+            "Net interest income (NIM x average earning assets)",
+            b0["net_interest_income"],
+            lambda c, p: f"={I('nim', c, 'IS')}*{R('avg_earning_assets', c)}",
+        )
     fee_rows = []
     for x in fees:
         key = f"fee_line:{x['line_id']}"
@@ -556,12 +644,59 @@ def add_bank_model(wb: Workbook, forecast: dict[str, Any], case: str = "base") -
     def avg(key: str, c: str, p: str) -> str:
         return f"(({bk.ref(key, p, 'Capital')}+{bk.ref(key, c, 'Capital')})/2)"
 
+    def at(key: str, c: str) -> str:
+        return bk.ref(key, c, "Capital")
+
     ratio = [
         (
             "nim",
             "Net interest margin",
-            lambda c, p: f"={bk.ref('net_interest_income', c, 'Capital')}/{avg('earning_assets', c, p)}",
+            lambda c, p: f"={at('net_interest_income', c)}/{avg('earning_assets', c, p)}",
         ),
+    ]
+    if mode:
+        ratio.append(
+            (
+                "asset_yield",
+                "Yield on earning assets",
+                lambda c, p: f"={at('interest_income', c)}/{avg('earning_assets', c, p)}",
+            )
+        )
+        if bm.loan_split(base):
+            ratio.append(
+                (
+                    "loan_yield",
+                    "Yield on loans",
+                    lambda c, p: f"={at('loan_interest_income', c)}/{avg('loans', c, p)}",
+                )
+            )
+        if mode == "deposits":
+            ratio += [
+                (
+                    "deposit_cost",
+                    "Cost of interest-bearing deposits",
+                    lambda c, p: f"={at('deposit_interest_expense', c)}/{avg('ib_deposits', c, p)}",
+                ),
+                (
+                    "funding_cost",
+                    "Cost of borrowings and other funding",
+                    lambda c, p: (
+                        f"=({at('interest_expense', c)}-{at('deposit_interest_expense', c)})/"
+                        f"{at('wholesale_funding', c)}"
+                    ),
+                ),
+            ]
+        else:
+            ratio.append(
+                (
+                    "cost_of_funds",
+                    "Cost of funds (deposits and borrowings)",
+                    lambda c, p: (
+                        f"={at('interest_expense', c)}/({avg('deposits', c, p)}+{at('wholesale_funding', c)})"
+                    ),
+                )
+            )
+    ratio += [
         (
             "efficiency_ratio",
             "Efficiency ratio",
