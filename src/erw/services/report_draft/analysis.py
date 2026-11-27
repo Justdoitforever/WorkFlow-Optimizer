@@ -24,7 +24,7 @@ from erw.engine import non_gaap as ng
 from erw.services import scorecard as sc
 from erw.services.report_draft import text as tx
 from erw.services.report_draft.sources import Sources
-from erw.services.report_draft.writer import join_names, musd, pct, pts, short_quote
+from erw.services.report_draft.writer import join_names, money, musd, pct, pts, short_quote
 
 
 def _num(v: Any) -> float | None:
@@ -210,6 +210,9 @@ class StreetFig:
             return f"the median of {self.n} broker{'s' if self.n != 1 else ''} ({', '.join(self.names[:4])})"
         if self.kind == "guidance":
             return "company guidance"
+        if self.kind.endswith("consensus"):  # a data provider's export: "Bloomberg consensus (29 estimates)"
+            n = next((r.get("n_analysts") for r in self.rows if r.get("n_analysts")), None)
+            return f"{self.kind} ({int(n)} estimates)" if n else self.kind
         return f"consensus ({self.kind})"
 
     def docs(self) -> list[str]:
@@ -304,12 +307,67 @@ def basis_unstated(src: Sources, metric: str, year: str) -> bool:
 
 
 def broker_targets(src: Sources) -> dict[str, Any]:
+    """The uploaded brokers' own targets (a data provider's consensus target is not a broker: see
+    :func:`street_target`)."""
     from erw.engine.consensus import targets
 
-    tv = targets(src.data.broker_views, src.as_of)
+    views = [
+        v for v in src.data.broker_views or [] if isinstance(v, dict) and v.get("source_kind") != "aggregator"
+    ]
+    tv = targets(views, src.as_of)
     out = tv.summary()
     out["latest"] = tv.latest
     return out
+
+
+@dataclass
+class StreetTarget:
+    """A data provider's consensus price target (terminal or Capital IQ export), as the export gives it."""
+
+    source: str  # "Bloomberg consensus"
+    value: float
+    stat: str  # "mean" or "median"
+    low: float | None
+    high: float | None
+    n: int | None
+    ratings: dict[str, int]
+    date: str
+    doc_id: str
+
+    @property
+    def text(self) -> str:
+        rng = f", range {money(self.low)} to {money(self.high)}" if self.low and self.high else ""
+        n = f", {self.n} analysts" if self.n else ""
+        return f"{self.source} target {money(self.value)} ({self.stat}{rng}{n}; as of {self.date})"
+
+    @property
+    def ratings_text(self) -> str:
+        return ", ".join(f"{n} {k}" for k, n in self.ratings.items())
+
+
+def street_target(src: Sources) -> StreetTarget | None:
+    """The latest consensus target from a data provider's export (None when none is loaded)."""
+    views = [
+        v
+        for v in src.data.broker_views or []
+        if isinstance(v, dict) and v.get("source_kind") == "aggregator" and _num(v.get("price_target"))
+    ]
+    if not views:
+        return None
+    v = max(views, key=lambda x: str(x.get("report_date") or ""))
+    n = _num(v.get("n_analysts") or v.get("n"))
+    ratings = {str(k): int(x) for k, x in (v.get("ratings") or {}).items() if isinstance(x, int | float)}
+    return StreetTarget(
+        str(v.get("broker") or "consensus"),
+        float(v["price_target"]),
+        str(v.get("target_stat") or ("median" if v.get("median") == v.get("price_target") else "mean")),
+        _num(v.get("low") or v.get("price_target_low")),
+        _num(v.get("high") or v.get("price_target_high")),
+        int(n) if n else None,
+        ratings,
+        str(v.get("report_date") or ""),
+        str(v.get("doc_id") or ""),
+    )
 
 
 # ------------------------------------------------------------------ where we differ
@@ -476,6 +534,22 @@ def differences(src: Sources, f: Fin) -> list[Difference]:
             out.append(Difference("EPS", y, eps, s.median, eps / s.median - 1, "usd", s.who, drv, s.docs()))
     tgt = src.data.target
     bt = broker_targets(src)
+    st = street_target(src)
+    if tgt and not bt.get("median") and st:
+        out.append(
+            Difference(
+                "price target",
+                "12-month",
+                float(tgt),
+                st.value,
+                float(tgt) / st.value - 1,
+                "usd",
+                f"the {st.source} {st.stat} target" + (f" ({st.n} analysts)" if st.n else ""),
+                sc.price_target_label(src.data.valuation) or "the approved valuation",
+                [st.doc_id] if st.doc_id else [],
+                (5,),
+            )
+        )
     if tgt and bt.get("median"):
         label = sc.price_target_label(src.data.valuation) or "the approved valuation"
         docs = [
@@ -633,6 +707,7 @@ class Debate:
     bull: list[Quote]
     bear: list[Quote]
     ours: str = ""  # where the analyst's model stands, in words
+    kind: str = "quotes"  # "quotes" (broker sentences) or "spread" (the range of consensus estimates)
 
 
 def broker_sentences(src: Sources) -> list[Quote]:
@@ -725,7 +800,7 @@ def debates(src: Sources, limit: int = 4) -> list[Debate]:
     each sentence is put on the bull or bear side by its own words (else by the broker's rating)."""
     quotes = broker_sentences(src)
     if not quotes:
-        return []
+        return street_debates(src, min(limit, 3))
     found: list[Debate] = []
     used: set[str] = set()
     for topic, words in debate_topics(src):
@@ -749,3 +824,73 @@ def debates(src: Sources, limit: int = 4) -> list[Debate]:
     # the topics with both sides argued first, then the most discussed
     found.sort(key=lambda d: (-(bool(d.bull) and bool(d.bear)), -(len(d.bull) + len(d.bear))))
     return found[:limit]
+
+
+SPREAD_METRICS = ("revenue", "eps", "ebitda", "operating_income", "fcf")
+
+
+def street_debates(src: Sources, limit: int = 3) -> list[Debate]:
+    """Without broker notes, where a data provider's consensus (a terminal export) is widest apart: per
+    metric, the forecast year whose high and low estimates differ most against the mean. Each side is the
+    highest or lowest estimate as the export gives it; nothing is said about why (no broker text exists)."""
+    by_metric: dict[str, tuple[float, Debate]] = {}
+    rows = [
+        r
+        for r in street_rows(src)
+        if r.get("source_kind") == "aggregator"
+        and r.get("metric") in SPREAD_METRICS
+        and re.fullmatch(r"FY\d{4}", str(r.get("period") or ""))
+    ]
+    near = sorted({str(r["period"]) for r in rows})[:2]  # the export's FY1 and FY2: what the debate is about
+    for r in rows:
+        period = str(r.get("period") or "")
+        if period not in near:
+            continue
+        mid, lo, hi = _num(r.get("value")), _num(r.get("low")), _num(r.get("high"))
+        if mid is None or lo is None or hi is None or mid == 0 or hi <= lo:
+            continue
+        spread = (hi - lo) / abs(mid)
+        unit = str(r.get("unit") or "")
+        words = {
+            "revenue": "revenue",
+            "eps": "EPS",
+            "ebitda": "EBITDA",
+            "operating_income": "EBIT",
+            "fcf": "FCF",
+        }
+        name = words[str(r["metric"])]
+        if bs.is_sensitive(str(r["metric"])):
+            name = (
+                f"{bs.label(str(r.get('basis') or ''))} {name}"
+                if r.get("basis")
+                else f"{name} (basis not stated)"
+            )
+        n = r.get("n_analysts")
+        who = str(r.get("broker") or "consensus")
+        stat = str(r.get("stat") or "mean")
+        q_hi = Quote(
+            f"the highest estimate is {_fmt(hi, unit)}, {(hi / mid - 1):+.0%} against the {stat} of "
+            f"{_fmt(mid, unit)}" + (f" ({int(n)} estimates)" if n else ""),
+            who,
+            str(r.get("report_date") or ""),
+            str(r.get("doc_id") or ""),
+            None,
+        )
+        q_lo = Quote(
+            f"the lowest is {_fmt(lo, unit)}, {(lo / mid - 1):+.0%} against the {stat}",
+            who,
+            str(r.get("report_date") or ""),
+            str(r.get("doc_id") or ""),
+            None,
+        )
+        deb = Debate(
+            f"{period} {name}: the Street's estimates span {spread:.0%} of the {stat}",
+            [q_hi],
+            [q_lo],
+            kind="spread",
+        )
+        key = str(r["metric"])
+        if key not in by_metric or spread > by_metric[key][0]:
+            by_metric[key] = (spread, deb)
+    ranked = sorted(by_metric.values(), key=lambda x: -x[0])
+    return [d for _s, d in ranked[:limit]]

@@ -130,20 +130,27 @@ def _terminal_file(ticker: str, base: Path | None = None) -> Path:
     return (base or street_dir()) / f"terminal_{ticker.strip().upper()}.json"
 
 
-def import_terminal(ticker: str, data: bytes, filename: str, base: Path | None = None) -> dict[str, Any]:
-    """Parse a filled terminal-export template (Bloomberg / Capital IQ / FactSet) and keep it as this
-    company's snapshot (replaces the last one). Raises ValueError with the reasons when it is refused."""
+def import_terminal(
+    ticker: str, data: bytes, filename: str, base: Path | None = None, company: str = ""
+) -> dict[str, Any]:
+    """Parse a terminal export (the filled template, or a Bloomberg / Capital IQ / FactSet screen exported
+    as it is) and add it to this company's snapshot: each part the file holds (company data, consensus,
+    peers, multiple history) replaces that part, the others are kept from earlier files. Raises ValueError
+    with the reasons when it is refused (then nothing is stored)."""
     if not ticker:
         raise ValueError("This run has no ticker.")
-    parsed = terminal_export.parse(data, filename, ticker)
+    parsed = terminal_export.parse(data, filename, ticker, company)
     if parsed.get("errors"):
         raise ValueError(" ".join(parsed["errors"]))
     parsed["ticker"] = ticker.strip().upper()
+    snap = terminal_export.merge(load_terminal(ticker, base), parsed)
+    snap["ticker"] = parsed["ticker"]
     path = _terminal_file(ticker, base)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(parsed, indent=1, default=str), encoding="utf-8")
+    path.write_text(json.dumps(snap, indent=1, default=str), encoding="utf-8")
     clear_memo()
-    return parsed
+    snap["read_now"] = sorted(parsed.get("parts") or {})
+    return snap
 
 
 def load_terminal(ticker: str, base: Path | None = None) -> dict[str, Any] | None:
@@ -164,6 +171,47 @@ def remove_terminal(ticker: str, base: Path | None = None) -> bool:
         clear_memo()
         return True
     return False
+
+
+def quarter_lines(ticker: str, base: Path | None = None) -> list[dict[str, Any]]:
+    """The terminal export's quarterly consensus in the shape of the brokers' forecast lines
+    (``research_docs.forecast_lines``): one line per metric and basis, the export as its one "broker"
+    (flagged ``aggregator`` so it is named as a consensus, not a broker)."""
+    term = load_terminal(ticker, base)
+    if not term:
+        return []
+    part = (term.get("parts") or {}).get("consensus") or {}
+    label = f"{part.get('source') or term.get('source') or 'Terminal export'} consensus"
+    lines: dict[tuple[str, str], dict[str, Any]] = {}
+    for e in term.get("estimates") or []:
+        period = str(e.get("period") or "")
+        value = e.get("mean") if e.get("mean") is not None else e.get("median")
+        if not period.startswith("Q") or value is None:
+            continue
+        key = (str(e["metric"]), str(e.get("basis") or ""))
+        ln = lines.setdefault(
+            key,
+            {
+                "metric": key[0],
+                "label": e.get("label") or key[0],
+                "unit": e.get("unit") or "",
+                "basis": key[1],
+                "aggregator": True,
+                "brokers": {label: {}},
+                "sources": [
+                    {
+                        "broker": label,
+                        "doc_id": f"terminal:{part.get('filename') or term.get('filename')}",
+                        "doc_title": part.get("filename") or term.get("filename"),
+                        "report_date": part.get("as_of") or term.get("as_of"),
+                        "page": None,
+                        "kind": "aggregator",
+                    }
+                ],
+            },
+        )
+        ln["brokers"][label][period] = value
+    return list(lines.values())
 
 
 def load(
@@ -199,8 +247,10 @@ def load(
         data.rows += [r for r in rows if not r.get("peer")]
         data.peer_rows += [r for r in rows if r.get("peer")]
         data.views += list(term.get("views") or [])
-        what = f"{term.get('source')} export ({term.get('filename')}, as of {term.get('as_of')})"
-        data.sources.append(what)
+        files = term.get("files") or [term]
+        data.sources += [
+            f"{f.get('source')} export ({f.get('filename')}, as of {f.get('as_of')})" for f in files
+        ]
     if use_yahoo and street_yahoo.enabled():
         if cache_dir is None:
             from erw.config import settings

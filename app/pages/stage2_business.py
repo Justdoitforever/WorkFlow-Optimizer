@@ -24,7 +24,7 @@ from typing import Any
 import dash_bootstrap_components as dbc
 from dash import ALL, MATCH, ClientsideFunction, Input, Output, State, ctx, dcc, html, no_update
 
-from app.components import agent_panel, delta
+from app.components import agent_panel, delta, terminal_panel
 from app.components.industry_fit import fit_card
 from app.components.stage_panel import gate_view, inputs_card, pid
 from app.services import workflow
@@ -781,6 +781,13 @@ def work_area() -> html.Div:
             # peer rows (as a difference, so nothing is sent when nothing changed) until they are in.
             dcc.Interval(id=sid("peer-poll"), interval=POLL_MS, disabled=True),
             html.Div(id=sid("sections-peers"), children=render_sections({}, [])[:1]),
+            terminal_panel.panel(
+                "s2",
+                "Peers' forward multiples and growth",
+                "Optional: export the peers' forward P/E, EV/EBITDA, EV/Sales, P/B, growth and margins from "
+                "Bloomberg RV <GO>, Capital IQ Comparable Companies or FactSet Comps, and upload it here. "
+                "SEC filings give trailing figures only; these feed the Stage 5 comps.",
+            ),
             research_inputs(),
             html.Div(id=sid("sections"), children=render_sections({}, [])[1:]),
         ],

@@ -383,6 +383,12 @@ def load_context(ticker: str, run_id: str | None) -> dict[str, Any]:
             out["quarter_lines"] = research_docs.forecast_lines(run_id)
         except Exception as exc:  # noqa: BLE001 - reported: the quarterly comparison says it could not be read
             out["quarter_lines_error"] = f"{type(exc).__name__}: {exc}"
+        try:  # a terminal export's quarterly consensus, named as such (not as a broker)
+            from erw.services import street as street_svc
+
+            out["quarter_lines"] = [*(out.get("quarter_lines") or []), *street_svc.quarter_lines(ticker)]
+        except Exception as exc:  # noqa: BLE001 - reported like the brokers' lines
+            out["quarter_lines_error"] = f"{type(exc).__name__}: {exc}"
     if run_id:
         try:
             from erw.db.session import get_sessionmaker

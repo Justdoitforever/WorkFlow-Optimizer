@@ -31,7 +31,7 @@ from typing import Any
 import dash_bootstrap_components as dbc
 from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html, no_update
 
-from app.components import street_chip
+from app.components import street_chip, terminal_panel
 from app.components import valuation_charts as charts
 from app.components.stage_panel import pid
 from app.services import session_factory, workflow
@@ -1810,31 +1810,14 @@ def target_panel() -> html.Div:
         [
             dcc.Store(id=f"{P}-method-store"),
             dcc.Store(id=f"{P}-peer-set"),
-            html.Div(
-                [
-                    dcc.Upload(
-                        html.Span(
-                            [html.I(className="bi bi-upload"), "Import terminal export"],
-                            className="erw-street-chip",
-                            title="The filled template (Bloomberg, Capital IQ or FactSet): consensus, peers, "
-                            "multiple history, beta, ratings. Checked, then kept on this computer only.",
-                        ),
-                        id=f"{P}-term-upload",
-                        accept=".xlsx,.xlsm",
-                        multiple=False,
-                    ),
-                    html.Span(
-                        [html.I(className="bi bi-download"), "Template"],
-                        id=f"{P}-term-template",
-                        n_clicks=0,
-                        className="erw-street-chip",
-                        role="button",
-                        title="Excel template: the Bloomberg / Capital IQ / FactSet field for each column",
-                    ),
-                    dcc.Download(id=f"{P}-term-dl"),
-                    html.Small(id=f"{P}-term-status", className="erw-muted"),
-                ],
-                className="d-flex gap-2 align-items-center flex-wrap mb-2",
+            terminal_panel.panel(
+                "s5",
+                "Street data (consensus, peers, history)",
+                "Forward consensus (FY1-FY3, quarters), the Street target and ratings, peers' forward "
+                "multiples and the stock's multiple history from Bloomberg, Capital IQ or FactSet. They feed "
+                "the peer comps and target multiple here, the Street chips, the estimate-changes table "
+                "and the "
+                "Stage 6 market view.",
             ),
             html.Div(id=f"{P}-method-view", className="mb-2"),
             dbc.Row(
@@ -2905,37 +2888,11 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     street_chip.register_import(app, P)
 
     @app.callback(
-        Output(f"{P}-term-status", "children"),
         Output(f"{P}-street-ver", "data", allow_duplicate=True),
-        Input(f"{P}-term-upload", "contents"),
-        Input("research-run", "value"),
-        State(f"{P}-term-upload", "filename"),
+        Input({"type": "term-ver", "where": "s5"}, "data"),
         State(f"{P}-street-ver", "data"),
-        prevent_initial_call="initial_duplicate",
-    )
-    def _terminal(contents, run_id, filename, ver):  # type: ignore[no-untyped-def]
-        import base64
-
-        from erw.services import street
-
-        ticker = street_chip._run_ticker(run_id)
-        if ctx.triggered_id != f"{P}-term-upload" or not contents:
-            return terminal_status(street.load_terminal(ticker) if ticker else None), no_update
-        try:
-            data = base64.b64decode(contents.split(",", 1)[1])
-            snap = street.import_terminal(ticker, data, filename or "export.xlsx")
-        except Exception as e:  # noqa: BLE001 - a bad file is reported, never raised into the page
-            return f"Not imported ({filename}): {e}", no_update
-        return terminal_status(snap) + " Change any input or press Calculate to use it.", (ver or 0) + 1
-
-    @app.callback(
-        Output(f"{P}-term-dl", "data"),
-        Input(f"{P}-term-template", "n_clicks"),
         prevent_initial_call=True,
     )
-    def _template(n):  # type: ignore[no-untyped-def]
-        from erw.ingest.terminal_export import make_template
-
-        if not n:
-            return no_update
-        return dcc.send_bytes(make_template(), "terminal_export_template.xlsx")
+    def _terminal(term_ver, ver):  # type: ignore[no-untyped-def]
+        """A terminal export was imported: recompute with the new market data."""
+        return (ver or 0) + 1 if term_ver else no_update

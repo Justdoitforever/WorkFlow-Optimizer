@@ -72,12 +72,15 @@ class QStreet:
     brokers: list[str]
     docs: list[str]
     as_of: str  # the latest report date among them
+    aggregator: bool = False  # a data provider's consensus (terminal export), not brokers' notes
 
     @property
     def who(self) -> str:
         """ "3 brokers: A, B and C; as of 2026-10-12" (for inside parentheses)."""
         names = ", ".join(self.brokers[:4])
         dated = f"; as of {self.as_of}" if self.as_of else ""
+        if self.aggregator:
+            return f"{names}{dated}"
         return f"median of {self.n} broker{'s' if self.n != 1 else ''}: {names}{dated}"
 
     @property
@@ -94,9 +97,22 @@ def street_q(lines: list[dict[str, Any]], metric: str, quarter: str) -> list[QSt
     is not basis-sensitive (revenue, ARR) is one entry whatever its lines' labels."""
     sensitive = bs.is_sensitive(metric)
     groups: dict[str, dict[str, tuple[float, dict[str, Any]]]] = {}
+    has_brokers = any(
+        isinstance(ln, dict)
+        and ln.get("metric") == metric
+        and not ln.get("aggregator")
+        and any(
+            _f((p or {}).get(quarter)) is not None
+            for p in (ln.get("brokers") or {}).values()
+            if isinstance(p, dict)
+        )
+        for ln in lines or []
+    )
     for ln in lines or []:
         if not isinstance(ln, dict) or ln.get("metric") != metric:
             continue
+        if ln.get("aggregator") and has_brokers:
+            continue  # brokers' own figures first; the consensus export only where none exist
         basis = str(ln.get("basis") or bs.UNKNOWN) if sensitive else bs.UNKNOWN
         src = {str(s.get("broker")): s for s in ln.get("sources") or [] if isinstance(s, dict)}
         for broker, periods in (ln.get("brokers") or {}).items():
@@ -121,6 +137,7 @@ def street_q(lines: list[dict[str, Any]], metric: str, quarter: str) -> list[QSt
                 sorted(by),
                 docs,
                 max((str(s.get("report_date") or "") for _, s in by.values()), default=""),
+                all(s.get("kind") == "aggregator" for _, s in by.values()),
             )
         )
     order = {bs.GAAP: 0, bs.NON_GAAP: 1, bs.UNKNOWN: 2}

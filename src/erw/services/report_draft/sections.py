@@ -30,6 +30,7 @@ from erw.services.report_draft.analysis import (
     earnings_compare,
     non_gaap_only,
     street,
+    street_target,
 )
 from erw.services.report_draft.catalysts import Catalyst
 from erw.services.report_draft.esg import Esg
@@ -690,13 +691,30 @@ def debates_section(c: Ctx) -> Writer:
     if not c.debates:
         w.raw(
             "_No debate could be drafted: the uploaded broker reports have no sentences about this "
-            "company's drivers and KPIs with a view for or against. Add broker reports, or write the "
-            "debates by hand._"
+            "company's drivers and KPIs with a view for or against, and no terminal export gives the range "
+            "of the Street's estimates. Add broker reports or a consensus export (Stage 5, Street data), or "
+            "write the debates by hand._"
         )
         return w
     for i, deb in enumerate(c.debates, start=1):
         w.lead(f"Debate {i}: {deb.topic}")
         w.end()
+        if deb.kind == "spread":
+            # numbers from a consensus export: no broker says why, so the sides are the range itself
+            for side, qs in (("Bull end", deb.bull), ("Bear end", deb.bear)):
+                for q in qs:
+                    w.bullet(f"{side}: {q.text} ({q.broker}, as of {q.date})", CONSENSUS, docs=[q.doc_ref])
+            stance = _stance(c, deb)
+            if stance:
+                w.say(stance, JUDGMENT, c.r(4))
+            w.say(
+                "The export gives the range, not the reasons: read the high and low brokers' notes for the "
+                "arguments",
+                FACT,
+                c.r(4),
+            )
+            w.end()
+            continue
         if deb.bull:
             for q in deb.bull:
                 w.bullet(f"Bull case ({q.cite}): “{q.text}”", FACT, docs=[q.doc_ref])
@@ -1402,6 +1420,18 @@ def valuation(c: Ctx) -> Writer:
                 JUDGMENT,
                 c.r(5),
                 docs=docs,
+            )
+    st = street_target(c.src)
+    if st:
+        line = f"The {st.text}"
+        if st.ratings:
+            line += f"; ratings {st.ratings_text}"
+        w.say(line, CONSENSUS, c.r(5), docs=[st.doc_id] if st.doc_id else None)
+        if c.target and not bt.get("n"):
+            w.say(
+                f"Our target is {pct(c.target / st.value - 1, 0, sign=True)} against that {st.stat}",
+                JUDGMENT,
+                c.r(5),
             )
     up = _upside(c)
     sug = suggested_rating(c.framing, up)

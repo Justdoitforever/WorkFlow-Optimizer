@@ -158,11 +158,21 @@ def clean(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             match = [b for tv, b in tagged.get(key, []) if _same(tv, v)]
             if match:
                 continue  # the same figure is on a labelled line of this document: that line stands
-            if is_sensitive(metric) and not any_adjusted and not r.get("peer"):
+            if (
+                is_sensitive(metric)
+                and not any_adjusted
+                and not r.get("peer")
+                and not r.get("basis_unstated")
+            ):
                 r["basis"] = GAAP
                 r["basis_note"] = (
                     "No source for this company labels any figure adjusted or non-GAAP, so this "
                     "unlabelled figure is read as reported (GAAP)."
+                )
+            elif is_sensitive(metric) and r.get("basis_unstated"):
+                r["basis_note"] = (
+                    "The export does not say whether this is GAAP or adjusted (terminals quote adjusted "
+                    "figures by default): left out of like-for-like comparisons until the Basis is filled in."
                 )
             elif is_sensitive(metric):
                 r["basis_note"] = (

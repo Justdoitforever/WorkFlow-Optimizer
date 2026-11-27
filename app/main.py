@@ -10,7 +10,15 @@ import dash_bootstrap_components as dbc
 from dash import Dash, Input, Output, ctx, dcc, html
 
 from app import version
-from app.components import agent_dropdown, doc_store, inherited_view, plan_view, table_editor, version_diff
+from app.components import (
+    agent_dropdown,
+    doc_store,
+    inherited_view,
+    plan_view,
+    table_editor,
+    terminal_panel,
+    version_diff,
+)
 from app.registry import TABS
 from erw.config import settings
 
@@ -130,6 +138,7 @@ def create_app() -> Dash:
     table_editor.register_callbacks(app)  # "Edit as tables" in every stage panel
     version_diff.register_callbacks(app)  # "Compare versions" in every stage panel
     plan_view.register_callbacks(app)  # the brief's key questions at the top of stages 2-6
+    terminal_panel.register_callbacks(app)  # terminal-export upload slots (Stages 2 and 5)
     return app
 
 

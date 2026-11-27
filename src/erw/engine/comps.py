@@ -31,6 +31,7 @@ MULTIPLE_COLS: dict[str, tuple[str, str, str]] = {
     "ev_sales": ("ev_sales_ntm", "revenue_growth", "Revenue growth FY1 to FY2"),
     "ev_fcf": ("ev_fcf_ntm", "revenue_growth", "Revenue growth FY1 to FY2"),
     "p_b": ("p_b", "roe", "Return on equity"),
+    "p_tbv": ("p_tbv", "rotce", "Return on tangible common equity"),
     "p_ffo": ("p_ffo_ntm", "revenue_growth", "Revenue growth FY1 to FY2"),
 }
 
@@ -134,7 +135,11 @@ def build(
         t = str(p.get("ticker") or "").upper()
         if t:
             by_t[t] = {**p, "ticker": t, "sources": [p.get("source", "SEC")]}
-    label = f"{term.get('source')} as of {term.get('as_of')}" if term else ""
+    label = (
+        (term.get("labels") or {}).get("peers") or f"{term.get('source')} as of {term.get('as_of')}"
+        if term
+        else ""
+    )
     for p in term.get("peers") or []:
         t = str(p.get("ticker") or "").upper().split()[0]
         if not t or t == ticker.upper():
@@ -217,7 +222,7 @@ def build(
             if trailing_used
             else ""
         ),
-        "as_of": term.get("as_of", ""),
+        "as_of": ((term.get("parts") or {}).get("peers") or {}).get("as_of") or term.get("as_of", ""),
     }
 
 
@@ -231,6 +236,11 @@ def bands(terminal: dict[str, Any] | None, ticker: str) -> dict[str, Any]:
                 **b,
                 "dates": s["dates"],
                 "values": s["values"],
-                "source": f"{terminal.get('source')} as of {terminal.get('as_of')}" if terminal else "",
+                "source": (
+                    ((terminal or {}).get("labels") or {}).get("history")
+                    or f"{terminal.get('source')} as of {terminal.get('as_of')}"
+                    if terminal
+                    else ""
+                ),
             }
     return out

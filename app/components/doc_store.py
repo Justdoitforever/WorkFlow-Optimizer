@@ -122,23 +122,38 @@ def looks_like_consensus(grids: dict[str, list[list[str]]]) -> bool:
     return len(found) >= 3
 
 
-def route_sheet(ticker: str, data: bytes, name: str) -> str:
+def route_sheet(ticker: str, data: bytes, name: str, company: str = "") -> str:
     """Send a spreadsheet to the importer it belongs to. Returns what it was imported as ("" when it is
-    not a consensus or terminal export: then it is stored as a document, and Stage 3 reads its tables)."""
+    not a consensus or terminal export: then it is stored as a document, and Stage 3 reads its tables).
+    A file that is a terminal export but is refused returns "!<why>" (shown, nothing imported)."""
     from erw.ingest import doc_formats
+    from erw.ingest import terminal_export as te
+    from erw.ingest import terminal_tables as tt
     from erw.services import street
 
     if not ticker:
         return ""
     grids = doc_formats.sheets_of(data, name)
     sheets = {k.lower().replace(" ", "").replace("_", "") for k in grids}
-    if "company" in sheets and sheets & {"consensus", "peers", "multiplehistory"}:
-        try:  # the filled terminal-export template (Bloomberg / Capital IQ / FactSet)
-            snap = street.import_terminal(ticker, data, name)
-            return f"a terminal export ({snap.get('label') or 'consensus'}) for the Stage 5 Street chips"
-        except ValueError:
-            pass
-    if not looks_like_consensus(grids):  # a model or your own export: stored as a document
+    template = "company" in sheets and bool(sheets & {"consensus", "peers", "multiplehistory"})
+    # a comps screen exported on its own (every sheet a peer table): a model with a comps tab stays a
+    # document, so Stage 3 still offers its statements
+    filled = [rows for rows in grids.values() if any(any(c not in (None, "") for c in r) for r in rows)]
+    peer_sheets = [rows for rows in filled if len(tt.read_peers([list(r) for r in rows]).peers) >= 2]
+    peer_table = bool(peer_sheets) and len(peer_sheets) == len(filled)
+    consensus = looks_like_consensus(grids)
+    source = te._source({}, [(k, [list(r) for r in v]) for k, v in grids.items()], name)
+    if template or peer_table or (consensus and source in ("Bloomberg", "FactSet")):
+        try:  # the template, a comps screen, or a Bloomberg / FactSet consensus page
+            snap = street.import_terminal(ticker, data, name, company=company)
+        except ValueError as e:
+            return f"!{e}"
+        parts = ", ".join(snap.get("read_now") or [])
+        return (
+            f"a {snap.get('source') or 'terminal'} export ({parts}) for Stage 5 comps, the Street chips and "
+            "Stage 6; see Stage 5 for what was read and what is missing"
+        )
+    if not consensus:  # a model or your own export: stored as a document
         return ""
     try:
         from erw.ingest import street_ciq
@@ -175,7 +190,9 @@ def add_one(
     company, ticker, identity = context or _context(run_id)
     try:
         kind = kind_of(name, data)
-        routed = route_sheet(ticker, data, name) if kind == "sheet" else ""
+        routed = route_sheet(ticker, data, name, company) if kind == "sheet" else ""
+        refused = routed[1:] if routed.startswith("!") else ""
+        routed = "" if refused else routed
         rec = docs.add_document(
             run_id, name, data, company=company, ticker=ticker, stage=stage, identity=identity
         )
@@ -192,6 +209,8 @@ def add_one(
     line = f"{name}: {docs.summary(rec)}"
     if rec.get("routed"):
         line += f"; imported as {rec['routed']}"
+    elif kind == "sheet" and refused:
+        line += f"; a terminal export, but not imported: {refused.rstrip('.')}. Nothing from it was stored"
     elif kind == "sheet":
         line += "; its tables are offered in Stage 3 (Import financials, from documents)"
     state, why = docs.status(rec)

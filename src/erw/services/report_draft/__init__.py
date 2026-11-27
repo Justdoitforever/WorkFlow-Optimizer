@@ -24,11 +24,13 @@ It must not add facts or numbers (the report checks compare every number with th
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from erw.domain.stages.stage6_templates import ReportTemplate, substantive
+from erw.engine import basis as bs
 from erw.services.report_draft import analysis, catalysts, esg, risks, sections
 from erw.services.report_draft.sources import Sources, load
 from erw.services.report_draft.writer import Refs, Writer, money, pct
@@ -255,20 +257,59 @@ def _market_view(c: sections.Ctx) -> str:
 
     parts = []
     f = c.f
-    if f.fc_years:
-        s = analysis.street(c.src, "revenue", f.fc_years[0])
+    # the model's first forecast year; without a model, the Street's first full fiscal year
+    street_years = sorted(
+        {
+            str(r.get("period"))
+            for r in analysis.street_rows(c.src)
+            if re.fullmatch(r"FY\d{4}", str(r.get("period") or ""))
+        }
+    )
+    year = f.fc_years[0] if f.fc_years else (street_years[0] if street_years else "")
+    if year:
+        s = analysis.street(c.src, "revenue", year)
         if s:
-            parts.append(f"{f.fc_years[0]} revenue: {s.who} at {analysis._fmt(s.median, 'usd_m')}")
+            parts.append(f"{year} revenue: {s.who} at {analysis._fmt(s.median, 'usd_m')}")
+        eps = _street_eps(c, year)
+        if eps:
+            parts.append(eps)
     bt = analysis.broker_targets(c.src)
     if bt.get("n"):
         parts.append(
             f"broker targets: median {money(bt['median'])} (range {money(bt['low'])} to "
-            f"{money(bt['high'])}, {bt['n']} brokers)"
+            f"{money(bt['high'])}, {bt['n']} broker{'s' if bt['n'] != 1 else ''})"
         )
+    st = analysis.street_target(c.src)
+    if st:
+        parts.append(st.text + (f", ratings {st.ratings_text}" if st.ratings else ""))
     g = sc.reverse_dcf_first_year_growth(c.d.valuation)
     if g is not None:
         parts.append(f"the share price implies {pct(g)} first-year revenue growth (reverse DCF)")
     return ("Market expectations: " + "; ".join(parts) + ".") if parts else ""
+
+
+def _street_eps(c: sections.Ctx, year: str) -> str:
+    """The Street's EPS for ``year`` with its basis named: non-GAAP first (the Street's usual headline),
+    then GAAP, then a figure whose basis is not stated (said so)."""
+    for basis in (bs.NON_GAAP, bs.GAAP, bs.UNKNOWN):
+        rows = [
+            r for r in analysis.street_rows(c.src) if r.get("metric") == "eps" and r.get("basis") == basis
+        ]
+        if not rows:
+            continue
+        s = analysis.street(c.src, "eps", year, basis=basis) if basis else None
+        if s is None and basis == bs.UNKNOWN:
+            fy = analysis._fy(year)
+            vals = [
+                r for r in rows if str(r.get("period")) == fy and analysis._num(r.get("value")) is not None
+            ]
+            if not vals:
+                continue
+            r = vals[0]
+            return f"{year} EPS (basis not stated): {r.get('broker')} at {money(float(r['value']))}"
+        if s:
+            return f"{year} {bs.label(basis)} EPS: {s.who} at {money(s.median)}"
+    return ""
 
 
 def _rewrite(body: str, claims: list[dict[str, Any]], title: str) -> tuple[str, list[dict[str, Any]]]:
