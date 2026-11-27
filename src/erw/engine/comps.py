@@ -110,7 +110,23 @@ def company_x(forecast: dict[str, Any]) -> dict[str, float | None]:
     roe = None
     if len(s["net_income"]) > 1 and s["net_income"][1] is not None and s["equity"][0]:
         roe = s["net_income"][1] / s["equity"][0]
-    return {"revenue_growth": g(s["revenue"]), "eps_growth": g(s["eps"]), "roe": roe}
+    return {
+        "revenue_growth": g(s["revenue"]),
+        "eps_growth": g(s["eps"]),
+        "roe": roe,
+        "rotce": _rotce(forecast),
+    }
+
+
+def _rotce(forecast: dict[str, Any]) -> float | None:
+    """The first forecast year's ROTCE of a bank-template model (``statements.base.ratios.rotce``, index 0
+    the reported year). None for any other model: never ROE in its place."""
+    st = ((forecast or {}).get("statements") or {}).get("base") or {}
+    if st.get("template") != "bank":
+        return None
+    vals = (st.get("ratios") or {}).get("rotce") or []
+    v = vals[1] if len(vals) > 1 else None
+    return float(v) if isinstance(v, int | float) and not isinstance(v, bool) else None
 
 
 def build(

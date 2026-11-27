@@ -386,3 +386,14 @@ def test_document_drop_keeps_a_model_with_a_comps_tab_as_a_document(tmp_path, mo
     }
     assert doc_store.route_sheet("ADBE", xlsx(model), "adbe_model.xlsx") == ""
     assert street.load_terminal("ADBE", tmp_path) is None
+
+
+def test_company_rotce_only_from_a_bank_model():
+    bank = {
+        "statements": {
+            "base": {"template": "bank", "periods": ["FY2025A", "FY2026E"], "ratios": {"rotce": [0.2, 0.19]}}
+        }
+    }
+    assert cp._rotce(bank) == 0.19
+    other = {"statements": {"base": {"periods": ["FY2025A", "FY2026E"], "ratios": {"rotce": [0.2, 0.19]}}}}
+    assert cp._rotce(other) is None and cp._rotce({}) is None
