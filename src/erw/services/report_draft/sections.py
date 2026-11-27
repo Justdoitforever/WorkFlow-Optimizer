@@ -1954,7 +1954,8 @@ def esg(c: Ctx) -> Writer:
     rows = [["Factor", "Pillar", "Material for the industry", "What the filings show"]]
     for x in gov[:4] + pay[-2:] + own[:1] + by.get("environmental", [])[:2] + by.get("social", [])[:2]:
         pillar_name = {"environmental": "E", "social": "S"}.get(x.pillar, "G")
-        rows.append([x.name or x.label, pillar_name, "Yes" if x.material else "No", short_quote(x.text, 18)])
+        fy = re.sub(r"\b[Ff]iscal (?:[Yy]ear )?20(\d{2})\b", r"FY\1", x.text)  # the report's year style
+        rows.append([x.name or x.label, pillar_name, "Yes" if x.material else "No", short_quote(fy, 18)])
     if len(rows) >= 4:
         w.table(
             rows,

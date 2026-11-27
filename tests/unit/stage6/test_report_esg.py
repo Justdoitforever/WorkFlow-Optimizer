@@ -137,3 +137,11 @@ def test_without_stage2_facts_or_edgar_the_section_says_what_is_missing():
     sec = next(s for s in d.sections if s.topic == "esg")
     assert "could not be used" in sec.body
     assert not [c for c in sec.claims if c["claim_type"] == ClaimType.REPORTED_FACT.value]
+
+
+def test_years_are_written_one_way_in_text_and_scorecard():
+    turnover = item(
+        "Employee turnover", "S", "human_capital_turnover", "During fiscal year 2025, turnover was 7%."
+    )
+    body = next(s for s in draft(with_esg([*ITEMS, turnover])).sections if s.topic == "esg").body
+    assert "FY25" in body and "fiscal year 2025" not in body
