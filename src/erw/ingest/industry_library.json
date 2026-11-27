@@ -1,10 +1,30 @@
 {
   "version": 1,
-  "about": "The industry library: one module per industry or business model. id and label; forecast_template (optional Stage 4 template for the industry, e.g. bank; absent = the general three-statement model); sic (SEC SIC code prefixes, longest prefix wins); segment_words (words that name a business of this kind in a segment's name or description, for matching a module to each segment); measures (what brokers model: key, label, wordings, unit usd_m | usd | pct | count | x, kind stock | flow | rate, optional breakdown_of); pack (Stage 2 methodology: revenue and cost drivers, KPIs, external factors, sample peers; null when not written yet). families: the KPI vocabulary (key, label, regex pattern on the normalised label, industries = module ids or 'any'). Read through erw.ingest.industry_library; add an industry by adding a module here, not code. Design: docs/design/company-first-industry-fit.md.",
+  "about": "The industry library: one module per industry or business model. id and label; forecast_template (optional Stage 4 template for the industry, e.g. bank; absent = the general three-statement model); sic (SEC SIC code prefixes, longest prefix wins); segment_words (words that name a business of this kind in a segment's name or description, for matching a module to each segment); measures (what brokers model: key, label, wordings, unit usd_m | usd | pct | count | x, kind stock | flow | rate, optional breakdown_of); pack (Stage 2 methodology: revenue and cost drivers, KPIs, external factors, sample peers; null when not written yet). families: the KPI vocabulary (key, label, regex pattern on the normalised label, industries = module ids or 'any'). esg_topics: the ESG and governance topics (pillar E, S or G, label, regex words that find the topic in a 10-K); each module's esg_material lists the topics material to that industry, with why (board, pay and ownership governance is material everywhere; generic is the fallback). Read through erw.ingest.industry_library; add an industry by adding a module here, not code. Design: docs/design/company-first-industry-fit.md.",
+  "esg_topics": {
+    "ghg_emissions": {"pillar": "E", "label": "Greenhouse gas emissions", "words": ["greenhouse gas", "GHG", "emissions", "carbon", "net[- ]zero", "climate change"]},
+    "energy_management": {"pillar": "E", "label": "Energy use", "words": ["energy consumption", "energy use", "energy efficien", "renewable energy", "power consumption", "data centers? (?:energy|power)"]},
+    "physical_climate_risk": {"pillar": "E", "label": "Physical climate risk", "words": ["extreme weather", "hurricane", "wildfire", "flood", "natural disaster", "catastroph", "climate-related"]},
+    "water_waste": {"pillar": "E", "label": "Water and waste", "words": ["water", "waste", "hazardous", "pollut", "spill", "recycl"]},
+    "product_footprint": {"pillar": "E", "label": "Products' environmental footprint", "words": ["fuel economy", "vehicle emissions", "electric vehicle", "packaging", "plastic", "recycl"]},
+    "financed_emissions": {"pillar": "E", "label": "Climate risk in lending and investing", "words": ["climate", "transition risk", "financed emissions", "carbon", "environmental, social"]},
+    "data_privacy_security": {"pillar": "S", "label": "Data privacy and security", "words": ["privacy", "personal data", "personal information", "data protection", "cybersecurity", "security breach", "cyber-?attack"]},
+    "human_capital": {"pillar": "S", "label": "Human capital", "words": ["employees", "talent", "workforce", "attrition", "turnover", "retention"]},
+    "labor_safety": {"pillar": "S", "label": "Employee health and safety", "words": ["workplace safety", "health and safety", "injur", "OSHA", "fatalit"]},
+    "product_safety_quality": {"pillar": "S", "label": "Product safety and quality", "words": ["product safety", "recall", "product liability", "quality", "food safety", "patient safety", "contaminat"]},
+    "access_affordability": {"pillar": "S", "label": "Access and affordability", "words": ["pricing pressure", "drug pricing", "affordab", "access to", "price controls", "reimbursement"]},
+    "supply_chain_standards": {"pillar": "S", "label": "Supply chain labor and sourcing", "words": ["supplier", "supply chain", "forced labor", "human rights", "conflict minerals", "sourcing"]},
+    "customer_conduct": {"pillar": "S", "label": "Customer treatment and conduct", "words": ["consumer protection", "fair lending", "sales practices", "conduct", "mis-?selling", "fiduciary", "UDAAP", "customer complaints"]},
+    "content_responsibility": {"pillar": "S", "label": "Content and platform responsibility", "words": ["content moderation", "harmful content", "misinformation", "child safety", "user safety"]},
+    "systemic_risk": {"pillar": "G", "label": "Capital strength and systemic risk", "words": ["capital requirements", "stress test", "systemic", "liquidity", "resolution plan", "Basel"]},
+    "business_ethics": {"pillar": "G", "label": "Business ethics and compliance", "words": ["bribery", "corruption", "FCPA", "anti-money laundering", "sanctions", "AML", "ethics"]},
+    "competitive_behavior": {"pillar": "G", "label": "Competition law", "words": ["antitrust", "competition law", "anti-competitive", "Digital Markets Act", "monopol"]}
+  },
   "modules": [
     {
       "id": "banks",
       "label": "Banks",
+      "esg_material": [{"topic": "data_privacy_security", "why": "banks hold customers' financial data and payment access"}, {"topic": "customer_conduct", "why": "fines and remediation for sales practices and fair-lending failures hit earnings and the franchise"}, {"topic": "systemic_risk", "why": "capital and liquidity rules set how much a bank can lend and return to shareholders"}, {"topic": "financed_emissions", "why": "the climate exposure of the loan book is a credit and regulatory risk"}, {"topic": "business_ethics", "why": "money-laundering and sanctions failures bring large fines and consent orders"}, {"topic": "human_capital", "why": "compensation is the largest cost and talent drives fee businesses"}],
       "forecast_template": "bank",
       "sic": ["6021", "6022", "6029", "6035", "6036", "6081", "6082", "6111", "6141", "6153", "6159", "6162", "6172", "6199", "6712"],
       "segment_words": ["bank", "banking", "lending", "loans", "deposits", "credit card", "card services", "mortgage", "wealth management", "asset management", "consumer lending", "commercial banking", "investment banking", "treasury services"],
@@ -47,6 +67,7 @@
     {
       "id": "insurance",
       "label": "Insurance",
+      "esg_material": [{"topic": "physical_climate_risk", "why": "catastrophe losses drive underwriting results"}, {"topic": "financed_emissions", "why": "the investment portfolio carries transition risk"}, {"topic": "customer_conduct", "why": "claims handling and sales practices are regulated"}, {"topic": "systemic_risk", "why": "solvency capital limits growth and buybacks"}, {"topic": "data_privacy_security", "why": "insurers hold sensitive personal and health data"}],
       "sic": ["6311", "6321", "6331", "6351", "6361", "6399", "6411"],
       "segment_words": ["insurance", "reinsurance", "underwriting", "property and casualty", "property & casualty", "casualty", "life insurance", "annuities", "premiums", "claims"],
       "measures": [
@@ -90,6 +111,7 @@
     {
       "id": "reits",
       "label": "REITs",
+      "esg_material": [{"topic": "energy_management", "why": "energy is a large operating cost and tenants ask for efficient buildings"}, {"topic": "physical_climate_risk", "why": "properties are exposed to floods, storms and heat"}, {"topic": "water_waste", "why": "water use and waste are building operating costs"}],
       "sic": ["6798"],
       "segment_words": ["real estate", "properties", "property", "leasing", "reit", "tenants", "office", "multifamily", "apartments", "shopping centers", "data center leasing", "self storage"],
       "measures": [
@@ -121,6 +143,7 @@
     {
       "id": "oil_gas_ep",
       "label": "Oil & gas",
+      "esg_material": [{"topic": "ghg_emissions", "why": "emissions rules and carbon prices change costs and the value of reserves"}, {"topic": "water_waste", "why": "produced water, spills and pollution bring fines and permit risk"}, {"topic": "labor_safety", "why": "field operations carry injury and fatality risk"}, {"topic": "physical_climate_risk", "why": "storms disrupt production and facilities"}, {"topic": "business_ethics", "why": "operations in many jurisdictions carry corruption risk"}],
       "sic": ["1311", "1321", "1381", "1382", "1389", "2911", "2990", "4922", "4923", "5171", "5172"],
       "segment_words": ["upstream", "downstream", "exploration", "production", "refining", "crude oil", "natural gas", "lng", "midstream", "pipelines", "energy products", "chemical products", "drilling"],
       "measures": [
@@ -156,6 +179,7 @@
     {
       "id": "retail",
       "label": "Retail",
+      "esg_material": [{"topic": "supply_chain_standards", "why": "sourcing standards and forced-labor rules affect product supply"}, {"topic": "data_privacy_security", "why": "retailers hold card and customer data"}, {"topic": "human_capital", "why": "wages, turnover and labor relations drive store costs"}, {"topic": "energy_management", "why": "store and distribution energy is an operating cost"}, {"topic": "product_footprint", "why": "packaging and product waste face new rules"}],
       "sic": ["52", "53", "54", "55", "56", "57", "58", "59", "5311", "5331", "5399", "5411", "5912", "5940", "5961", "5651", "5700", "5200"],
       "segment_words": ["stores", "store", "retail", "warehouses", "warehouse clubs", "e-commerce", "merchandise", "grocery", "restaurants", "membership", "online stores", "physical stores", "apparel", "home improvement"],
       "measures": [
@@ -195,6 +219,7 @@
     {
       "id": "software_saas",
       "label": "Software & SaaS",
+      "esg_material": [{"topic": "data_privacy_security", "why": "customers trust the company with their data; breaches cost revenue and fines"}, {"topic": "human_capital", "why": "engineers are the main input; retention drives product delivery"}, {"topic": "energy_management", "why": "data centers use large amounts of power"}, {"topic": "competitive_behavior", "why": "bundling and market power draw antitrust scrutiny"}],
       "sic": ["7371", "7372", "7373", "7374"],
       "segment_words": ["software", "subscription", "saas", "cloud applications", "licenses", "license", "digital media", "digital experience", "productivity", "business processes", "applications", "platform services"],
       "measures": [
@@ -233,6 +258,7 @@
     {
       "id": "semis_accelerated_compute",
       "label": "Semiconductors",
+      "esg_material": [{"topic": "water_waste", "why": "chip fabrication uses large volumes of water and hazardous chemicals"}, {"topic": "energy_management", "why": "fabs and the data centers that run the chips use large amounts of power"}, {"topic": "supply_chain_standards", "why": "conflict minerals and a concentrated supplier base"}, {"topic": "human_capital", "why": "engineering talent drives product cycles"}, {"topic": "ghg_emissions", "why": "manufacturing emissions and customers' energy footprint"}],
       "sic": ["3674", "3672", "3577", "3576", "3559", "3825"],
       "segment_words": ["semiconductor", "semiconductors", "chips", "gpu", "graphics", "processors", "compute", "networking", "foundry", "wafer", "memory", "analog", "data center"],
       "measures": [
@@ -280,6 +306,7 @@
     {
       "id": "internet_platforms",
       "label": "Internet platforms",
+      "esg_material": [{"topic": "data_privacy_security", "why": "advertising and services run on user data; privacy rules and breaches hit revenue"}, {"topic": "content_responsibility", "why": "harmful content brings regulation, fines and advertiser flight"}, {"topic": "competitive_behavior", "why": "antitrust cases and gatekeeper rules can change business models"}, {"topic": "human_capital", "why": "engineering talent drives products"}, {"topic": "energy_management", "why": "data centers use large amounts of power"}],
       "sic": ["7370", "7375", "4899"],
       "segment_words": ["advertising", "search", "social", "marketplace", "family of apps", "google services", "youtube", "online advertising", "digital advertising", "third-party seller services", "subscription services"],
       "measures": [
@@ -319,6 +346,7 @@
     {
       "id": "pharma_biotech",
       "label": "Pharma & biotech",
+      "esg_material": [{"topic": "access_affordability", "why": "drug pricing rules and payer pressure set revenue"}, {"topic": "product_safety_quality", "why": "safety issues and manufacturing quality bring recalls and liability"}, {"topic": "business_ethics", "why": "marketing practices and bribery rules bring large settlements"}, {"topic": "supply_chain_standards", "why": "drug supply depends on qualified suppliers"}],
       "sic": ["2834", "2835", "2836", "8731"],
       "segment_words": ["pharmaceutical", "pharmaceuticals", "biopharma", "biotechnology", "medicines", "oncology", "vaccines", "therapeutics", "innovative medicine", "drug"],
       "measures": [],
@@ -345,6 +373,7 @@
     {
       "id": "autos",
       "label": "Autos",
+      "esg_material": [{"topic": "product_footprint", "why": "fuel-economy and emissions rules set the product mix and the cost of compliance"}, {"topic": "product_safety_quality", "why": "recalls and safety defects bring large costs"}, {"topic": "supply_chain_standards", "why": "battery minerals and supplier labor standards"}, {"topic": "labor_safety", "why": "plants carry injury risk and union relations matter"}, {"topic": "ghg_emissions", "why": "vehicle and plant emissions are regulated"}],
       "sic": ["3711", "3714", "3713"],
       "segment_words": ["automotive", "vehicles", "vehicle", "cars", "trucks", "electric vehicles", "automobiles", "auto parts", "dealerships"],
       "measures": [],
@@ -368,6 +397,7 @@
     {
       "id": "airlines",
       "label": "Airlines",
+      "esg_material": [{"topic": "ghg_emissions", "why": "fuel burn is the largest emission source and carbon costs are rising"}, {"topic": "labor_safety", "why": "unionized workforce; labor relations drive costs and disruptions"}, {"topic": "customer_conduct", "why": "consumer protection rules on refunds and delays"}, {"topic": "physical_climate_risk", "why": "weather disrupts operations"}],
       "sic": ["4512", "4522"],
       "segment_words": ["airline", "airlines", "passenger", "mainline", "regional carriers", "air travel", "loyalty program", "cargo"],
       "measures": [
@@ -408,6 +438,7 @@
     {
       "id": "transport_logistics",
       "label": "Transport & logistics",
+      "esg_material": [{"topic": "ghg_emissions", "why": "fuel use is the main emission source and a large cost"}, {"topic": "labor_safety", "why": "drivers and warehouse staff carry injury risk"}, {"topic": "human_capital", "why": "driver and labor availability limit capacity"}],
       "sic": ["4011", "4013", "4213", "4215", "4731", "4513", "44"],
       "segment_words": ["railroad", "rail", "freight", "trucking", "truckload", "less-than-truckload", "ltl", "intermodal", "logistics", "package", "parcel", "express", "ground", "supply chain", "shipping"],
       "measures": [
@@ -446,6 +477,7 @@
     {
       "id": "utilities",
       "label": "Regulated utilities",
+      "esg_material": [{"topic": "ghg_emissions", "why": "the generation mix sets emissions, carbon costs and the capital plan"}, {"topic": "physical_climate_risk", "why": "storms and wildfires damage networks and create liability"}, {"topic": "water_waste", "why": "power plants use water and produce coal ash and other waste"}, {"topic": "access_affordability", "why": "regulators weigh customer bills when setting allowed returns"}, {"topic": "labor_safety", "why": "network work carries injury risk"}],
       "sic": ["4911", "4924", "4931", "4932", "4941", "4991"],
       "segment_words": ["utility", "utilities", "electric", "regulated", "transmission", "distribution", "generation", "gas distribution", "water", "power delivery", "renewables"],
       "measures": [
@@ -484,6 +516,7 @@
     {
       "id": "telecom",
       "label": "Telecom & cable",
+      "esg_material": [{"topic": "data_privacy_security", "why": "carriers hold customer data and location records"}, {"topic": "energy_management", "why": "networks use large amounts of power"}, {"topic": "competitive_behavior", "why": "market concentration and spectrum rules are regulated"}, {"topic": "customer_conduct", "why": "billing and sales practices are regulated"}],
       "sic": ["4812", "4813", "4822", "4841"],
       "segment_words": ["wireless", "mobility", "broadband", "cable", "wireline", "fiber", "postpaid", "prepaid", "connectivity", "residential connectivity", "business wireline", "communications"],
       "measures": [
@@ -522,6 +555,7 @@
     {
       "id": "media_entertainment",
       "label": "Media & entertainment",
+      "esg_material": [{"topic": "content_responsibility", "why": "content standards and advertiser sensitivity"}, {"topic": "data_privacy_security", "why": "subscriber and viewing data"}, {"topic": "human_capital", "why": "talent and labor agreements set production costs"}],
       "sic": ["7812", "7822", "7841", "4832", "4833", "2711", "2721", "2731", "7990", "7996"],
       "segment_words": ["entertainment", "streaming", "studios", "direct-to-consumer", "linear networks", "networks", "parks", "experiences", "sports", "content", "theatrical", "filmed entertainment", "publishing", "broadcasting", "live events"],
       "measures": [
@@ -562,6 +596,7 @@
     {
       "id": "restaurants",
       "label": "Restaurants",
+      "esg_material": [{"topic": "product_safety_quality", "why": "food safety incidents hit traffic and the brand"}, {"topic": "supply_chain_standards", "why": "food sourcing and animal welfare standards"}, {"topic": "human_capital", "why": "wages and staff turnover drive restaurant margins"}, {"topic": "water_waste", "why": "packaging and food waste"}, {"topic": "energy_management", "why": "kitchen energy is an operating cost"}],
       "sic": ["5810", "5812"],
       "segment_words": ["restaurants", "restaurant", "franchise", "company-operated", "franchised", "dining", "quick-service", "coffee", "licensed stores", "pizza"],
       "measures": [
@@ -601,6 +636,7 @@
     {
       "id": "managed_care",
       "label": "Managed care",
+      "esg_material": [{"topic": "access_affordability", "why": "premiums, medical cost trend and government rates set margins"}, {"topic": "data_privacy_security", "why": "members' health data is regulated"}, {"topic": "customer_conduct", "why": "claims denials and coding practices draw regulatory action"}],
       "sic": ["6324"],
       "segment_words": ["health benefits", "health plans", "managed care", "medicare advantage", "medicaid", "commercial risk", "pharmacy benefit", "health services", "care delivery", "insurance segment"],
       "measures": [
@@ -637,6 +673,7 @@
     {
       "id": "healthcare_services",
       "label": "Healthcare providers & services",
+      "esg_material": [{"topic": "product_safety_quality", "why": "patient safety and quality of care drive reimbursement and liability"}, {"topic": "data_privacy_security", "why": "patient health data is regulated"}, {"topic": "access_affordability", "why": "reimbursement rates and billing practices are regulated"}, {"topic": "human_capital", "why": "nurse and staff shortages drive labor cost"}],
       "sic": ["80"],
       "segment_words": ["hospitals", "hospital operations", "ambulatory", "surgery centers", "acute care", "behavioral health", "laboratory", "diagnostics", "dialysis", "home health", "physician", "outpatient"],
       "measures": [
@@ -674,6 +711,7 @@
     {
       "id": "payments",
       "label": "Payments",
+      "esg_material": [{"topic": "data_privacy_security", "why": "card and account data is the core asset; breaches bring fines and lost volume"}, {"topic": "customer_conduct", "why": "fees and disputes are regulated"}, {"topic": "business_ethics", "why": "anti-money-laundering and sanctions controls"}, {"topic": "competitive_behavior", "why": "interchange and network rules draw antitrust action"}],
       "sic": ["6099"],
       "segment_words": ["payments", "payment", "merchant", "merchant solutions", "issuer solutions", "card network", "payment network", "processing", "merchant acquiring", "money transfer", "transaction processing"],
       "measures": [
@@ -712,6 +750,7 @@
     {
       "id": "asset_managers",
       "label": "Asset managers",
+      "esg_material": [{"topic": "customer_conduct", "why": "fiduciary duty to clients and fee transparency"}, {"topic": "financed_emissions", "why": "how climate risk is handled in client portfolios affects flows and regulation"}, {"topic": "business_ethics", "why": "compliance failures bring fines and client losses"}, {"topic": "human_capital", "why": "investment talent drives performance"}],
       "sic": ["6282"],
       "segment_words": ["asset management", "investment management", "private equity", "credit", "real assets", "alternatives", "wealth solutions", "advisory services", "fund management"],
       "measures": [
@@ -750,6 +789,7 @@
     {
       "id": "industrials",
       "label": "Industrials & capital goods",
+      "esg_material": [{"topic": "labor_safety", "why": "plants and field work carry injury risk"}, {"topic": "ghg_emissions", "why": "manufacturing emissions and customers' demand for efficient products"}, {"topic": "product_safety_quality", "why": "product defects bring liability"}, {"topic": "water_waste", "why": "hazardous waste and remediation liabilities"}, {"topic": "supply_chain_standards", "why": "supplier standards and conflict minerals"}],
       "sic": ["352", "353", "354", "355", "356", "358", "359", "3621", "372", "3743", "3760", "3812"],
       "segment_words": ["machinery", "equipment", "aerospace", "defense", "construction industries", "resource industries", "energy and transportation", "industrial automation", "building technologies", "commercial airplanes", "engines", "aftermarket", "electrical", "agriculture"],
       "measures": [
@@ -791,6 +831,7 @@
     {
       "id": "consumer_staples",
       "label": "Consumer staples",
+      "esg_material": [{"topic": "supply_chain_standards", "why": "agricultural sourcing, deforestation and supplier labor standards"}, {"topic": "water_waste", "why": "water use in production and packaging waste"}, {"topic": "product_footprint", "why": "packaging rules and recycled content"}, {"topic": "product_safety_quality", "why": "product recalls"}, {"topic": "ghg_emissions", "why": "manufacturing and agricultural emissions"}],
       "sic": ["20", "21", "2840", "2842", "2844"],
       "segment_words": ["beverages", "snacks", "foods", "food", "beauty", "grooming", "health care", "fabric and home care", "baby, feminine and family care", "tobacco", "smoke-free", "household", "personal care", "confectionery", "pet nutrition"],
       "measures": [
@@ -830,6 +871,7 @@
     {
       "id": "generic",
       "label": "General",
+      "esg_material": [{"topic": "human_capital", "why": "every company depends on its people"}, {"topic": "data_privacy_security", "why": "every company holds data and runs on IT systems"}, {"topic": "business_ethics", "why": "compliance failures bring fines in any industry"}],
       "sic": [],
       "segment_words": [],
       "measures": [],

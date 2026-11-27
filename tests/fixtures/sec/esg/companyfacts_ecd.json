@@ -1,0 +1,23 @@
+{
+  "cik": 1999999,
+  "entityName": "Acme Software Inc.",
+  "facts": {
+    "ecd": {
+      "PeoTotalCompAmt": {"units": {"USD": [
+        {"end": "2024-12-31", "val": 30000000, "accn": "0001999999-25-000010", "fy": null, "form": "DEF 14A", "filed": "2025-03-01"},
+        {"end": "2025-12-31", "val": 35000000, "accn": "0001999999-26-000010", "fy": null, "form": "DEF 14A", "filed": "2026-03-01"}
+      ]}},
+      "PeoActuallyPaidCompAmt": {"units": {"USD": [
+        {"end": "2024-12-31", "val": 60000000, "accn": "0001999999-26-000010", "form": "DEF 14A", "filed": "2026-03-01"},
+        {"end": "2025-12-31", "val": 20000000, "accn": "0001999999-26-000010", "form": "DEF 14A", "filed": "2026-03-01"}
+      ]}},
+      "TotalShareholderRtnAmt": {"units": {"USD": [
+        {"end": "2024-12-31", "val": 150.0, "accn": "0001999999-26-000010", "form": "DEF 14A", "filed": "2026-03-01"},
+        {"end": "2025-12-31", "val": 180.0, "accn": "0001999999-26-000010", "form": "DEF 14A", "filed": "2026-03-01"}
+      ]}},
+      "PeerGroupTotalShareholderRtnAmt": {"units": {"USD": [
+        {"end": "2025-12-31", "val": 160.0, "accn": "0001999999-26-000010", "form": "DEF 14A", "filed": "2026-03-01"}
+      ]}}
+    }
+  }
+}

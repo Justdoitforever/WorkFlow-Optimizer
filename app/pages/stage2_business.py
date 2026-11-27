@@ -30,11 +30,12 @@ from app.components.stage_panel import gate_view, inputs_card, pid
 from app.services import workflow
 from erw.agents import stage2_research  # noqa: F401  (registers the Stage 2 research agent)
 from erw.agents.base import AgentContext
+from erw.agents.stage2_esg import EsgAgent
 from erw.agents.stage2_peers import stored_tier, usable_for_multiples
 from erw.agents.stage2_research import ResearchAgent
 from erw.agents.stage2_sources import text_fragment_url
 from erw.domain.models import ClaimType, Decision, ReasonCode, StageId
-from erw.domain.stages.stage2_business import Peer, SourceRef, peer_note
+from erw.domain.stages.stage2_business import PILLAR_NAMES, Peer, SourceRef, peer_note
 from erw.ingest.doc_formats import ACCEPT as DOC_ACCEPT
 from erw.services import WorkflowError, peer_data
 
@@ -75,6 +76,16 @@ SECTIONS: dict[str, tuple[str, str, tuple[str, ...], str]] = {
         "strategy, capacity, concentration, management, capital allocation. Research talking points "
         "(thesis, risks, catalysts) are filed under the factor they are about.",
     ),
+    "esg": (
+        "ESG & governance",
+        "bi-shield-check",
+        ("esg_items",),
+        "Facts from the company's own filings, each labelled E, S or G: the board, pay and ownership "
+        "(proxy statement), the say-on-pay vote (8-K Item 5.07), pay versus performance (XBRL), headcount, "
+        "the auditor, cybersecurity oversight, legal proceedings and the ESG topics the industry library "
+        "holds material for this industry (10-K). Topics not material for the industry are left out; the "
+        "agent's notes list them.",
+    ),
 }
 LIST_SECTION = {lst: sec for sec, (_, _, lists, _) in SECTIONS.items() for lst in lists}
 SOURCE_LABEL = {
@@ -86,6 +97,9 @@ SOURCE_LABEL = {
     "url": "Web page",
     "industry_pack": "Industry pack",
     "analyst": "You",
+    "DEF 14A": "Proxy statement",
+    "8-K": "8-K",
+    "xbrl": "XBRL",
 }
 CLAIM_SHORT = {
     ClaimType.REPORTED_FACT.value: "Fact",
@@ -366,6 +380,15 @@ def _badges(lst: str, item: dict[str, Any], status: str) -> list[Any]:
         )
     if item.get("direction"):
         out.append(html.Span(f"Direction {item['direction']}", className="erw-s2-badge"))
+    if lst == "esg_items":
+        out.append(html.Span(PILLAR_NAMES.get(str(item.get("pillar")), "ESG"), className="erw-s2-badge"))
+        out.append(
+            html.Span(
+                "Material" if item.get("material", True) else "Not material for the industry",
+                className="erw-s2-badge" + ("" if item.get("material", True) else " erw-s2-tier-pack"),
+                title=item.get("why", ""),
+            )
+        )
     return out
 
 
@@ -421,6 +444,10 @@ def _detail(
         rows.append(item.get("sensitivity", ""))
     elif lst == "internal_factors":
         rows.append(item.get("detail", ""))
+    elif lst == "esg_items":
+        rows.append(item.get("detail", ""))
+        if item.get("why"):
+            rows.append(html.Div([html.B("Why it matters: "), item["why"]], className="erw-muted"))
     else:
         rows.append(item.get("definition", ""))
     return [html.Div(r) if isinstance(r, str) else r for r in rows if r]
@@ -971,6 +998,10 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             if trig == sid("suggest"):
                 cur = wf.update_draft(run_id, STAGE, payload)  # saves edits, opens a draft if needed
                 result = ResearchAgent().run(AgentContext(run_id, STAGE, cur.input, payload, cur.note))
+                # the ESG and governance facts (proxy, 8-K votes, 10-K, XBRL) are suggested in the same run
+                result.proposals += EsgAgent().run(
+                    cur.input.effective().get("brief", {}), payload, result.notes
+                )
                 # Generic pack peers still waiting for a decision are withdrawn: this run decides afresh
                 # which of them are needed, now that it knows who management and the analysts name.
                 stale = stale_pack_proposals([p.model_dump(mode="json") for p in cur.proposals])

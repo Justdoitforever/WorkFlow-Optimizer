@@ -94,6 +94,51 @@ class InternalFactor(BaseModel):
     sources: list[SourceRef] = Field(default_factory=list)
 
 
+class EsgItem(BaseModel):
+    """One ESG or governance fact about the company, from its own filings, with its source.
+
+    ``pillar``: E, S or G. ``topic``: an ``esg_topics`` key of the industry library, or a governance key
+    (board_independence, board_leadership, say_on_pay, pay_ratio, ...). ``material``: whether the topic
+    is material to the company's industry (the industry library's ``esg_material``; governance always
+    is), with ``why``. ``value`` and ``extra`` keep the number and the structured detail the report's
+    assessment uses (vote counts, the auditor's first year)."""
+
+    name: str
+    pillar: str = "G"  # E | S | G
+    topic: str = ""
+    topic_label: str = ""  # the topic as the report names it ("Data privacy and security")
+    detail: str = ""  # the fact, one or two sentences
+    material: bool = True
+    why: str = ""
+    value: float | None = None
+    extra: dict[str, Any] = Field(default_factory=dict)
+    item_id: str = Field(default_factory=_item_id)
+    sources: list[SourceRef] = Field(default_factory=list)
+
+
+PILLAR_NAMES = {"E": "Environmental", "S": "Social", "G": "Governance"}
+
+
+def esg_summary(payload: dict[str, Any]) -> dict[str, Any]:
+    """Stage 2's material ESG factors and governance notes: what the analyst typed in ``esg_material``
+    and ``mgmt_governance``, else what the accepted ``esg_items`` say (the material topics' names, and
+    the governance facts in a sentence each)."""
+    items = [i for i in payload.get("esg_items") or [] if isinstance(i, dict)]
+    material = [str(x) for x in payload.get("esg_material") or [] if str(x).strip()]
+    if not material:
+        seen: dict[str, None] = {}
+        for i in items:
+            if i.get("material", True) and i.get("pillar") in ("E", "S"):
+                seen.setdefault(str(i.get("topic_label") or i.get("name") or ""), None)
+        material = [k for k in seen if k]
+    gov = str(payload.get("mgmt_governance") or "").strip()
+    if not gov:
+        gov = " ".join(
+            str(i.get("detail") or "").strip() for i in items if i.get("pillar") == "G" and i.get("detail")
+        )
+    return {"esg_material": material, "mgmt_governance": gov}
+
+
 class BusinessView(BaseModel):
     business_map: dict[str, Any] = Field(default_factory=dict)
     segments: list[dict[str, Any]] = Field(default_factory=list)
@@ -111,6 +156,9 @@ class BusinessView(BaseModel):
     moat: str = ""
     mgmt_governance: str = ""
     esg_material: list[str] = Field(default_factory=list)
+    # ESG and governance facts from the proxy statement, the 8-K vote results, the 10-K and XBRL
+    # (erw.agents.stage2_esg), each labelled E, S or G and marked material for the industry or not
+    esg_items: list[EsgItem] = Field(default_factory=list)
     # FinBERT tone summaries of earnings calls (erw.nlp.finbert.TranscriptSentiment.summary), added
     # through accepted proposals; AI-generated, so read as context, never as reported fact
     earnings_call_sentiment: list[dict[str, Any]] = Field(default_factory=list)

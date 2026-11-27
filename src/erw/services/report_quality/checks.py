@@ -932,8 +932,12 @@ def _kpi_named(name: str, text: str) -> bool:
 
 def stage2(c: Ctx, p: dict[str, Any]) -> Outcome:
     """Named parts of the approved Stage 2 are filled (``keys``: field -> label)."""
+    from erw.domain.stages.stage2_business import esg_summary
+
     keys: dict[str, str] = p["keys"]
-    biz = c.business
+    # the material ESG factors and governance notes may be typed by the analyst or come from the
+    # accepted ESG and governance facts (esg_items)
+    biz = {**c.business, **{k: v for k, v in esg_summary(c.business).items() if v and not c.business.get(k)}}
     stage = StageId.BUSINESS.key
     found = [label for k, label in keys.items() if biz.get(k)]
     missing = [label for k, label in keys.items() if not biz.get(k)]

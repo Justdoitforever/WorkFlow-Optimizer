@@ -194,6 +194,7 @@ def read_edgar(src: Sources, company: dict[str, Any], client: Any = None) -> Non
         try:
             text = filing_text(client, tenk.url, f"doc_{tenk.accession}")
             tenk.parts = tenk_parts(text)
+            tenk.text = text  # the whole filing: Item 1C, Item 3 and the auditor's report (ESG section)
             if not tenk.parts.get("business"):
                 src.problems.append(f"10-K: Item 1 (Business) was not found in the {tenk.label} text")
             src.tenk = tenk

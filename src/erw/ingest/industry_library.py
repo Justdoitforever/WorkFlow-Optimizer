@@ -9,6 +9,9 @@
   research-document reader through :mod:`erw.ingest.kpi_templates`;
 * ``pack``: the Stage 2 methodology (revenue and cost drivers, KPIs, external factors, starter peers),
   read through :mod:`erw.agents.stage2_packs`; ``null`` while nobody has written one;
+* ``esg_material``: the ESG topics material to the industry, each with why (:func:`esg_material`);
+
+the ESG **topics** (``esg_topics``: pillar E, S or G, label and the words that find the topic in a 10-K),
 
 and the KPI vocabulary's **families** (which wording is which measure, and the modules it belongs to),
 read through :mod:`erw.ingest.kpi_vocab`.
@@ -95,6 +98,21 @@ def families() -> tuple[dict[str, Any], ...]:
     return tuple(_raw().get("families") or ())
 
 
+def esg_topics() -> dict[str, dict[str, Any]]:
+    """ESG topic key -> {pillar: E | S | G, label, words (regex fragments that find it in a 10-K)}."""
+    return dict(_raw().get("esg_topics") or {})
+
+
+def esg_material(module_id: str) -> list[dict[str, str]]:
+    """The ESG topics material to a module's industry, [{topic, why}], in the order the library lists
+    them; the generic module's list for a module without one (or an unknown id)."""
+    for mid in (module_id, GENERIC_ID):
+        for m in _raw().get("modules") or []:
+            if m.get("id") == mid and m.get("esg_material"):
+                return [dict(x) for x in m["esg_material"]]
+    return []
+
+
 def labels() -> dict[str, str]:
     """Module id -> the short name shown to the analyst."""
     return {m.id: m.label for m in modules()}
@@ -104,6 +122,8 @@ __all__ = [
     "DATA",
     "GENERIC_ID",
     "Module",
+    "esg_material",
+    "esg_topics",
     "families",
     "forecast_template",
     "labels",

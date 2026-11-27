@@ -1719,52 +1719,200 @@ def catalysts(c: Ctx) -> Writer:
 
 
 # ------------------------------------------------------------------ ESG
+GOV_ORDER = (
+    "board_independence",
+    "board_leadership",
+    "board_tenure",
+    "board_diversity",
+    "committees",
+    "auditor",
+    "related_party",
+    "cyber_governance",
+    "legal",
+)
+PAY_ORDER = ("ceo_pay", "pay_mix", "pay_measures", "pay_ratio", "say_on_pay", "pay_alignment")
+OWN_ORDER = ("major_holders", "insider_ownership", "control")
+
+
+def _esg_say(w: Writer, c: Ctx, x: Any) -> None:
+    # one way of writing years in the report ("FY25", as the rest of the draft does)
+    text = re.sub(r"\b[Ff]iscal (?:[Yy]ear )?20(\d{2})\b", r"FY\1", x.text)
+    w.say(
+        text,
+        FACT,
+        c.r(2) if x.from_stage else None,
+        urls=[x.source] if x.source.startswith("http") else None,
+    )
+
+
+def _ordered(facts: list[Any], order: tuple[str, ...]) -> list[Any]:
+    rank = {t: i for i, t in enumerate(order)}
+    return sorted(facts, key=lambda x: rank.get(x.topic, len(rank)))
+
+
+def _esg_risk(c: Ctx, label: str, topic: str) -> str:
+    """The name of a listed risk about an ESG topic (by the topic's words), or ""."""
+    from erw.ingest import industry_library as lib
+
+    words = (lib.esg_topics().get(topic) or {}).get("words") or []
+    if not words:
+        return ""
+    pat = re.compile(r"\b(?:" + "|".join(words) + r")", re.I)
+    for r in c.risks:
+        if pat.search(r.name) or pat.search(r.description):
+            return r.name
+    return ""
+
+
 def esg(c: Ctx) -> Writer:
+    """Environmental, social and governance (CFA layout): the factors material to the industry, the
+    board, pay alignment and ownership, the material E and S risks and what they mean for the risk list
+    and the cost of equity, and a scorecard. Facts are labelled and cited; the assessment is judgment."""
     w = Writer()
     e = c.esg
-    by = {
-        p: [x for x in e.facts if x.pillar == p]
-        for p in ("material", "environmental", "social", "governance", "pay", "ownership")
-    }
-    for x in by["material"]:
-        w.say(x.text, FACT, c.r(2))
-    w.end()
-    for pillar, label in (("environmental", "Environmental"), ("social", "Social")):
-        w.lead(label)
-        if by[pillar]:
-            for x in by[pillar][:2]:
-                w.say(
-                    x.text,
-                    FACT,
-                    c.r(2) if x.from_stage else None,
-                    urls=[x.source] if x.source.startswith("http") else None,
-                )
-        else:
-            missing = next((m for m in e.not_found if m.startswith(pillar)), "")
-            w.note(
-                f"Not found: {missing or pillar + ' disclosures'}; add the company's sustainability report "
-                "if "
-                "this factor is material"
-            )
-        w.end()
-    w.lead("Governance")
-    gov = by["governance"] + by["pay"] + by["ownership"]
-    for x in gov:
+    by: dict[str, list[Any]] = {}
+    for x in e.facts:
+        by.setdefault(x.pillar, []).append(x)
+    stage = c.r(2)
+    # what matters for this industry
+    mat_labels = []
+    from erw.ingest import industry_library as lib
+
+    topics = lib.esg_topics()
+    for t in e.material:
+        lab = str((topics.get(t) or {}).get("label") or t).lower()
+        mat_labels.append(lab)
+    if e.analyst_material:
         w.say(
-            x.text,
-            FACT,
-            c.r(2) if x.from_stage else None,
-            urls=[x.source] if x.source.startswith("http") else None,
+            "The material ESG factors recorded in our Stage 2 research are " + join_names(e.analyst_material),
+            ASSUMPTION,
+            stage,
         )
+    elif mat_labels:
+        w.say(
+            f"For {e.industry or 'a company of this kind'}, the ESG factors most likely to move value are "
+            f"{join_names(mat_labels[:5])}, alongside governance",
+            ASSUMPTION,
+            stage,
+        )
+    if e.analyst_governance:
+        w.say(f"Our governance notes: {e.analyst_governance.rstrip('.')}", JUDGMENT, stage)
+    w.end()
+    # governance
+    w.lead("Governance: the board")
+    gov = _ordered(by.get("governance", []), GOV_ORDER)
+    for x in gov:
+        _esg_say(w, c, x)
     proxy_missing = [m for m in e.unreadable if m.startswith("DEF 14A")]
     if proxy_missing:
         w.note(
             f"The proxy statement could not be used ({proxy_missing[0].split(': ', 1)[-1]}), so the board, "
             "executive pay and ownership are not covered here; add them by hand"
         )
-    gov_missing = [m for m in e.not_found if "proxy" in m]
-    if gov_missing and not proxy_missing:
-        w.note(f"Not found in the proxy text: {join_names(gov_missing)}")
+    w.end()
+    pay = _ordered(by.get("pay", []), PAY_ORDER)
+    if pay:
+        w.lead("Management incentives and pay")
+        for x in pay:
+            _esg_say(w, c, x)
+        w.end()
+    own = _ordered(by.get("ownership", []), OWN_ORDER)
+    if own:
+        w.lead("Ownership and shareholder rights")
+        for x in own:
+            _esg_say(w, c, x)
+        w.end()
+    from erw.services.esg_governance import Assessment
+
+    a = e.assessment or Assessment()
+    if a.strengths or a.concerns:
+        w.lead("Our governance view")
+        if a.strengths:
+            w.say(f"Governance strengths, on our reading: {join_names(a.strengths)}", JUDGMENT, stage)
+        if a.concerns:
+            w.say(f"Governance concerns, on our reading: {join_names(a.concerns)}", JUDGMENT, stage)
+        w.end()
+    # environmental and social
+    for pillar, label in (("environmental", "Environmental"), ("social", "Social")):
+        w.lead(label)
+        facts = sorted(by.get(pillar, []), key=lambda x: not x.material)
+        if facts:
+            for x in facts[:3]:
+                _esg_say(w, c, x)
+        else:
+            missing = [
+                lab
+                for t, lab in zip(e.material, mat_labels, strict=False)
+                if (topics.get(t) or {}).get("pillar") == label[0]
+            ]
+            w.note(
+                "Not found in the filings read: "
+                + (join_names(missing) if missing else f"{pillar} disclosures")
+                + "; add the company's sustainability report if this factor is material"
+            )
+        w.end()
+    # what it means for the thesis and the valuation
+    ties = []
+    for x in by.get("environmental", []) + by.get("social", []):
+        if not x.material:
+            continue
+        risk = _esg_risk(c, x.label, x.topic)
+        if risk and (x.label, risk) not in ties:
+            ties.append((x.label, risk))
+    wb = (c.d.valuation or {}).get("wacc_build") or {}
+
+    def num(v: Any) -> float | None:  # an input is {"value": ...}; a computed rate is a number
+        return _f(v.get("value") if isinstance(v, dict) else v)
+
+    prem = num(wb.get("size_premium"))
+    if prem is None and any(num(wb.get(k)) is not None for k in ("wacc", "cost_of_equity")):
+        prem = 0.0  # a discount-rate build without a company-specific premium
+    if ties or a.concerns or isinstance(prem, (int, float)):
+        w.lead("What it means for the thesis and the valuation")
+        for lab, risk in ties[:3]:
+            w.say(
+                f"{lab[:1].upper() + lab[1:]} is carried in our risk assessment as “{risk}”", JUDGMENT, stage
+            )
+        if isinstance(prem, (int, float)) and prem > 0:
+            w.say(
+                f"The cost of equity includes a company-specific premium of {pct(float(prem))}, set in the "
+                "valuation",
+                ASSUMPTION,
+                c.r(5),
+            )
+        elif isinstance(prem, (int, float)):
+            w.say(
+                "The cost of equity carries no company-specific premium, so these ESG and governance factors "
+                "enter the valuation through the risk list and the scenarios, not the discount rate",
+                ASSUMPTION,
+                c.r(5),
+            )
+        if a.concerns:
+            w.note(
+                "If you judge a governance concern above material to value, add a company-specific premium "
+                "to the cost of equity in Stage 5 or a risk with its downside"
+            )
+        w.end()
+    # scorecard
+    rows = [["Factor", "Pillar", "Material for the industry", "What the filings show"]]
+    for x in gov[:4] + pay[-2:] + own[:1] + by.get("environmental", [])[:2] + by.get("social", [])[:2]:
+        pillar_name = {"environmental": "E", "social": "S"}.get(x.pillar, "G")
+        rows.append([x.name or x.label, pillar_name, "Yes" if x.material else "No", short_quote(x.text, 18)])
+    if len(rows) >= 4:
+        w.table(
+            rows,
+            "ESG scorecard: the facts above as recorded from the company's filings (proxy statement, 8-K "
+            "vote results, 10-K and XBRL)",
+            SOURCE,
+        )
+    if not e.from_stage2 and e.facts:
+        w.note(
+            "Stage 2 recorded no ESG and governance facts, so these were read from the proxy statement and "
+            "10-K for this draft; run Stage 2's suggestions to add the say-on-pay vote and pay versus "
+            "performance"
+        )
+    if e.not_found and not proxy_missing:
+        w.note(f"Not found in the filings' text: {join_names(e.not_found[:6])}")
     w.end()
     return w
 

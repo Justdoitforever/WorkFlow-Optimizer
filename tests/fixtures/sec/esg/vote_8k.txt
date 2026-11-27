@@ -1,0 +1,15 @@
+UNITED STATES SECURITIES AND EXCHANGE COMMISSION
+FORM 8-K
+Item 5.07 Submission of Matters to a Vote of Security Holders.
+1. Election of directors.
+NomineesForAgainstAbstainBroker Non-Votes
+Jane Roe300,000,00010,000,0001,000,00040,000,000
+2. Approve, on an advisory basis, the frequency of future advisory votes on executive compensation.
+One YearTwo YearsThree YearsAbstain
+300,000,0001,000,0005,000,0002,000,000
+3. Approve, on an advisory basis, the compensation of our named executive officers.
+Votes ForVotes AgainstAbstentionsBroker Non-Votes
+180,000,000118,000,0002,000,00040,000,000
+4. Ratify the appointment of the independent registered public accounting firm.
+ForAgainstAbstain
+340,000,0005,000,0001,000,000
