@@ -93,6 +93,8 @@ class ViewOutput(BaseModel):
     # report layout (erw.domain.stages.stage6_templates.LAYOUTS): "" = the framing's own template;
     # "cfa_research_challenge" lays a sell-side call out under the CFA Research Challenge headings
     layout: str = ""
+    # optional sections the analyst added to the template (their topics, e.g. "esg" in a sell-side note)
+    optional_sections: list[str] = Field(default_factory=list)
 
 
 class ViewStage(StageSpec):
@@ -176,7 +178,9 @@ class ViewStage(StageSpec):
                 if text and norm_question(text) not in answered:
                     issues.append(f"key question not answered: '{text[:60]}'")
         if brief and "framing" not in defaults:
-            issues += template_for(brief.get("framing"), model.layout).issues(model.model_dump(mode="json"))
+            issues += template_for(brief.get("framing"), model.layout, model.optional_sections).issues(
+                model.model_dump(mode="json")
+            )
         # the report against the approved model: a number that contradicts it, a price target or upside
         # that disagrees, a reference to an exhibit that does not exist (erw.services.report_checks)
         from erw.services.report_checks import blocking  # late: the checks read every stage

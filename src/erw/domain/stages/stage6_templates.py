@@ -24,7 +24,7 @@ nothing here makes a report compliant with FINRA Rule 2241 or Regulation AC.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from erw.domain.models import Framing
@@ -39,6 +39,10 @@ class SectionSpec:
     # debates | thesis | variant | estimates | financials | valuation | expected_return | risks | downside
     # | catalysts | exit | premortem | kpis | esg | disclosures
     topic: str = ""
+    # an optional section (ReportTemplate.optional): the title of the section it goes before ("" = last),
+    # and whether the drafting engine writes its short version (a sell-side note's ESG paragraph)
+    before: str = ""
+    short: bool = False
 
 
 @dataclass(frozen=True)
@@ -65,10 +69,25 @@ class ReportTemplate:
     # a layout other than the framing's own (ViewOutput.layout): "" for the framing's default template
     layout: str = ""
     rubric: str = ""  # the report-quality rubric this template is scored on by default
+    # sections the analyst can choose to add (ViewOutput.optional_sections lists their topics)
+    optional: tuple[SectionSpec, ...] = ()
 
     @property
     def key(self) -> str:
         return self.layout or self.framing.value
+
+    def with_options(self, chosen: Any) -> ReportTemplate:
+        """This template with the optional sections the analyst chose (by topic), each placed before
+        the section it names. Unknown topics, or a template without options, change nothing."""
+        want = {str(x) for x in chosen or ()}
+        picks = [o for o in self.optional if o.topic in want]
+        if not picks:
+            return self
+        sections = list(self.sections)
+        for o in picks:
+            at = next((i for i, x in enumerate(sections) if _norm(x.title) == _norm(o.before)), len(sections))
+            sections.insert(at, o)
+        return replace(self, sections=tuple(sections))
 
     def section_titles(self) -> list[str]:
         return [s.title for s in self.sections]
@@ -237,6 +256,17 @@ SELL_SIDE = ReportTemplate(
         "thesis_breaks": "What would make us change the rating",
     },
     rubric="sell_side_note",
+    optional=(
+        SectionSpec(
+            "ESG and governance",
+            "Optional. A short paragraph: the ESG factors material to this industry, the governance view "
+            "(board, pay alignment, ownership) and whether any of it is a risk to the price target. From "
+            "the ESG and governance facts accepted in Stage 2.",
+            topic="esg",
+            before="Catalysts",
+            short=True,
+        ),
+    ),
 )
 
 # The CFA Institute Research Challenge written report: a sell-side style call (rating, 12-month target)
@@ -411,14 +441,15 @@ TEMPLATES: dict[str, ReportTemplate] = {t.framing.value: t for t in (BUY_SIDE, S
 LAYOUTS: dict[str, ReportTemplate] = {t.layout: t for t in (CFA_RESEARCH_CHALLENGE,)}
 
 
-def template_for(framing: Any, layout: str = "") -> ReportTemplate:
+def template_for(framing: Any, layout: str = "", options: Any = ()) -> ReportTemplate:
     """Template for a brief's framing (``Framing`` or its string value); buy-side if unknown. ``layout``
     (the report's ``layout`` field) picks another layout of the same framing, e.g. the CFA Research
     Challenge report for a sell-side call; a layout of another framing is ignored."""
     key = framing.value if isinstance(framing, Framing) else str(framing or "")
     base = TEMPLATES.get(key, BUY_SIDE)
     alt = LAYOUTS.get(str(layout or ""))
-    return alt if alt is not None and alt.framing == base.framing else base
+    t = alt if alt is not None and alt.framing == base.framing else base
+    return t.with_options(options)
 
 
 def layouts_for(framing: Any) -> list[ReportTemplate]:
@@ -434,4 +465,5 @@ def framing_of(inherited: dict[str, Any]) -> str:
 
 def report_template(view: dict[str, Any] | None, inherited: dict[str, Any]) -> ReportTemplate:
     """The template a Stage 6 report follows: the brief's framing and the report's chosen layout."""
-    return template_for(framing_of(inherited), str((view or {}).get("layout") or ""))
+    view = view or {}
+    return template_for(framing_of(inherited), str(view.get("layout") or ""), view.get("optional_sections"))

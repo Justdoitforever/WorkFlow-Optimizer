@@ -159,6 +159,8 @@ def draft(
             continue
         if spec.topic == "disclosures":
             w = sections.disclosures(c, template.disclaimer_extra)
+        elif spec.topic == "esg" and spec.short:
+            w = sections.esg(c, short=True)  # the optional ESG paragraph of a sell-side note
         else:
             w = WRITERS[spec.topic](c)
         if spec.topic == "thesis" and "debates" not in topics and deb:

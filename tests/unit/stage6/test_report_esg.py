@@ -145,3 +145,50 @@ def test_years_are_written_one_way_in_text_and_scorecard():
     )
     body = next(s for s in draft(with_esg([*ITEMS, turnover])).sections if s.topic == "esg").body
     assert "FY25" in body and "fiscal year 2025" not in body
+
+
+# ------------------------------------------------------------------ optional ESG section, sell-side note
+def test_the_sell_side_esg_section_is_optional():
+    from erw.domain.stages.stage6_templates import report_template
+
+    inh = with_esg(ITEMS)
+    plain = report_template({}, inh)
+    assert "ESG and governance" not in plain.section_titles()  # not in the note unless the analyst adds it
+    chosen = report_template({"optional_sections": ["esg"]}, inh)
+    titles = chosen.section_titles()
+    assert titles.index("ESG and governance") == titles.index("Catalysts") - 1
+    assert len(titles) == len(plain.section_titles()) + 1
+    # the buy-side memo offers no ESG section: the choice changes nothing there
+    buy = copy.deepcopy(inh)
+    buy[StageId.BRIEF.key] = {**buy[StageId.BRIEF.key], "framing": "buy_side"}
+    assert report_template({"optional_sections": ["esg"]}, buy) == report_template({}, buy)
+
+
+def test_the_optional_section_is_drafted_short_with_labels_and_citations():
+    from erw.domain.stages.stage6_templates import report_template
+
+    inh = with_esg(ITEMS)
+    src = rdft.load(None, inh, {}, context={}, edgar=False)
+    view = {"optional_sections": ["esg"]}
+    d = rdft.draft(src, report_template(view, inh), view)
+    sec = next(s for s in d.sections if s.title == "ESG and governance")
+    assert "60% of the votes cast" in sec.body and "| Factor |" not in sec.body  # short: no scorecard
+    assert "**" not in sec.body  # one paragraph, no run-in headings
+    facts = [c for c in sec.claims if c["claim_type"] == ClaimType.REPORTED_FACT.value]
+    assert facts and all(c["evidence_ids"] for c in facts)
+    assert any(c["claim_type"] == ClaimType.ANALYST_JUDGMENT.value for c in sec.claims)
+    # without the choice, the note has no ESG section
+    plain = rdft.draft(src, report_template({}, inh))
+    assert not any(s.topic == "esg" for s in plain.sections)
+
+
+def test_the_choice_is_saved_from_the_editor():
+    from app.pages.stage6_view import apply_edits, field_values
+
+    view = {"optional_sections": ["esg"]}
+    values = field_values(view)
+    out = apply_edits(view, {}, {}, values, [], [])
+    assert out["optional_sections"] == ["esg"]
+    from erw.domain.stages.stage6_view import ViewOutput
+
+    assert ViewOutput.model_validate({"optional_sections": ["esg"]}).optional_sections == ["esg"]

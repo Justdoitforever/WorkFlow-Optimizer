@@ -135,6 +135,7 @@ def field_values(view: dict[str, Any]) -> list[Any]:
         "disclaimer": view.get("disclaimer", ""),
         "report_title": view.get("report_title", ""),
         "layout": view.get("layout", "") or "",
+        "optional_sections": list(view.get("optional_sections") or []),
     }
     return [values[key] for _, key in ed.FIELDS]
 
@@ -179,6 +180,7 @@ def apply_edits(
         disclaimer=str(f["disclaimer"] or "").strip(),
         report_title=str(f["report_title"] or "").strip(),
         layout=str(f["layout"] or "").strip(),
+        optional_sections=[str(x) for x in f["optional_sections"] or [] if str(x).strip()],
     )
     existing = {
         norm_question(a.get("question", ""))

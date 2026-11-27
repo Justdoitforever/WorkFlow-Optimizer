@@ -43,11 +43,14 @@ FIELDS = [  # static form fields: (id suffix, payload key)
     ("disclaimer", "disclaimer"),
     ("title", "report_title"),
     ("layout", "layout"),
+    ("options", "optional_sections"),
 ]
 LAYOUT_OPTIONS = [
     {"label": "The brief's framing (sell-side note or buy-side memo)", "value": ""},
     {"label": "CFA Research Challenge report (sell-side brief)", "value": "cfa_research_challenge"},
 ]
+# optional sections a template offers (ReportTemplate.optional), by topic
+OPTIONAL_SECTIONS = [{"label": " ESG and governance (a short section in the sell-side note)", "value": "esg"}]
 
 
 def fid(name: str) -> str:
@@ -89,6 +92,16 @@ def fields_tab() -> html.Div:
                             "Pick it before running the agent: the draft follows the layout's sections.",
                         ),
                         md=5,
+                    ),
+                    dbc.Col(
+                        _field(
+                            "Optional sections",
+                            dbc.Checklist(
+                                id=fid("options"), options=OPTIONAL_SECTIONS, value=[], switch=True
+                            ),
+                            "Add them before running the agent. The CFA layout has its own ESG section.",
+                        ),
+                        md=12,
                     ),
                 ],
                 className="g-3",

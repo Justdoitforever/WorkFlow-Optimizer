@@ -44,8 +44,14 @@ industry; the board; management incentives and pay; ownership; the governance st
 and CEO, more than one share class, an auditor of 20 years or more, related person transactions, pay that
 moved against shareholder returns); environmental and social facts; how the material topics tie to the
 listed risks and whether the cost of equity carries a company-specific premium; and an ESG scorecard
-table. Facts are labelled reported fact and cite the filing; the view is labelled judgment. The sell-side
-layout has no ESG section, so nothing is added there.
+table. Facts are labelled reported fact and cite the filing; the view is labelled judgment.
+
+The sell-side note has an **optional** "ESG and governance" section (`ReportTemplate.optional`): off by
+default; the analyst switches it on under "Optional sections" in the editor's View & fields tab (saved as
+`ViewOutput.optional_sections = ["esg"]`) before running the agent. It goes before Catalysts and is one
+paragraph (`sections.esg_short`): the material factors, say on pay, board independence and leadership, pay
+versus performance and voting control, the governance view, and the material E or S topics among the risks
+to the price target. No scorecard. The buy-side memo offers no ESG section.
 
 Tests: `tests/unit/stage2/test_esg_governance.py` (readers, agent on offline EDGAR fixtures in
 `tests/fixtures/sec/esg/`, failures) and `tests/unit/stage6/test_report_esg.py`.

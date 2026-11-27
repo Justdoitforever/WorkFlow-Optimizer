@@ -1821,10 +1821,81 @@ def _esg_risk(c: Ctx, label: str, topic: str) -> str:
     return ""
 
 
-def esg(c: Ctx) -> Writer:
+SHORT_GOV = ("say_on_pay", "board_independence", "board_leadership", "pay_alignment", "control")
+
+
+def esg_short(c: Ctx) -> Writer:
+    """ESG and governance in a sell-side note (an optional section): one paragraph. The factors material
+    to the industry, the few governance facts a reader of a note needs (say on pay, board independence
+    and leadership, pay versus performance, voting control), the governance view, and the material E or S
+    topics that are among the risks to the price target. Same facts and labels as the CFA section."""
+    from erw.ingest import industry_library as lib
+    from erw.services.esg_governance import Assessment
+
+    w = Writer()
+    e = c.esg
+    stage = c.r(2)
+    topics = lib.esg_topics()
+    labels = [str((topics.get(t) or {}).get("label") or t).lower() for t in e.material]
+    if e.analyst_material:
+        w.say(
+            "The material ESG factors in our research are " + join_names(e.analyst_material),
+            ASSUMPTION,
+            stage,
+        )
+    elif labels:
+        w.say(
+            f"For {e.industry or 'a company of this kind'}, the ESG factors most likely to move value are "
+            f"{join_names(labels[:3])}",
+            ASSUMPTION,
+            stage,
+        )
+    gov = {x.topic: x for x in e.facts if x.topic in SHORT_GOV}
+    for t in SHORT_GOV:
+        if t in gov:
+            _esg_say(w, c, gov[t])
+    a = e.assessment or Assessment()
+    if a.concerns:
+        w.say(f"Governance concerns, on our reading: {join_names(a.concerns[:3])}", JUDGMENT, stage)
+    elif a.strengths:
+        w.say(f"Governance strengths, on our reading: {join_names(a.strengths[:3])}", JUDGMENT, stage)
+    ties: list[tuple[str, str]] = []
+    for x in e.facts:
+        if x.pillar in ("environmental", "social") and x.material:
+            risk = _esg_risk(c, x.label, x.topic)
+            if risk and risk not in [r for _, r in ties]:
+                ties.append((x.label, risk))
+    for lab, risk in ties[:2]:
+        w.say(
+            f"{lab[:1].upper() + lab[1:]} is among the risks to our price target (“{risk}”)",
+            JUDGMENT,
+            stage,
+        )
+    if not ties:
+        es = [x for x in e.facts if x.pillar in ("environmental", "social") and x.material]
+        if es:
+            _esg_say(w, c, es[0])
+    if not gov and not e.facts:
+        proxy_missing = [m for m in e.unreadable if m.startswith("DEF 14A")]
+        w.note(
+            (
+                f"The proxy statement could not be used ({proxy_missing[0].split(': ', 1)[-1]}); "
+                if proxy_missing
+                else ""
+            )
+            + "no ESG and governance facts are recorded in Stage 2: run its suggestions to add them"
+        )
+    w.end()
+    return w
+
+
+def esg(c: Ctx, short: bool = False) -> Writer:
     """Environmental, social and governance (CFA layout): the factors material to the industry, the
     board, pay alignment and ownership, the material E and S risks and what they mean for the risk list
-    and the cost of equity, and a scorecard. Facts are labelled and cited; the assessment is judgment."""
+    and the cost of equity, and a scorecard. Facts are labelled and cited; the assessment is judgment.
+    ``short``: the sell-side note's one-paragraph version (:func:`esg_short`)."""
+    if short:
+        return esg_short(c)
     w = Writer()
     e = c.esg
     by: dict[str, list[Any]] = {}
