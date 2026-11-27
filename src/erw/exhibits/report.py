@@ -27,8 +27,14 @@ REF = re.compile(r"\[\[(ex_[0-9a-z]{3,12})\]\]")
 MAX_DEFAULT_PER_SECTION = 4
 
 
-def new_id(taken: set[str] | None = None) -> str:
+def new_id(taken: set[str] | None = None, seed: str = "") -> str:
+    """A fresh exhibit id. With ``seed`` (a chart key) the id is the same every time it is free, so a
+    drafted text that cites a proposed exhibit still finds it when the agent runs again."""
     taken = taken or set()
+    if seed:
+        eid = f"ex_{hashlib.sha1(seed.encode()).hexdigest()[:4]}"
+        if eid not in taken:
+            return eid
     while True:
         eid = f"ex_{uuid4().hex[:4]}"
         if eid not in taken:

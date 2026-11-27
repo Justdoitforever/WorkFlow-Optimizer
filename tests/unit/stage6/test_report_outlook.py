@@ -250,13 +250,13 @@ def test_arr_drives_the_build_and_other_kpis_are_context_only():
     assert "Total ending ARR was $1,650m in Q3 FY26, from $1,600m in Q2 FY26 (+3.1%)" in biz.body
     hist = _claims(biz, "Total ending ARR was")[0]
     assert hist["claim_type"] == FACT
-    fc = _claims(biz, "It drives the Stage 4 build")[0]
+    fc = _claims(biz, "It drives our build")[0]
     assert fc["claim_type"] == ASSUMPTION
     assert "$1,700m at the end of FY26E and $1,800m at the end of FY27E" in fc["text"]
     st = _claims(biz, "The brokers expect")[0]
     assert st["claim_type"] == CONSENSUS and "doc_a" in st["evidence_ids"]
     assert "$1,700m at the end of Q4 FY26" in st["text"] and "in line with" in st["text"]
-    ctx = _claims(biz, "context only")[0]
+    ctx = _claims(biz, "which our forecast does not use")[0]
     assert "RPO 2,150 (Q3 FY26)" in ctx["text"]  # no unit stated anywhere: no $ guessed
     assert "Total ending ARR" not in ctx["text"]
 
@@ -305,8 +305,9 @@ def test_retailer_without_kpis_or_quarters_says_so_and_proposes_nothing():
     d = _draft(retailer())
     _sourced(d)
     biz = _section(d, "business")
-    no_kpi = _claims(biz, "No company KPI was approved in Stage 3")[0]
-    assert "United States and Canada (growth rates)" in no_kpi["text"]
+    built = _claims(biz, "Our revenue forecast is built from")[0]
+    assert "United States and Canada (growth rates)" in built["text"]
+    assert "_No company KPI was approved in Stage 3, so no KPI trend is drafted._" in biz.body  # a note
     est = _section(d, "estimates")
     assert "no reported quarter of the current fiscal year" in est.body
     assert "Stage 4 has no quarterly estimates" in est.body

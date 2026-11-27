@@ -224,6 +224,8 @@ class Quality:
 
 # ------------------------------------------------------------------ evaluation
 SKIP_GROUPS = ("claims",)  # the rubric has its own evidence criterion
+# checks the rubric scores with a criterion of its own: an exhibit no text cites ("exhibits.referenced")
+SKIP_IDS = ("exhibits.uncited",)
 
 
 def _consistency(
@@ -251,7 +253,7 @@ def _consistency(
     groups: dict[str, list[tuple[str, Any]]] = {}
     for item in items:
         group = str(getattr(item, "group", "") or "Consistency")
-        if group.lower().startswith(SKIP_GROUPS):
+        if group.lower().startswith(SKIP_GROUPS) or str(getattr(item, "id", "")) in SKIP_IDS:
             continue
         status = str(getattr(item, "status", "") or level.get(str(getattr(item, "level", "")), ""))
         groups.setdefault(group, []).append((status, item))

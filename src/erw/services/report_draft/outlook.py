@@ -135,12 +135,8 @@ def kpi_business(c: Ctx, w: Writer) -> None:
         w.end()
         return
     if not ks:
-        w.say(
-            f"No company KPI was approved in Stage 3, so no KPI trend is drafted; our revenue forecast is "
-            f"built from {_builds(c)}",
-            FACT,
-            c.r(3, 4),
-        )
+        w.say(f"Our revenue forecast is built from {_builds(c)}", ASSUMPTION, c.r(4)).cite("revenue_build")
+        w.note("No company KPI was approved in Stage 3, so no KPI trend is drafted")
         w.end()
         return
     drivers = [k for k in ks if k.drives]
@@ -154,7 +150,7 @@ def kpi_business(c: Ctx, w: Writer) -> None:
             if k.unit != "pct" and pv:
                 line += f" ({pct(v / pv - 1, 1, sign=True)})"
         w.say(line, FACT, c.r(3))
-        drive = f"It drives the Stage 4 build “{k.build}”" + (f" ({k.build_how})" if k.build_how else "")
+        drive = f"It drives our build for “{k.build}”" + (f" ({k.build_how})" if k.build_how else "")
         if k.forecast:
             p0, f0 = k.forecast[0]
             at = "at the end of" if k.level else "in"
@@ -166,7 +162,7 @@ def kpi_business(c: Ctx, w: Writer) -> None:
                     if k.level
                     else f" and {fmt(fl, k.unit)} in {sp(pl)}"
                 )
-        w.say(drive, ASSUMPTION, c.r(4))
+        w.say(drive, ASSUMPTION, c.r(4)).cite("kpi_drivers", "kpi")
         if k.forecast and k.level and k.street_metric:
             p0, f0 = k.forecast[0]
             fy = re.sub(r"[AE]$", "", p0)
@@ -184,10 +180,10 @@ def kpi_business(c: Ctx, w: Writer) -> None:
         parts = [f"{k.label} {fmt(k.history[-1][1], k.unit)} ({sp(k.history[-1][0])})" for k in context[:5]]
         more = f", and {len(context) - 5} more" if len(context) > 5 else ""
         head = (
-            "Other KPIs approved in Stage 3, shown for context only (the forecast does not use them): "
+            "Other reported KPIs, which our forecast does not use: "
             if drivers
-            else f"None of the KPIs approved in Stage 3 drives our revenue forecast, which is built from "
-            f"{_builds(c)}; they are shown for context only: "
+            else f"None of the reported KPIs drives our revenue forecast, which is built from {_builds(c)}; "
+            "for context: "
         )
         w.say(head + "; ".join(parts) + more, FACT, c.r(3, 4))
         w.end()
@@ -302,7 +298,7 @@ def _remaining(c: Ctx, w: Writer, cy: ol.CurrentYear) -> None:
         b = sum(v for v in before if v is not None)
         if b:
             line += f", {pct(rest / b - 1, 1, sign=True)} on the same period a year earlier ({musd(b)})"
-    w.say(line, ASSUMPTION, c.r(4))
+    w.say(line, ASSUMPTION, c.r(4)).cite("quarterly_estimates")
     qt = ol.quarters(_fc(c), _lines(c))
     by_q = {r.quarter: r for r in (qt.rows if qt else [])}
     guided = [by_q[q].guidance for q in cy.remaining if q in by_q and by_q[q].guidance]

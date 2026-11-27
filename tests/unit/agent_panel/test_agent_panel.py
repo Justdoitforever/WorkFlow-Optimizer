@@ -246,7 +246,9 @@ def test_stage6_agent_answers_from_approved_outputs():
     answers = [p.proposed_value for p in props if p.target_path == "key_question_answers[]"]
     assert len(answers) == 2
     a5 = next(a for a in answers if a["question"].startswith("What does"))
-    assert "$112.50" in a5["answer"] and a5["object_refs"] == ["stage5:o5"]
+    # its own answer, from the drafted valuation sentences, citing the approved valuation
+    assert "$" in a5["answer"] and "stage5:o5" in a5["object_refs"]
+    assert len({a["answer"] for a in answers}) == len(answers)  # no two questions share an answer
     # catalysts are dated events or say "date not found"; an external factor is not a catalyst or a risk
     cats = [p for p in props if p.target_path == "catalysts[]"]
     assert cats and all(p.proposed_value["date"] or "No date was found" in p.rationale for p in cats)

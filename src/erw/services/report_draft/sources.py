@@ -14,6 +14,7 @@ owner's rule, AGENTS.md).
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
@@ -51,6 +52,7 @@ class Sources:
     problems: list[str] = field(default_factory=list)  # "<source>: <error>" for each unreadable source
     notes: list[str] = field(default_factory=list)  # figures left out on purpose, with the reason
     edgar_checked: bool = False  # EDGAR was asked (False: no ticker / CIK to ask with)
+    _short: dict[int, str] = field(default_factory=dict, repr=False, compare=False)
 
     @property
     def short(self) -> str:
@@ -58,7 +60,18 @@ class Sources:
         from erw.services.report_draft.text import names_of
 
         names = [n for n in names_of(self.company, self.ticker) if not n.isupper() or len(n) > 5]
-        return names[-1] if names else (self.company or self.ticker or "The company")
+        name = names[-1] if names else (self.company or self.ticker or "The company")
+        key = id(self.tenk)
+        if key in self._short:
+            return self._short[key]
+        if self.tenk and names:
+            # EDGAR's upper-case names come out as "Jpmorgan": use the casing the 10-K itself uses
+            text = (self.tenk.parts.get("business") or "")[:20000]
+            seen = re.findall(rf"\b{re.escape(name)}\b", text, flags=re.I)
+            if seen and name not in seen:
+                name = max(sorted(set(seen)), key=seen.count)
+        self._short[key] = name
+        return name
 
     def problem(self, source: str) -> str:
         """The recorded problem for a source ("10-K", "DEF 14A", "8-K"), or ""."""

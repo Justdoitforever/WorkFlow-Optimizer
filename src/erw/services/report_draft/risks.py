@@ -100,13 +100,26 @@ class _Factor:
     order: int = 0
 
 
+# a sentence that carries on from the one before it ("All of these outcomes could ...", "Although more
+# likely in times of stress, ..."): part of a risk factor's explanation, never its headline
+_CONTINUES = re.compile(
+    r"^(?:all|any|each|both|either|none|some|many|most|much) of (?:these|those|the foregoing|this|that|them)\b"  # noqa: E501
+    r"|^(?:these|those|this|that|such|it|they|there can be|there is no|there are no|although|though|while|"
+    r"whereas|however|furthermore|moreover|in addition|additionally|also|further|more broadly|similarly|"
+    r"likewise|for example|for instance|as a result|consequently|accordingly|in particular|in that event|"
+    r"in such|if so|even if|any such|other|similar|actions by)\b",
+    re.I,
+)
+
+
 def _headline(line: str, nxt: str) -> bool:
-    """A risk headline: one sentence that starts a new thought (capital letter, no bullet), names a
-    possible harm, and is followed by a longer explanation."""
+    """A risk headline: one sentence that starts a new thought (capital letter, no bullet, not carrying on
+    from the sentence before), names a possible harm, and is followed by a longer explanation."""
     return (
         50 <= len(line) <= 420
         and line.endswith(".")
         and line[:1].isupper()
+        and not _CONTINUES.match(line)
         and len(nxt) > max(len(line), 250)
         and bool(_MODAL.search(line))
     )
@@ -144,37 +157,231 @@ def tenk_factors(risk_text: str) -> list[_Factor]:
     return out
 
 
-def short_name(headline: str, company: str) -> str:
-    """A risk's name from its headline: the condition before "could / may / which", in report prose,
-    at most about twelve words, cut at a natural break."""
-    full = _LEAD_IN.sub("", third_person(headline, company).rstrip("."))
-    s = re.split(r",? (?:which|and if|and,? as a result)\b", full)[0]
-    m = re.match(
-        r"^(?:If|Because|As|Should) (.+?), (?=(?:its|it|the|this|that|such|these|there)\b|[A-Z][A-Za-z]+ "
-        r"(?:may|could|might|will|would)\b)",
+_BREAK = {
+    "in", "of", "for", "with", "including", "and", "or", "to", "by", "from", "on", "at", "that", "which",
+    "as", "such", "if", "when", "where", "while", "because", "through", "into", "across", "among", "not",
+}  # fmt: skip
+_ADJ = r"\w+(?:ant|ent|ive|al|ous|ful|ic|able|ible|ing|ed)"
+_CONSEQUENCE = (
+    r"(?:could|may|might|would|can|will) (?:not )?(?:also )?(?:in the future )?(?:be |have |cause |result |"
+    r"lead |adversely|negatively|materially|significantly|harm|affect|impair|disrupt|reduce|increase|"
+    r"decrease|subject|expose|limit|damage|suffer|require|trigger|put|make|create|incur|impact|weaken|"
+    r"hurt|threaten|negatively)"
+)
+_CO = "CO"  # the company, wherever the headline names it
+_GERUND = {"incur": "incurring", "occur": "occurring", "commit": "committing", "permit": "permitting"}
+# (pattern, replacement) on a clause whose subject may be the company (CO): what the risk is, as a noun
+_PHRASES: tuple[tuple[str, str], ...] = (
+    (r"^there (?:is|are|may be|could be) (?:a |an )?(.+)$", r"\1"),
+    (r"^CO (?:\w+ ){0,2}?(?:is|are|be) unable to (.+)$", r"Inability to \1"),
+    (r"^CO (?:may|could|might|would) not be able to (.+)$", r"Inability to \1"),
+    (
+        r"^CO (?:may |could |might |would )?(?:does not|do not|did not|not|fails? to|failed to) (.+)$",
+        r"Failure to \1",
+    ),
+    (
+        r"^CO (?:may |could |might )?(?:be |is |are )?unsuccessful (?:at |in )?(\w+ing)\b(.*)$",
+        r"Failure to \1\2",
+    ),
+    (r"^CO (?:may |could |might )?(?:be |is |are )?unsuccessful (?:at |in )?(.+)$", r"Failure in \1"),
+    (
+        r"^(?:CO|(?:\w+ )?business(?:es)?|operations) (?:is|are|may be|could be) (?:highly |heavily |substantially )?"  # noqa: E501
+        r"dependent (?:up)?on (.+)$",
+        r"Dependence on \1",
+    ),
+    (r"^CO (?:depends?|relies?) (?:up)?on (.+)$", r"Dependence on \1"),
+    (r"^CO (?:is|are) (?:a )?holding company and depends? on (.+)$", r"Dependence on \1"),
+    (
+        r"^CO receives? (?:a )?(?:\w+ )?(?:amount|portion|share|percentage|majority) of (?:its )?revenue from (.+)$",  # noqa: E501
+        r"Dependence on \1",
+    ),
+    (
+        r"^(?:CO|(?:\w+ )?business(?:es)?|operations) (?:faces?|is exposed to|are exposed to|is subject to|are subject to|"  # noqa: E501
+        r"has been subject to) (?:the burden and )?(?:\w+ )?risks? (?:associated with|relating to|related to|of|from|"  # noqa: E501
+        r"inherent in) (.+)$",
+        r"Risks of \1",
+    ),
+    (r"^CO (?:is|are)(?:, and (?:may|could) (?:\w+ ){0,4}become,)? subject to (.+)$", r"\1"),
+    (r"^CO (?:has been|have been|is|are|may become|could become) subject to (.+)$", r"\1"),
+    (r"^CO (?:is|are) (?:involved in|party to) (.+)$", r"\1"),
+    (r"^CO (?:faces?|participates? in|operates? in|competes? in|confronts?) (.+)$", r"\1"),
+    (r"^CO seeks? to (.+)$", r"Plans to \1"),
+    (r"^(.+?) exposes? CO to .*$", r"\1"),
+    (r"^(.+?) (?:is|are|was|were|be|been|become|becomes) (?:damaged|harmed)$", r"Damage to \1"),
+    (r"^(.+?) (?:is|are|was|were|be|been|become|becomes) impaired$", r"Impairment of \1"),
+    (r"^(.+?) (?:is|are|was|were|be|been) (?:disrupted|interrupted)$", r"Disruption of \1"),
+    (r"^(.+?) (?:is|are) (?:vital|critical|important|essential|integral) to\b.*$", r"\1"),
+    (r"^(.+?) (?:is|are) (?:a )?(?:\w+ )?part of\b.*$", r"\1"),
+    (r"^(.+?) (?:is|are) subject to (.+)$", r"\2"),
+    (r"^(.+?) (?:have|has|may) (?:in the past )?fluctuated?\b.*$", r"Fluctuations in \1"),
+    (r"^(.+?) (?:fails?|failed) to (.+)$", r"Failure to \2"),
+    (r"^(?:issues|matters|uncertaint(?:y|ies)|risks?|developments) (?:relating|related) to (.+)$", r"\1"),
+    (r"^CO (?:is|are) able to (.+)$", r"Ability to \1"),
+    (
+        r"^(?:\w+ ){1,5}(?:has|have|contains?) ((?:\w+ )*?(?:cycles?|exposure|concentration|dependence|requirements))\b.*$",  # noqa: E501
+        r"\1",
+    ),
+)
+
+
+def title(headline: str, company: str, names: list[str] | None = None) -> str:
+    """A risk's title in 3 to 7 words, built from its headline (a 10-K risk-factor heading or a broker's
+    risk sentence) the way a broker names a risk: "Damage to reputation or brands", "Inability to
+    maintain sales channels", "Legal risks from civil and governmental proceedings". The headline itself
+    stays the risk's description. Rules about how risk factors are worded, nothing about any company."""
+    s = _LEAD_IN.sub("", third_person(headline, company).rstrip(". "))
+    s = re.split(r"(?<=[a-z)])\. (?=[A-Z])", s)[0]  # one sentence
+    s = _acronyms(s)
+    s = re.sub(r"\s*\([^()]*\)", "", s)
+    s = re.sub(r"\b(\w+) or perceived \1\b", r"\1", s, flags=re.I)
+    s = re.sub(r"^(?:over|in|during|since|from time to time|historically)\b[^,]{0,40}, ", "", s, flags=re.I)
+    own = [re.sub(r"[\s&,.]+$", "", n) for n in [company, *(names or [])]]
+    own += [n.replace(" ", "") for n in own if " " in n]  # "JPMorgan Chase" is also "JPMorganChase"
+    for n in sorted({x for x in own if len(x) > 1}, key=len, reverse=True):
+        sfx = r"(?:,? (?:&\s*Co\.?|Inc\.?|Corp\.?|Corporation|Company|Ltd\.?|plc))?"
+        s = re.sub(rf"\b{re.escape(n)}{sfx}(?:’s|'s|’|')\s+", "", s, flags=re.I)  # its own X -> X
+        s = re.sub(rf"\b{re.escape(n)}{sfx}(?![\w’'])", _CO, s, flags=re.I)
+    s = re.sub(r"\b(?:the (?:Firm|Company|Bank|Corporation))\b(?:’s|'s)?", _CO, s)
+    s = re.sub(r"\b(?:its|their|it’s)\s+", "", s, flags=re.I)
+    s = re.sub(r"\b(?:It|it)\b", _CO, s)  # "us" in the filing, "it" in report prose: the company
+    s = re.sub(r"\bCO(?:’s|'s)\s+", "", s)
+    cands: list[str] = []
+    cond = r"^(?:If|Should|Because|In the event that|To the extent that) (.+?)"
+    m = re.match(cond + r", (?=CO\b|(?:\w+ ){0,3}?(?:may|could|might|would|will|can)\b)", s) or re.match(
+        cond + r", ", s
+    )
+    if m:
+        cands.append(m.group(1))
+    m = re.search(r"\b(?:could|may|might) (?:\w+ ){0,3}?suffer if (.+)$", s)
+    if m:
+        cands.append(m.group(1))
+    m = re.search(
+        r"\b(?:affected|harmed|hurt|impacted|disrupted) (?:\w+ )?by (.+)$|\blosses (?:arising|resulting) "
+        r"from (.+)$",
         s,
     )
     if m:
-        s = m.group(1)
-    else:
-        s = re.split(
-            r"\b(?:could|may|might|would|can|will) (?:have|harm|adversely|materially|negatively|cause|result|"
-            r"reduce|affect|subject|impair|disrupt|lead|limit|increase|decrease|damage|expose)\b",
-            s,
-        )[0]
-    s = re.sub(r"^(?:the )?(?:risks? (?:of|that|related to|associated with) )", "", s, flags=re.I).strip(
-        " ,;:"
+        cands.append(m.group(1) or m.group(2))
+    m = re.match(r"^((?:\w+ ){0,3}\w+) (?:may|could|might) (?:be unable|not be able|fail) to (.+)$", s)
+    if m and not m.group(1).startswith(_CO):
+        what = re.split(r",? or (?:may|could|might)\b", m.group(2))[0]
+        cands.append(f"{m.group(1)} failing to {what}")
+    parts = re.split(rf",? \b{_CONSEQUENCE}\b", s, maxsplit=1)
+    if len(parts) > 1:
+        cands.append(parts[0])
+    short = ""
+    for cand in cands:
+        t = _noun_phrase(cand)
+        if len(t.split()) >= 3:
+            return t
+        short = short or t
+    if short:  # a one- or two-word risk ("Climate change"): what the company is exposed to
+        return f"Exposure to {short[0].lower() + short[1:] if not short[:2].isupper() else short}"
+    t = _noun_phrase(re.split(r",? (?:which|and,? if|and,? as a result|and if)\b", s)[0])
+    if len(t.split()) >= 3:
+        return t
+    words = [w for w in s.split() if w != _CO][:7]
+    while words and words[-1].lower().strip(",;:") in _BREAK:
+        words.pop()
+    t = " ".join(words).strip(" ,;:")
+    return t[:1].upper() + t[1:]
+
+
+def _infinitive(stem: str) -> str:
+    """The verb of a gerund's stem: "innovat" -> "innovate", "implement" -> "implement", "plann" -> "plan"."""
+    if len(stem) > 3 and stem[-1] == stem[-2] and stem[-1] not in "lsz":
+        return stem[:-1]
+    if re.search(r"(?:at|iz|ys|uc|rv|lv|ov|ag|et|ic|ur|ut|it|in|as|os|ud|id)$", stem) and not re.search(
+        r"(?:ain|oin|een|it(?<=uit)|ait|eat|oat)$", stem
+    ):
+        return stem + "e"
+    return stem
+
+
+def _acronyms(s: str) -> str:
+    """ "environmental, social or governance (ESG) goals" -> "ESG goals": a spelled-out list followed by its
+    acronym is shortened to the acronym (the initials must match)."""
+
+    def one(m: re.Match[str]) -> str:
+        acr, words = m.group(2), m.group(1).split()
+        heads = [w.strip(",") for w in words if w.strip(",").lower() not in ("and", "or", "of", "the", "&")]
+        if len(heads) < len(acr):
+            return m.group(0)
+        tail = heads[-len(acr) :]
+        if "".join(w[0] for w in tail).upper() != acr:
+            return m.group(0)
+        first = max(i for i, w in enumerate(words) if w.strip(",") == tail[0])
+        return " ".join([*words[:first], acr])
+
+    return re.sub(r"((?:[\w-]+,? ){1,8}[\w-]+) \(([A-Z]{2,6})\)", one, s)
+
+
+def _noun_phrase(clause: str) -> str:
+    """A clause as a short noun phrase (at most 7 words), or "" when it cannot be made one."""
+    s = clause.strip(" ,;:.")
+    s = re.sub(r"\b(?:resulting|arising|stemming) from\b", "from", s)
+    full = s
+    s = re.sub(r"\s+(?:have|has|had) \w+ed(?: and)?$", "", s)
+    s = re.sub(
+        r",? (?:including|such as|on which|that|which|whether|as well as|combined with|due to|in response to|"
+        r"as a result of)\b.*$",
+        "",
+        s,
     )
-    s = re.sub(r"\s+(?:and|or|have caused and|has caused and|have|has|is|are)$", "", s).strip(" ,;:")
-    if len(s.split()) < 3:
-        s = full
+    s = re.sub(r"^(?:any|a|an|the|certain|significant|substantial)\s+", "", s, flags=re.I)
+    s = re.sub(r"^(?:any|a|an|the|significant|substantial)\s+", "", s, flags=re.I)
+    for pat, rep in _PHRASES:
+        if re.search(pat, s, re.I):
+            s = re.sub(pat, rep, s, count=1, flags=re.I)
+            break
+    else:
+        m = re.match(r"^CO (?:may |might |could |will )?(?:not )?(\w+) (.+)$", full)
+        if m:  # "CO may sell products that ..." -> "Selling products ..."
+            verb = m.group(1).lower()
+            if verb in ("is", "are", "be", "has", "have", "was", "were", "may", "can", "could", "might"):
+                return ""
+            ing = _GERUND.get(verb) or (
+                verb[:-1] + "ing" if verb.endswith("e") and not verb.endswith("ee") else verb + "ing"
+            )
+            s = f"{ing.capitalize()} {m.group(2)}"
+        elif re.match(r"^CO\b", s):
+            return ""
+    s = re.sub(
+        r"^(Failure to|Inability to) (\w+?)ing\b", lambda m: f"{m.group(1)} {_infinitive(m.group(2))}", s
+    )
+    s = re.sub(r"^(?:any|a|an|the|certain|significant|substantial)\s+", "", s, flags=re.I)
+    s = re.sub(r"\b(?:CO|it) with\b", "", s)  # "provide us with quality merchandise" -> "provide quality ..."
+    if re.search(r"\bCO\b", s):
+        s = re.sub(r"\s*\bCO\b\s*", " ", s)
+    s = re.sub(r"\b(?:a|an) (?:number|variety|range|series|portion) of ", "", s)
+    s = re.sub(r"\s+", " ", s).strip(" ,;:")
+    if len(s.split()) > 7:
+        s = re.sub(r"\bto (\w+)(?:, \w+)*,? and \w+\b", r"to \1", s)  # "to develop, manage and maintain"
+    if len(s.split()) > 7:
+        first, _, rest = s.partition(" ")
+        rest = re.sub(rf"\b{_ADJ} and {_ADJ} (?=\w)", "", rest)  # "relevant and comprehensive digital"
+        rest = re.sub(
+            r"\b(?:a|an|the|any|certain|significant|substantial|potential|"
+            r"\w+(?:ally|ively|ently|antly|ously|fully|ingly|edly|ately))\b\s*",
+            "",
+            rest,
+        )
+        s = f"{first} {rest}".strip()
     words = s.split()
-    if len(words) > 12:
-        cut = " ".join(words[:12])
-        m2 = re.match(r"^(.{25,}?)(?:,| or | and | in | to | of )[^,]*$", cut)
-        s = (m2.group(1) if m2 else cut).rstrip(",;: ")
-    s = re.sub(r"[,;:]?\s+(?:and|or|but|which|that|to|of|in|with)$", "", s.rstrip(".…")).strip(" ,;:")
-    return s[:1].upper() + s[1:]
+    if len(words) > 7:
+        # cut at the last joining word within seven words, unless that leaves a list hanging ("X, Y");
+        # else before the list starts
+        cut = next((j for j in range(7, 2, -1) if words[j].lower() in _BREAK), 0)
+        if cut and any(w.endswith(",") for w in words[max(0, cut - 2) : cut]):
+            cut = 0
+        if not cut:
+            cut = next((j for j in range(3, 8) if words[j - 1].endswith(",")), 0)
+        words = words[:cut] if cut else words[:7]
+    while words and (words[-1].lower().strip(",;:") in _BREAK or words[-1].lower() in ("a", "an", "the")):
+        words.pop()
+    t = " ".join(words).strip(" ,;:")
+    t = re.sub(r"^(?:the|a|an) ", "", t, flags=re.I)
+    return t[:1].upper() + t[1:] if t else ""
 
 
 def _model_words(src: Sources) -> set[str]:
@@ -198,6 +405,7 @@ def _backing(fac_words: set[str], quotes: list[Quote], used: set[str]) -> list[Q
 def build(src: Sources, f: Fin, limit: int = 6) -> list[Risk]:
     """The report's risks, most material first."""
     words = _model_words(src)
+    own = tx.names_of(src.company, src.ticker)
     quotes = [
         q for q in broker_sentences(src) if re.search(r"\brisks?\b|\bdownside\b|\bbear\b", q.text, re.I)
     ]
@@ -217,7 +425,7 @@ def build(src: Sources, f: Fin, limit: int = 6) -> list[Risk]:
         if len(out) >= limit:
             break
         fw = tx.words_of(fac.headline)
-        name = short_name(fac.headline, src.short)
+        name = title(fac.headline, src.short, own)
         if any(
             len(tx.words_of(r.name) & tx.words_of(name)) >= max(2, len(tx.words_of(name)) - 1) for r in out
         ):
@@ -234,12 +442,12 @@ def build(src: Sources, f: Fin, limit: int = 6) -> list[Risk]:
             continue
         used.add(q.text)
         qw = tx.words_of(q.text)
-        name = short_quote(
-            re.sub(
-                r"^.*?(?:risks? (?:include|to [^:]+?)|key risks?|bear case)[:,]?\s*", "", q.text, flags=re.I
-            ),
-            12,
-        ).rstrip(".…")
+        rest = re.sub(
+            r"^.*?(?:risks? (?:include|to [^:]+?)|key risks?|bear case)[:,]?\s*", "", q.text, flags=re.I
+        )
+        # the broker's own heading ("Slower cloud migration: ...") when it is a title, else one from the text
+        head = re.match(r"^([A-Z][\w ,&/'’-]{8,60}?):\s", rest)
+        name = head.group(1) if head and 3 <= len(head.group(1).split()) <= 7 else title(rest, src.short, own)
         if len(name.split()) < 3 or any(len(qw & tx.words_of(r.name)) >= 2 for r in out):
             continue
         r = Risk(

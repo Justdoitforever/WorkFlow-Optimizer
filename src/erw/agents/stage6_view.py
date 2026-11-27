@@ -205,7 +205,7 @@ def exhibit_proposals(
         c = catalog.get(item["chart"])
         if c is None:
             continue
-        eid = exr.new_id(taken)
+        eid = exr.new_id(taken, seed=c.key)
         taken.add(eid)
         settings = risk_matrix if c.key == "risk_matrix" else ""
         out.append(
@@ -326,7 +326,7 @@ class ViewAgent:
                     )
                     for p in src.problems
                 ]
-            draft = rdft.draft(src, template, view)
+            draft = rdft.draft(src, template, view, exhibit_marks=True)
         except Exception as exc:  # noqa: BLE001 - the drafting engine must never block the other proposals
             ctx.notes.append(f"Report draft not written: {type(exc).__name__}: {exc}")
         if draft is not None:
@@ -344,29 +344,49 @@ class ViewAgent:
             if not text or norm_question(text) in answered:
                 continue
             stage = int((q or {}).get("stage") or 6)
-            summary, ctype = stage_summary(stage, inh)
-            conclusion = draft.conclusion(stage) if draft is not None else ""
-            answer = " ".join(x for x in (summary, conclusion) if x).strip()
             ref = [r[stage]] if stage in r else []
+            if draft is not None:
+                # its own answer: the drafted sentences that bear on this question (none shared)
+                ans = draft.answer(text)
+                refs_ = list(dict.fromkeys(x for c in ans.claims for x in c.get("object_refs") or []))
+                ev_ids = list(dict.fromkeys(x for c in ans.claims for x in c.get("evidence_ids") or []))
+                out.append(
+                    Proposal(
+                        agent_id=AGENT,
+                        target_path="key_question_answers[]",
+                        proposed_value={
+                            "question": text,
+                            "answer": ans.text,
+                            "claim_type": ans.claim_type,
+                            "evidence_ids": ev_ids,
+                            "object_refs": refs_ or ref,
+                        },
+                        rationale=(
+                            f"Answer to “{text[:80]}” from {len(ans.claims)} drafted sentence"
+                            f"{'s' if len(ans.claims) != 1 else ''} that bear on it ({_mix(ans.claims)}); "
+                            "draft for your judgment."
+                            if ans.found
+                            else f"Nothing in the draft bears on “{text[:80]}”: answer it yourself."
+                        ),
+                        confidence=0.5 if ans.found else 0.2,
+                        claim_type=ClaimType.AI_GENERATED,
+                        evidence=_claim_evidence(ans.claims, r) or stage_evidence(r, stage),
+                    )
+                )
+                continue
+            summary, ctype = stage_summary(stage, inh)
             out.append(
                 Proposal(
                     agent_id=AGENT,
                     target_path="key_question_answers[]",
                     proposed_value={
                         "question": text,
-                        "answer": answer,
-                        "claim_type": (ClaimType.ANALYST_JUDGMENT if conclusion else ctype).value
-                        if answer
-                        else ClaimType.ANALYST_JUDGMENT.value,
+                        "answer": summary,
+                        "claim_type": ctype.value if summary else ClaimType.ANALYST_JUDGMENT.value,
                         "evidence_ids": [],
                         "object_refs": ref,
                     },
-                    rationale=f"Answer to “{text[:80]}” from the approved Stage {stage} output"
-                    + (
-                        "; the last sentence is a drafted conclusion: draft for your judgment."
-                        if conclusion
-                        else "."
-                    ),
+                    rationale=f"Answer to “{text[:80]}” from the approved Stage {stage} output.",
                     confidence=0.5,
                     claim_type=ClaimType.AI_GENERATED,
                     evidence=stage_evidence(r, stage),
@@ -537,6 +557,15 @@ class ViewAgent:
             out += exhibit_proposals(ctx, view, planned, context, matrix)
         except Exception as e:  # noqa: BLE001 - exhibits are optional; never block the text proposals
             ctx.notes.append(f"Exhibits not proposed: {type(e).__name__}: {e}")
+        # drafted text cites the exhibits that show its figures: those in the report, else those proposed
+        chart_ids = {str(e.get("chart")): str(e["id"]) for e in exr.exhibits(view)}
+        for prop in out:
+            v = prop.proposed_value
+            if prop.target_path == "exhibits[]" and isinstance(v, dict):
+                chart_ids.setdefault(str(v.get("chart")), str(v.get("id")))
+        for prop in out:
+            if prop.target_path == "draft_sections[]" and isinstance(prop.proposed_value, dict):
+                prop.proposed_value = rdft.link_section(prop.proposed_value, chart_ids)
         if not inh.get(StageId.VALUATION.key):
             ctx.notes.append(
                 "No approved valuation: the target, upside and valuation sections are not drafted."

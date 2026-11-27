@@ -16,10 +16,12 @@ variant view, debates, rating) are labelled "draft for your judgment".
 A source that cannot be read is reported in the draft and in the agent's notes, and nothing is drafted
 from it (``Sources.problems``).
 
-**AI hook.** :data:`REWRITER` is ``None``. An AI model could later rewrite drafted sentences for style:
-set it to a callable ``(sentence, claim_type, section_title) -> sentence``. The engine applies it per
-claimed sentence and keeps each sentence's claim type and evidence, so a rewrite never loses its label.
-It must not add facts or numbers (the report checks compare every number with the approved model).
+**AI hook.** :data:`REWRITER` is ``None`` and nothing sets it. An AI model could later rewrite drafted
+sentences for style: set it to a callable ``(sentence, claim_type, section_title) -> sentence``. The
+engine applies it per claimed sentence and keeps each sentence's claim type and evidence, so a rewrite
+never loses its label. Every rewrite is checked before it is used (:func:`same_figures`): a sentence whose
+numbers, dates, fiscal years or exhibit references differ from the rule-based one is not used, and the
+rule-based sentence stays. The report checks then compare every number with the approved model as usual.
 """
 
 from __future__ import annotations
@@ -31,11 +33,12 @@ from typing import Any
 
 from erw.domain.stages.stage6_templates import ReportTemplate, substantive
 from erw.engine import basis as bs
-from erw.services.report_draft import analysis, catalysts, esg, risks, sections
+from erw.services.report_draft import analysis, answers, catalysts, esg, risks, sections
+from erw.services.report_draft import text as tx
 from erw.services.report_draft.sources import Sources, load
-from erw.services.report_draft.writer import Refs, Writer, money, pct
+from erw.services.report_draft.writer import Refs, Writer, link_exhibits, money, pct
 
-__all__ = ["REWRITER", "Draft", "DraftSection", "Refs", "Sources", "draft", "load"]
+__all__ = ["REWRITER", "Draft", "DraftSection", "Refs", "Sources", "draft", "link_section", "load"]
 
 REWRITER: Callable[[str, str, str], str] | None = None
 
@@ -83,10 +86,20 @@ class Draft:
     debates: list[analysis.Debate]
     problems: list[str] = field(default_factory=list)
     conclusions: dict[int, str] = field(default_factory=dict)  # stage -> drafted conclusion (judgment)
+    names: list[str] = field(default_factory=list)  # the company's names (not evidence for an answer)
+    _answerer: answers.Answerer | None = field(default=None, repr=False)
 
     def conclusion(self, stage: int) -> str:
         """A drafted conclusion for a key question assigned to ``stage`` ("" when none fits)."""
         return self.conclusions.get(stage) or ""
+
+    def answer(self, question: str) -> answers.Answer:
+        """A key question's own answer, from the draft's labelled sentences that bear on it; a sentence
+        given to one question is not given to another (erw.services.report_draft.answers). Ask the
+        questions in the brief's order."""
+        if self._answerer is None:
+            self._answerer = answers.Answerer(self.sections, self.names)
+        return self._answerer.answer(question)
 
     @property
     def matrix_settings(self) -> str:
@@ -115,8 +128,14 @@ WRITERS: dict[str, Callable[..., Writer]] = {
 }
 
 
-def draft(src: Sources, template: ReportTemplate, view: dict[str, Any] | None = None) -> Draft:
-    """The whole first draft for ``template``. Pure apart from :data:`REWRITER` (None by default)."""
+def draft(
+    src: Sources, template: ReportTemplate, view: dict[str, Any] | None = None, *, exhibit_marks: bool = False
+) -> Draft:
+    """The whole first draft for ``template``. Pure apart from :data:`REWRITER` (None by default).
+
+    ``exhibit_marks``: keep the chart markers (``[[chart:revenue]]``, :meth:`Writer.cite`) in section
+    bodies and claims, for the caller to turn into exhibit tags once it knows the report's exhibits
+    (:func:`link_section`); by default they are dropped."""
     view = view or {}
     f = analysis.fin(src)
     diffs = analysis.differences(src, f)
@@ -152,6 +171,9 @@ def draft(src: Sources, template: ReportTemplate, view: dict[str, Any] | None = 
         if not substantive(body):
             continue
         claims = w.claims
+        if not exhibit_marks:
+            body = link_exhibits(body, {})
+            claims = [{**cl, "text": link_exhibits(str(cl.get("text") or ""), {})} for cl in claims]
         if REWRITER is not None:
             body, claims = _rewrite(body, claims, spec.title)
         out.append(
@@ -177,6 +199,7 @@ def draft(src: Sources, template: ReportTemplate, view: dict[str, Any] | None = 
         deb,
         [*src.problems, *src.notes],
         _conclusions(c),
+        names=[*tx.names_of(src.company, src.ticker), src.short],
     )
 
 
@@ -197,6 +220,20 @@ def _conclusions(c: sections.Ctx) -> dict[int, str]:
         out[2] = f"Our read of the competitive position: {moat.rstrip('.')}."
     out[6] = pts[0][0] if pts else ""
     return {k: (v if v.endswith(".") else v + ".") for k, v in out.items() if v}
+
+
+def link_section(value: dict[str, Any], chart_ids: dict[str, str]) -> dict[str, Any]:
+    """A drafted section's proposal value (:meth:`DraftSection.proposal_value`) with its chart markers
+    turned into exhibit tags: ``chart_ids`` maps a chart key to the id of its exhibit in the report (or
+    proposed with it). Markers with no exhibit are dropped; each claim gets the same text as the body."""
+    out = dict(value)
+    out["body"] = link_exhibits(str(value.get("body") or ""), chart_ids)
+    out["_claims"] = [
+        {**cl, "text": link_exhibits(str(cl.get("text") or ""), chart_ids)}
+        for cl in value.get("_claims") or []
+        if isinstance(cl, dict)
+    ]
+    return out
 
 
 def _title(src: Sources, d: Any, rating: str) -> str:
@@ -249,7 +286,18 @@ def _fields(c: sections.Ctx, template: ReportTemplate) -> dict[str, Any]:
         if not pm.startswith("_"):  # a note that nothing could be drafted is not a pre-mortem
             out["premortem"] = pm
     out["risks"] = [r.name for r in c.risks]
+    # fields are plain text: no exhibit markers (an exhibit is cited from the section text)
+    out = {k: _unmarked(v) for k, v in out.items()}
     return {k: v for k, v in out.items() if v not in (None, "", [], {})}
+
+
+def _unmarked(v: Any) -> Any:
+    """A field value without chart markers (strings, and strings in lists)."""
+    if isinstance(v, str):
+        return link_exhibits(v, {})
+    if isinstance(v, list):
+        return [_unmarked(x) for x in v]
+    return v
 
 
 def _market_view(c: sections.Ctx) -> str:
@@ -312,8 +360,21 @@ def _street_eps(c: sections.Ctx, year: str) -> str:
     return ""
 
 
+_FIGURE = re.compile(
+    r"\[\[[a-z]+:[a-z0-9_]+\]\]|\[\[ex_[0-9a-z]+\]\]|\b(?:Q[1-4] )?FY\d{2,4}[AE]?\b|"
+    r"[-+]?\$?\d[\d,]*(?:\.\d+)?(?:%| ?(?:bn|m|x|pts|billion|million))?"
+)
+
+
+def same_figures(old: str, new: str) -> bool:
+    """A rewrite says the same figures as the rule-based sentence: the same numbers (with their units),
+    fiscal years, dates and exhibit references, each as often. Wording may change; figures may not."""
+    return sorted(_FIGURE.findall(old)) == sorted(_FIGURE.findall(new))
+
+
 def _rewrite(body: str, claims: list[dict[str, Any]], title: str) -> tuple[str, list[dict[str, Any]]]:
-    """Apply :data:`REWRITER` sentence by sentence, keeping each sentence's label and evidence."""
+    """Apply :data:`REWRITER` sentence by sentence, keeping each sentence's label and evidence. A rewrite
+    that changes a figure (:func:`same_figures`) is not used."""
     assert REWRITER is not None
     out = []
     for cl in claims:
@@ -322,7 +383,7 @@ def _rewrite(body: str, claims: list[dict[str, Any]], title: str) -> tuple[str, 
             new = " ".join(str(REWRITER(old, str(cl.get("claim_type") or ""), title)).split())
         except Exception:  # noqa: BLE001 - a failing rewriter leaves the rule-based sentence
             new = old
-        if new and old and old in body:
+        if new and old and old in body and same_figures(old, new):
             body = body.replace(old, new, 1)
             out.append({**cl, "text": new})
         else:

@@ -118,6 +118,27 @@ class Writer:
             self.end()
         return self
 
+    def cite(self, *charts: str) -> Writer:
+        """Refer the current paragraph's last sentence (else the last bullet) to the exhibits that show its
+        figures: ``w.cite("revenue", "margins")`` puts "(Exhibit 6, Exhibit 7)" before the sentence's full
+        stop. Each chart key (or key prefix ending in ``_``, such as ``"segments_"``) is a marker,
+        ``[[chart:revenue]]``, that :func:`link_exhibits` turns into the exhibit's tag (``[[ex_..]]``, which
+        every rendering prints as "Exhibit N" in the report's live numbering) or drops when the report has
+        no such exhibit. The sentence's claim gets the same text, so it keeps its label and evidence."""
+        charts = tuple(dict.fromkeys(c for c in charts if c))
+        if not charts or not self.claims:
+            return self
+        mark = " (" + ", ".join(f"[[chart:{c}]]" for c in charts) + ")"
+        last = self.claims[-1]["text"]
+        if self._para and self._para[-1] == last:
+            self._para[-1] = _before_stop(last, mark)
+        elif self.blocks and self.blocks[-1] == f"- {last}":
+            self.blocks[-1] = f"- {_before_stop(last, mark)}"
+        else:
+            return self
+        self.claims[-1]["text"] = _before_stop(last, mark)
+        return self
+
     def note(self, text: str) -> Writer:
         """A note to the analyst inside the current paragraph (in italics): what was not found or could
         not be read. Not a claim about the company, so it carries no label."""
@@ -173,6 +194,36 @@ def _stop(text: str) -> str:
     if text[-1] in ".!?:" or (text[-1] in '”"’)' and len(text) > 1 and text[-2] in ".!?…"):
         return text
     return text + "."
+
+
+def _before_stop(text: str, mark: str) -> str:
+    """``mark`` inserted before the sentence's closing full stop (appended when it has none)."""
+    if text.endswith(".") and not text.endswith(".."):
+        return text[:-1] + mark + "."
+    return text + mark
+
+
+CHART_MARK = re.compile(r"\[\[chart:([a-z0-9_]+)\]\]")
+_MARK_GROUP = re.compile(r" \((\[\[chart:[a-z0-9_]+\]\](?:, \[\[chart:[a-z0-9_]+\]\])*)\)")
+
+
+def link_exhibits(text: str, chart_ids: dict[str, str]) -> str:
+    """Chart markers (:meth:`Writer.cite`) -> exhibit tags. ``chart_ids``: chart key -> exhibit id of the
+    report's exhibits (those already in it and those proposed with the draft). A marker ending in ``_``
+    matches any chart with that prefix. A marker with no exhibit is dropped, with its brackets when none
+    of the group is left, so a drafted sentence never cites an exhibit the report does not have."""
+
+    def one(key: str) -> str:
+        if key.endswith("_"):
+            key = next((k for k in sorted(chart_ids) if k.startswith(key)), "")
+        eid = chart_ids.get(key, "")
+        return f"[[{eid}]]" if eid else ""
+
+    def group(m: re.Match[str]) -> str:
+        tags = list(dict.fromkeys(t for t in (one(k) for k in CHART_MARK.findall(m.group(1))) if t))
+        return f" ({', '.join(tags)})" if tags else ""
+
+    return CHART_MARK.sub("", _MARK_GROUP.sub(group, text or ""))
 
 
 def _uniq(items: list[str]) -> list[str]:
@@ -241,6 +292,28 @@ def year_label(period: str) -> str:
     return f"FY{m.group(1)}{m.group(2) or ''}"
 
 
+_ORD = {"first": 1, "second": 2, "third": 3, "fourth": 4}
+_FISCAL = re.compile(r"\b[Ff]iscal(?: [Yy]ear)? (20\d{2})\b(?! (?:and|to|through|-|–))")
+
+
+def fiscal_years(text: str) -> str:
+    """Fiscal years in the report's one style (the templates' ``FY26`` / ``FY26E``): "fiscal 2026",
+    "fiscal year 2026" and "FY2026" -> "FY26"; "the first quarter of fiscal 2026" -> "Q1 FY26". Calendar
+    years ("in 2026") and ranges ("fiscal 2024 and 2025") are left as written."""
+
+    def quarter(m: re.Match[str]) -> str:
+        return f"Q{_ORD[m.group(1).lower()]} FY{m.group(2)[2:]}"
+
+    text = re.sub(
+        r"\b(?:the )?(first|second|third|fourth) (?:fiscal )?quarter of (?:fiscal|FY) ?(?:year )?(20\d{2})\b",
+        quarter,
+        text,
+        flags=re.I,
+    )
+    text = _FISCAL.sub(lambda m: f"FY{m.group(1)[2:]}", text)
+    return re.sub(r"\bFY ?20(\d{2})([AE]?)\b", r"FY\1\2", text)
+
+
 # ------------------------------------------------------------------ prose from filings
 _IRREGULAR = {"are": "is", "have": "has", "do": "does", "were": "was", "go": "goes"}
 _PAST = set(
@@ -276,7 +349,7 @@ def third_person(sentence: str, name: str) -> str:
     s = re.sub(r"\bour\b", "its", s)
     s = re.sub(r"\bours\b", "its", s)
     s = re.sub(r"\bus\b", "it", s)
-    return clean(s)
+    return fiscal_years(clean(s))
 
 
 def _conj(v: str) -> str:

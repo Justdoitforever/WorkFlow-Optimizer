@@ -18,6 +18,7 @@ from typing import Any
 
 from erw.engine import basis as bs
 from erw.services import scorecard as sc
+from erw.services.report_draft import business as bz
 from erw.services.report_draft import outlook
 from erw.services.report_draft import text as tx
 from erw.services.report_draft.analysis import (
@@ -214,6 +215,26 @@ def thesis_points(c: Ctx) -> list[tuple[str, str, list[str], list[str]]]:
 
 
 # ------------------------------------------------------------------ summary
+_CHART_CUES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (r"\btarget\b|probability-weighted|\bDCF value", ("valuation_summary", "football_field")),
+    (r"reverse DCF|share price implies", ("reverse_dcf",)),
+    (r"compound rate|revenue grew|growth (?:accelerates|slows|holds)", ("revenue",)),
+    (r"operating margin|gross margin", ("margins",)),
+    (r"\bStreet\b|consensus|brokers? (?:expect|forecast)", ("consensus",)),
+    (r"free cash flow", ("fcf",)),
+    (r"\bEPS\b", ("eps",)),
+)
+
+
+def _charts_for(text: str) -> list[str]:
+    """The exhibits a drafted point relies on, by what it talks about (a target, margins, the Street)."""
+    out: list[str] = []
+    for pat, charts in _CHART_CUES:
+        if re.search(pat, text):
+            out += [ch for ch in charts if ch not in out]
+    return out[:2]
+
+
 def summary(c: Ctx) -> Writer:
     w = Writer()
     d, f = c.d, c.f
@@ -228,7 +249,7 @@ def summary(c: Ctx) -> Writer:
             + (f" as of {as_of}" if as_of else ""),
             JUDGMENT,
             c.r(5),
-        )
+        ).cite("price")
         w.say(
             f"The target rests on {_value_basis(c)}"
             + (
@@ -238,7 +259,7 @@ def summary(c: Ctx) -> Writer:
             ),
             ASSUMPTION,
             c.r(5),
-        )
+        ).cite("valuation_summary")
     elif d.weighted and c.price:
         w.say(
             f"Our probability-weighted value for {c.src.company} ({c.src.ticker}) is {money(d.weighted)} "
@@ -248,7 +269,7 @@ def summary(c: Ctx) -> Writer:
             "sets no separate price target",
             ASSUMPTION,
             c.r(5),
-        )
+        ).cite("price", "valuation_summary", "football_field")
     else:
         w.raw("No approved valuation with a share price: the rating, target and upside cannot be drafted.")
     w.end()
@@ -256,15 +277,16 @@ def summary(c: Ctx) -> Writer:
     if points:
         w.say("The investment case in brief:", JUDGMENT, c.r(4, 5))
         for text, kind, refs, docs in points:
-            w.bullet(text, kind, refs, docs=docs)
+            w.bullet(text, kind, refs, docs=docs).cite(*_charts_for(text))
     rev, eps = f.f("revenue"), f.f("eps_diluted")
     if rev and f.fc_years:
-        line = (
-            f"We forecast {f.fc_years[0]} revenue of {musd(rev)} ({pct(f.f('growth'), 1, sign=True)} growth)"
+        g0 = f.f("growth")
+        line = f"We forecast {f.fc_years[0]} revenue of {musd(rev)}" + (
+            f" ({pct(g0, 1, sign=True)} growth)" if g0 is not None else ""
         )
         if eps:
             line += f" and {'GAAP ' if f.non_gaap else ''}diluted EPS of {money(eps)}"
-        w.say(line, ASSUMPTION, c.r(4))
+        w.say(line, ASSUMPTION, c.r(4)).cite("key_financials")
         s = street(c.src, "revenue", f.fc_years[0])
         if s:
             w.say(
@@ -272,7 +294,7 @@ def summary(c: Ctx) -> Writer:
                 CONSENSUS,
                 c.r(4),
                 docs=s.docs(),
-            )
+            ).cite("consensus")
         ng = _non_gaap_line(c, 0)
         if ng:
             w.say(ng, ASSUMPTION, c.r(4))
@@ -286,37 +308,54 @@ def summary(c: Ctx) -> Writer:
             f"({pct(down / c.price - 1, 0, sign=True)} vs the share price)",
             ASSUMPTION,
             c.r(5),
-        )
+        ).cite("scenario_values")
     return w
 
 
 # ------------------------------------------------------------------ business
 def business(c: Ctx) -> Writer:
+    """What the company sells, to whom and how it charges, its revenue mix with numbers, and how we model
+    it: plain analyst language (erw.services.report_draft.business), each sentence cited."""
     w = Writer()
     src, d, f = c.src, c.d, c.f
     tenk = src.tenk
     biz = d.business or {}
     bmap = biz.get("business_map") or {}
-    overview = _overview(src) if tenk else []
-    if overview:
-        for s in overview:
-            if not re.search(r"\bcompetiti", s, re.I) and c.fresh(s):
-                w.say(third_person(s, c.name), FACT, urls=[fragment_url(tenk.url, s)])  # type: ignore[union-attr]
-    elif isinstance(bmap, dict) and (bmap.get("what_it_sells") or bmap.get("customers")):
-        if bmap.get("what_it_sells"):
-            w.say(
-                f"{c.name} sells "
-                f"{str(bmap['what_it_sells']).rstrip('.')[0].lower()}{str(bmap['what_it_sells']).rstrip('.')[1:]}",
-                FACT,
-                c.r(2),
-            )
+    bmap = bmap if isinstance(bmap, dict) else {}
+    # 1. what it sells, to whom, how it charges: the analyst's Stage 2 words first, else the 10-K's plain ones
+    said: set[str] = set()
+    analyst = [
+        (key, str(bmap.get(key) or "").strip().rstrip("."))
+        for key in ("what_it_sells", "customers", "pricing")
+        if str(bmap.get(key) or "").strip()
+    ]
+    for key, text in analyst:
+        lead = {
+            "what_it_sells": f"{c.name} sells ",
+            "customers": "Its customers: ",
+            "pricing": "How it charges: ",
+        }
+        body = text[0].lower() + text[1:] if key == "what_it_sells" and not text[:2].isupper() else text
+        w.say(lead[key] + body, FACT, c.r(2))
+        said.add({"what_it_sells": "sells", "customers": "whom", "pricing": "charges"}[key])
+    if tenk:
+        own = tx.names_of(src.company, src.ticker)
+        for line in bz.from_filing(tenk.parts.get("business", ""), own):
+            if line.role in said or not c.fresh(line.source):
+                continue
+            text = re.sub(r"^Its (?=[A-Z])", "", third_person(line.text, c.name))  # "Its Acrobat apps"
+            w.say(text, FACT, urls=[fragment_url(tenk.url, line.source)])
+            said.add(line.role)
+    mix = bz.revenue_types(d)
+    if mix:
+        w.say(bz.mix_sentence(c.name, *mix), FACT, c.r(3))
     if not tenk:
-        w.raw(
-            f"_The 10-K business section could not be used ({src.problem('10-K') or '10-K not read'}); this "
-            "description uses the approved stages only._"
+        w.note(
+            f"The 10-K business section could not be used ({src.problem('10-K') or '10-K not read'}); this "
+            "description uses the approved stages only"
         )
     w.end()
-    # segments with numbers (approved Stage 3 history)
+    # 2. segments and regions, with numbers (approved Stage 3 history)
     axes = d.axes()
     seg = next((a for a in axes if a.axis in ("segment", "product")), None)
     if seg is not None:
@@ -337,12 +376,13 @@ def business(c: Ctx) -> Writer:
             f"{'segments' if seg.axis == 'segment' else 'revenue lines'}. In {yr}: {join_names(parts)}",
             FACT,
             c.r(3),
-        )
+        ).cite(f"segments_{seg.axis}")
         if tenk:
             for m in list(seg.members)[:4]:
                 s = _about(tenk.parts.get("business", ""), m)
-                if s and c.fresh(s):
-                    w.say(third_person(s, c.name), FACT, urls=[fragment_url(tenk.url, s)])
+                p = bz.plain(s) if s else ""
+                if p and c.fresh(s):
+                    w.say(third_person(p, c.name), FACT, urls=[fragment_url(tenk.url, s)])
     geo = next((a for a in axes if a.axis == "geography"), None)
     if geo is not None:
         n = geo.n_hist - 1
@@ -352,25 +392,21 @@ def business(c: Ctx) -> Writer:
             for m, v in sorted(geo.members.items(), key=lambda kv: -(kv[1][n] or 0))
             if total
         ]
-        w.say(f"By region, {geo.periods[n]} revenue split {join_names(parts)}", FACT, c.r(3))
-    elif seg is None:
-        w.say(
-            f"The approved history shows no revenue split by segment or region for {c.name}; revenue is "
-            "analysed as one line",
-            FACT,
-            c.r(3),
+        w.say(f"By region, {geo.periods[n]} revenue split {join_names(parts)}", FACT, c.r(3)).cite(
+            "segments_geography"
         )
+    elif seg is None and not mix:
+        w.say(f"{c.name} reports revenue as one line, with no split by segment or region", FACT, c.r(3))
     w.end()
-    # customers
-    if tenk:
-        cust = _customers(tenk.parts.get("business", ""))
-        for s in cust:
-            if c.fresh(s):
-                w.say(third_person(s, c.name), FACT, urls=[fragment_url(tenk.url, s)])
-    elif isinstance(bmap, dict) and bmap.get("customers"):
-        w.say(f"Customers: {str(bmap['customers']).rstrip('.')}", FACT, c.r(2))
+    # 3. customers: concentration and who they are, where the 10-K says it plainly
+    if tenk and "whom" not in said:
+        for s in _customers(tenk.parts.get("business", "")):
+            p = bz.plain(s)
+            if p and c.fresh(s):
+                w.say(third_person(p, c.name), FACT, urls=[fragment_url(tenk.url, s)])
+                break
     w.end()
-    # how it makes money
+    # 4. how we model it
     rev_drv = [
         str(x.get("name"))
         for x in biz.get("driver_tree") or []
@@ -382,14 +418,11 @@ def business(c: Ctx) -> Writer:
         if isinstance(x, dict) and str(x.get("kind")) == "cost"
     ]
     if rev_drv:
-        w.say(
-            f"Revenue is driven by {join_names([x.lower() if not x.isupper() else x for x in rev_drv[:4]])} "
-            "(the approved Stage 2 driver tree)",
-            FACT,
-            c.r(2),
+        w.say(f"We model revenue from {join_names(bz.lc_names(rev_drv[:4]))}", ASSUMPTION, c.r(2)).cite(
+            "revenue_build"
         )
     if cost_drv:
-        w.say(f"The main cost drivers are {join_names([x.lower() for x in cost_drv[:4]])}", FACT, c.r(2))
+        w.say(f"The main cost drivers are {join_names(bz.lc_names(cost_drv[:4]))}", ASSUMPTION, c.r(2))
     gm, om = f.h("gross_margin"), f.h("op_margin")
     if not f.financial and gm is not None and om is not None:
         w.say(
@@ -404,9 +437,7 @@ def business(c: Ctx) -> Writer:
         w.say(f"In {f.last} the net margin was {pct(f.h('net_margin'))}", FACT, c.r(3))
     kpis = [str(k.get("name")) for k in biz.get("kpis") or [] if isinstance(k, dict) and k.get("name")]
     if kpis:
-        w.say(
-            f"Investors judge {c.name} on {join_names(kpis[:5])} (the KPIs approved in Stage 2)", FACT, c.r(2)
-        )
+        w.say(f"We track {join_names(kpis[:5])} each quarter", JUDGMENT, c.r(2))
     w.end()
     outlook.kpi_business(c, w)
     return w
@@ -490,12 +521,7 @@ def industry(c: Ctx) -> Writer:
     biz = d.business or {}
     label = _industry_label(str(biz.get("industry_pack_id") or ""))
     if label:
-        w.say(
-            f"{c.name} sits in the {label} industry module the approved Stage 2 review uses for its drivers "
-            "and KPIs",
-            FACT,
-            c.r(2),
-        )
+        w.say(f"We analyse {c.name} as a {label} business", ASSUMPTION, c.r(2))
     ind_drivers = [
         str(x.get("name"))
         for x in biz.get("driver_tree") or []
@@ -503,9 +529,8 @@ def industry(c: Ctx) -> Writer:
     ]
     if ind_drivers:
         w.say(
-            "Demand in the industry is read through "
-            f"{join_names([x.lower() if not x.isupper() else x for x in ind_drivers[:4]])}",
-            FACT,
+            f"We read demand in the industry through {join_names(bz.lc_names(ind_drivers[:4]))}",
+            ASSUMPTION,
             c.r(2),
         )
     ext = [x for x in biz.get("external_factors") or [] if isinstance(x, dict) and x.get("factor")]
@@ -533,11 +558,9 @@ def industry(c: Ctx) -> Writer:
         s, url, doc = size
         w.say(third_person(s, c.name), FACT, urls=[url] if url else None, docs=[doc] if doc else None)
     else:
-        w.say(
-            "Neither the 10-K nor the uploaded reports give a market-size figure the drafting rules could "
-            "read; growth is judged from the company's own history",
-            FACT,
-            c.r(3),
+        w.note(
+            "Neither the 10-K nor the uploaded reports give a market-size figure; growth is judged from the "
+            "company's own history"
         )
     w.end()
     # competitors: who names them
@@ -583,15 +606,26 @@ def industry(c: Ctx) -> Writer:
     comps = _comps_lines(c)
     for line in comps:
         w.say(line[0], line[1], c.r(5))
+    if comps:
+        w.cite("comps", "comps_fit")
     rev, om = c.f.h("revenue"), c.f.h("op_margin")
     if not comps and rev and om is not None and not c.f.financial:
         w.say(
             f"For scale, {c.name} reported {c.f.last} revenue of {musd(rev)} at an operating margin of "
-            f"{pct(om)}; "
-            "no approved Stage 5 peer comparison sets that against the peers",
+            f"{pct(om)}",
             FACT,
-            c.r(3, 5),
+            c.r(3),
         )
+        w.note("No approved Stage 5 peer comparison sets that against the peers")
+    elif not comps and rev and c.f.financial:
+        ni = c.f.h("net_income")
+        w.say(
+            f"For scale, {c.name} reported {c.f.last} revenue of {musd(rev)}"
+            + (f" and net income of {musd(ni)}" if ni else ""),
+            FACT,
+            c.r(3),
+        )
+        w.note("No approved Stage 5 peer comparison sets that against the peers")
     return w
 
 
@@ -755,9 +789,10 @@ def thesis(c: Ctx) -> Writer:
     w = Writer()
     pts = thesis_points(c)
     if pts:
-        w.say(f"Our case for {c.name} rests on {len(pts)} points:", JUDGMENT, c.r(4, 5))
+        n = len(pts)
+        w.say(f"Our case for {c.name} rests on {n} point{'s' if n != 1 else ''}:", JUDGMENT, c.r(4, 5))
         for text, kind, refs, docs in pts:
-            w.bullet(text, kind, refs, docs=docs)
+            w.bullet(text, kind, refs, docs=docs).cite(*_charts_for(text))
     if not c.has_variant_section:
         variant(c, w)
     return w
@@ -963,7 +998,7 @@ def estimates(c: Ctx, full: bool = False) -> Writer:
             f"{musd(f.h('revenue'))} in {f.last}",
             FACT,
             c.r(3),
-        )
+        ).cite("revenue")
     for i in range(min(2, len(f.fc_years))):
         g, rev = f.f("growth", i), f.f("revenue", i)
         if rev is None:
@@ -975,7 +1010,7 @@ def estimates(c: Ctx, full: bool = False) -> Writer:
             line += f", {'a GAAP' if gw else 'an'} operating margin of {pct(om)}"
         if eps is not None:
             line += f" and {gw}diluted EPS of {money(eps)}"
-        w.say(line, ASSUMPTION, c.r(4))
+        w.say(line, ASSUMPTION, c.r(4)).cite(*(("margins", "eps") if i == 0 else ()))
         if f.is_bank and (bank_line := _bank_forecast(f, i)):
             w.say(f"That rests on {bank_line}", ASSUMPTION, c.r(4))
         ng = _non_gaap_line(c, i)
@@ -1009,7 +1044,7 @@ def estimates(c: Ctx, full: bool = False) -> Writer:
                     kind,
                     c.r(4),
                     docs=s.docs(),
-                )
+                ).cite("consensus")
             elif ours and metric == "eps" and non_gaap_only(c.src, "eps", y):
                 w.say(
                     f"The brokers publish {y} EPS only on a non-GAAP basis, so it is not set against our "
@@ -1035,6 +1070,8 @@ def estimates(c: Ctx, full: bool = False) -> Writer:
     if full:
         _profitability(c, w)
         _cash_and_balance(c, w)
+    else:
+        _cash_line(c, w)
     kp = [] if outlook.kpi_table(c, w) else _kpi_table(c)
     if kp:
         w.table(
@@ -1188,6 +1225,7 @@ def _estimate_changes(c: Ctx, w: Writer) -> None:
         return
     for sentence in ec.sentences(t):
         w.say(sentence, FACT if sentence.startswith("These are") else ASSUMPTION, c.r(4, 5))
+    w.cite("estimate_changes")
     for name, why in t.left_out:
         c.notes.append(f"Estimate changes: {name} left out, {why}")
 
@@ -1245,7 +1283,7 @@ def _profitability(c: Ctx, w: Writer) -> None:
             "the same years",
             FACT,
             c.r(3),
-        )
+        ).cite("margins")
     if f.h("net_margin") is not None:
         w.say(
             f"Net income was {musd(f.h('net_income'))} in {f.last}, a net margin of {pct(f.h('net_margin'))}",
@@ -1254,7 +1292,7 @@ def _profitability(c: Ctx, w: Writer) -> None:
         )
     roe = f.h("roe")
     if roe is not None:
-        w.say(f"Return on average equity (ROE) was {pct(roe)} in {f.last}", FACT, c.r(3))
+        w.say(f"Return on average equity (ROE) was {pct(roe)} in {f.last}", FACT, c.r(3)).cite("roe")
     w.end()
 
 
@@ -1268,7 +1306,7 @@ def _cash_and_balance(c: Ctx, w: Writer) -> None:
             line = f"In {f.last} operating cash flow was {musd(cfo)} and free cash flow was {musd(fcf)}"
             if ni:
                 line += f", a free-cash-flow conversion of {pct(fcf / ni, 0)} of net income"
-            w.say(line, FACT, c.r(3))
+            w.say(line, FACT, c.r(3)).cite("fcf")
     bb, dv = f.h("buybacks"), f.h("dividends")
     if bb or dv:
         parts = []
@@ -1276,7 +1314,7 @@ def _cash_and_balance(c: Ctx, w: Writer) -> None:
             parts.append(f"repurchased {musd(abs(bb))} of shares")
         if dv:
             parts.append(f"paid {musd(abs(dv))} in dividends")
-        w.say(f"In {f.last} {c.name} {join_names(parts)}", FACT, c.r(3))
+        w.say(f"In {f.last} {c.name} {join_names(parts)}", FACT, c.r(3)).cite("capital_returns")
     cash = (f.h("cash") or 0) + (f.h("securities") or 0)
     debt = f.h("debt")
     if debt is not None and cash and not f.financial:
@@ -1330,6 +1368,21 @@ def _bank_capital(c: Ctx, w: Writer) -> None:
         w.say(line, FACT, c.r(3, 4))
         if t1 is not None:
             w.say(f"We forecast {money(t1)} by {last}", ASSUMPTION, c.r(4))
+
+
+def _cash_line(c: Ctx, w: Writer) -> None:
+    """The sell-side estimates' one line on cash: free cash flow and its conversion, or a bank's ROE."""
+    f = c.f
+    fcf, ni = f.h("fcf"), f.h("net_income")
+    if not f.financial and fcf is not None:
+        line = f"Free cash flow was {musd(fcf)} in {f.last}"
+        if ni:
+            line += f", {pct(fcf / ni, 0)} of net income"
+        w.say(line, FACT, c.r(3)).cite("fcf")
+        w.end()
+    elif f.financial and f.h("roe") is not None:
+        w.say(f"Return on average equity (ROE) was {pct(f.h('roe'))} in {f.last}", FACT, c.r(3)).cite("roe")
+        w.end()
 
 
 def _period_order(p: str) -> tuple[int, int]:
@@ -1405,7 +1458,7 @@ def valuation(c: Ctx) -> Writer:
             what = f"forward {bs.label(eb)} earnings" if named else "forward earnings"
             what = FORWARD_METRIC.get(str(pt.get("metric") or ""), what)
             line += f", applied to the {what} of the 12 months to {pt['target_date']}"
-        w.say(line, ASSUMPTION, c.r(5))
+        w.say(line, ASSUMPTION, c.r(5)).cite("valuation_summary", "football_field")
         if named:
             for sentence in _target_basis_lines(c, eb, str(pt.get("earnings_basis_note") or "")):
                 w.say(sentence, ASSUMPTION, c.r(4, 5))
@@ -1416,7 +1469,7 @@ def valuation(c: Ctx) -> Writer:
                 f"The shares trade at {times(cur)} on the same basis, against our {times(pt['multiple'])}",
                 ASSUMPTION,
                 c.r(5),
-            )
+            ).cite("band_", "comps", "sens_target_multiple_x_metric")
         if isinstance(implied, (int, float)) and dcf:
             w.say(f"Our DCF implies {times(implied)}, a cross-check on the multiple", ASSUMPTION, c.r(5))
         if not dcf:
@@ -1435,10 +1488,11 @@ def valuation(c: Ctx) -> Writer:
         parts = [f"{_method_name(str(m.get('method')))} {money(m['value_per_share'])}" for m in methods]
         wts = [m.get("weight") for m in methods]
         line = f"Base-case values by method: {join_names(parts)}"
+        cite_methods = ("valuation_summary", "football_field") if not c.target else ()
         if all(isinstance(x, (int, float)) and x for x in wts) and len(wts) > 1:
             # a blend ratio, not "60% weight": the checks read "N%" next to a case as its probability
             line += ", blended " + ":".join(f"{round(float(x) * 100):d}" for x in wts)  # type: ignore[arg-type]
-        w.say(line, ASSUMPTION, c.r(5))
+        w.say(line, ASSUMPTION, c.r(5)).cite(*cite_methods)
     w.end()
     wb = val.get("wacc_build") or {}
     wacc = _f(wb.get("wacc"))
@@ -1482,12 +1536,14 @@ def valuation(c: Ctx) -> Writer:
         parts = [
             f"{cs} {money(v)}" + (f" ({pct(wts[cs], 0)} probability)" if cs in wts else "") for cs, v in cases
         ]
-        w.say(f"Scenario values per share: {join_names(parts)}", ASSUMPTION, c.r(4, 5))
+        w.say(f"Scenario values per share: {join_names(parts)}", ASSUMPTION, c.r(4, 5)).cite(
+            "scenario_values", "scenarios"
+        )
         if d.case_weighted:  # the same basis as the case values above
             w.say(f"Weighted by probability they give {money(d.case_weighted)}", ASSUMPTION, c.r(4, 5))
     sens = _sensitivity_line(val) if dcf else ""
     if sens:
-        w.say(sens, ASSUMPTION, c.r(5))
+        w.say(sens, ASSUMPTION, c.r(5)).cite("sens_wacc_x_terminal_growth", "sens_exit_multiple_x_wacc")
     g_rdcf = sc.reverse_dcf_first_year_growth(val) if dcf else None
     if g_rdcf is not None:
         w.say(
@@ -1495,7 +1551,7 @@ def valuation(c: Ctx) -> Writer:
             f"{pct(g_rdcf)}",
             ASSUMPTION,
             c.r(5),
-        )
+        ).cite("reverse_dcf")
     w.end()
     bt = broker_targets(c.src)
     if bt.get("n"):
@@ -1509,7 +1565,7 @@ def valuation(c: Ctx) -> Writer:
             f"{money(bt['high'])} (median {money(bt['median'])}, {bt['n']} "
             f"broker{'s' if bt['n'] != 1 else ''})"
         )
-        w.say(line, CONSENSUS, c.r(5), docs=docs)
+        w.say(line, CONSENSUS, c.r(5), docs=docs).cite("broker_targets", "broker_history")
         if c.target and bt.get("median"):
             w.say(
                 f"Our target is {pct(c.target / bt['median'] - 1, 0, sign=True)} against that median",
@@ -1622,12 +1678,12 @@ def risks(c: Ctx) -> Writer:
         "5 by rule from the filings, the brokers and the model, and feed the risk matrix",
         JUDGMENT,
         c.r(2, 4, 5),
-    )
+    ).cite("risk_matrix")
     w.end()
     outlook.scenario_warnings(c, w)
     for i, r in enumerate(c.risks, start=1):
-        # the headline is the description's first words: number it rather than print it twice
-        w.lead(str(i) if r.description.startswith(r.name) else f"{i}. {r.name}")
+        # a short title (erw.services.report_draft.risks.title), then the headline sentence as the body
+        w.lead(f"{i}. {r.name}")
         w.say(
             r.description,
             FACT,
@@ -1700,6 +1756,7 @@ def catalysts(c: Ctx) -> Writer:
             urls=[s for s in cat.sources if s.startswith("http")],
             docs=[s for s in cat.sources if not s.startswith("http")],
         )
+    w.cite("catalysts")
     w.end()
     first = next((x for x in c.catalysts if "results" in x.event.lower()), None)
     if first and c.f.fc_years:
@@ -1995,13 +2052,15 @@ def downside(c: Ctx) -> Writer:
         ASSUMPTION,
         c.r(5),
     )
-    for r in c.risks[:3]:
+    if c.risks:
         w.say(
-            f"It would take {r.name[0].lower() + r.name[1:]} to play out (probability {r.probability}, "
-            f"impact {r.impact} of 5)",
+            "The risks that would take it there: "
+            + "; ".join(
+                f"{r.name} (probability {r.probability}, impact {r.impact} of 5)" for r in c.risks[:3]
+            ),
             JUDGMENT,
             c.r(2, 4),
-        )
+        ).cite("risk_matrix")
     for text in proof_points(c)[:2]:
         w.say(text, JUDGMENT, c.r(4))
     return w

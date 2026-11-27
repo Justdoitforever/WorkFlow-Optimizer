@@ -547,6 +547,16 @@ def exhibit_items(view: dict[str, Any], ctx: Context | None, refs: rn.Refs | Non
                         end=m.end(),
                     )
                 )
+    # an exhibit the text never refers to: the reader is not told what it shows or why it is there
+    every = [text for _t, _w, text, _k in texts(view)]
+    cited = {m.group(1) for text in every for m in exr.REF.finditer(text)}
+    by_number = {n: str(e.get("id")) for n, e in ordered}
+    cited |= {
+        by_number[int(m.group(1))]
+        for text in every
+        for m in _LITERAL.finditer(text)
+        if m.group(0).lower().startswith("exhibit") and int(m.group(1)) in by_number
+    }
     for n, e in ordered:
         where = f"Exhibit {n}"
         n0 = len(out)
@@ -590,6 +600,12 @@ def exhibit_items(view: dict[str, Any], ctx: Context | None, refs: rn.Refs | Non
                             "Built from an older version: the approved stages have changed its data since "
                             "this report was drafted",
                         )
+        if str(e.get("id")) not in cited:
+            add(
+                "uncited",
+                f"No text refers to it: put [[{e.get('id')}]] (prints “Exhibit {n}”) in the sentence "
+                "that uses its figures",
+            )
         if len(out) == n0:
             out.append(Item("exhibits.ok", "exhibits", PASS, exr.chart_name(e), where, "exhibits"))
     return out

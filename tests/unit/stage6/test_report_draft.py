@@ -25,9 +25,10 @@ from erw.ingest.sec import SecError
 from erw.services import report_doc as rd
 from erw.services import report_draft as rdft
 from erw.services.report_draft import catalysts as cat
+from erw.services.report_draft import risks as rk
 from erw.services.report_draft import text as tx
 from erw.services.report_draft.analysis import basis_unstated, differences, fin, non_gaap_only, street
-from erw.services.report_draft.risks import short_name
+from erw.services.report_draft.risks import title
 from erw.services.report_draft.sections import kpi_key, period_order, suggested_rating
 from erw.services.report_draft.writer import Writer, third_person
 from tests.unit.exhibits.test_exhibits import bank, industrial
@@ -242,7 +243,7 @@ def test_tenk_business_and_risks_are_drafted_and_cited(tmp_path):
     assert any("sec.gov" in e for c in by["business"].claims for e in c["evidence_ids"])
     assert "Acme competes with larger diversified manufacturers" in by["industry"].body
     names = [r.name for r in d.risks]
-    assert names and names[0].startswith("Demand for its pumps")  # company-specific first
+    assert names and names[0].startswith("Demand for pumps")  # company-specific first
     assert all(r.probability in range(1, 6) and r.impact in range(1, 6) for r in d.risks)
     assert d.matrix_settings.splitlines()[0].startswith(names[0])
     # the proxy could not be read: reported, and no governance fact is drafted
@@ -294,16 +295,47 @@ def test_dates_are_read_as_written_never_inferred():
     assert tx.dates_in("Growth should improve next year.") == []
 
 
-def test_risk_names_are_short_and_end_cleanly():
-    name = short_name(
+def test_risk_titles_are_three_to_seven_words_from_the_headline():
+    cases = {
         "We participate in rapidly evolving and intensely competitive markets, and, if we do not compete "
-        "effectively, our business could suffer.",
-        "Acme",
+        "effectively, our business could suffer.": "Rapidly evolving and intensely competitive markets",
+        "Some of our solutions have long and complex sales cycles, which may increase costs.": (
+            "Long and complex sales cycles"
+        ),
+        "If our reputation or our brands are damaged, our business may be adversely affected.": (
+            "Damage to reputation or brands"
+        ),
+        "If we are unable to develop, manage and maintain our sales channels, including our direct sales "
+        "force, our revenue may be adversely affected.": "Inability to develop sales channels",
+        "We may be unsuccessful at innovating in response to rapid technological change.": (
+            "Failure to innovate"
+        ),
+        "Acme Holdings faces significant legal risks from civil and governmental proceedings, including "
+        "litigation.": "Legal risks from civil and governmental proceedings",
+        "Acme Holdings’s businesses could be adversely affected by the failure or disruption of operational "
+        "systems on which they depend.": "Failure or disruption of operational systems",
+        "Failure or perceived failure to meet our environmental, social or governance (ESG) goals could "
+        "adversely affect our business.": "Failure to meet ESG goals",
+        "Climate change may have a long-term impact on our business.": "Exposure to climate change",
+    }
+    for headline, want in cases.items():
+        got = title(headline, "Acme", ["ACME", "Acme Holdings"])
+        assert got == want, (headline, got)
+        assert 3 <= len(got.split()) <= 7
+
+
+def test_a_sentence_carrying_on_from_the_last_is_never_a_risk_headline():
+    text = "\n".join(
+        [
+            "Market",
+            "Unfavorable market conditions could adversely affect Acme's wholesale businesses.",
+            "x" * 300 + ".",
+            "All of these outcomes could adversely affect Acme's earnings or its liquidity and capital.",
+            "y" * 400 + ".",
+        ]
     )
-    assert name == "Acme participates in rapidly evolving and intensely competitive markets"
-    assert not short_name(
-        "Some of our solutions have long sales cycles, which may increase costs.", "Acme"
-    ).endswith(("and", ","))
+    heads = [f.headline for f in rk.tenk_factors(text)]
+    assert heads == ["Unfavorable market conditions could adversely affect Acme's wholesale businesses."]
 
 
 def _street(rows: list[dict[str, Any]]) -> Any:
