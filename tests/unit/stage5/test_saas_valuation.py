@@ -525,3 +525,28 @@ def test_template_reported_years_give_the_retention_trend_and_arr_history(models
     a = sx.arr_rows(d)
     assert a["n_hist"] == 3 and a["closing"][:3] == [2600.0, 3300.0, 4000.0]
     assert a["net_new"][:3] == [None, 700.0, 700.0]
+
+
+def test_the_stage4_saas_template_feeds_the_valuation_and_its_exhibits() -> None:
+    """End to end on the Stage 4 SaaS template's own payload (session saas-template): ARR from its
+    roll-forward (CRWD, led by the next forecast year), NRR from its reported years (SNOW), cRPO growth
+    (CRM); the price target equals its weighted methods and the DCF counts SBC once."""
+    from tests.unit.engine.test_saas_model import _model
+
+    for name, key, start in (
+        ("crwd", "saas_arr_bridge", "Net new ARR of "),
+        ("snow", "saas_retention", "Net revenue retention "),
+        ("crm", "saas_retention", "Current RPO "),
+    ):
+        f = _model(name)
+        assert f["statements"]["base"].get("template") == "saas"
+        v = val.compute(f, inputs(f, name))
+        failing = {c["name"] for c in v["checks"] if c.get("status") == "fail"}
+        assert not failing & {"Price target equals its weighted methods", "SaaS DCF counts SBC once"}
+        d = data(f, v, name.upper())
+        assert key in {c.key for c, _ in catalog.available(d)}
+        lead = catalog.build(key, d).takeaway
+        assert lead.startswith(start)
+        if key == "saas_arr_bridge":
+            a = sx.arr_rows(d)
+            assert a["periods"][a["n_hist"]] in lead  # the next forecast year, not the last

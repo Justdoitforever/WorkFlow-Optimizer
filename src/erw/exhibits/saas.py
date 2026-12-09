@@ -276,7 +276,11 @@ def _arr_build(d: ReportData, o: dict[str, Any]) -> Any:
         hovertemplate="%{x}: %{y:,.0f}<extra></extra>",
     )
     S.apply(fig, y_title="$m", y2_title="Ending ARR, $m")
-    last = max(i for i, v in enumerate(r["net_new"]) if v is not None)
+    # the year analysts lead with: our next forecast year against the last reported one, else the last
+    # reported year (a year five out is in the chart, not the headline)
+    have = [i for i, v in enumerate(r["net_new"]) if v is not None]
+    nxt = [i for i in have if i >= r["n_hist"]]
+    last = nxt[0] if nxt else max(have)
     prev = next((i for i in range(last - 1, -1, -1) if r["net_new"][i] is not None), None)
     text = f"Net new ARR of {_money(r['net_new'][last])} in {x[last]}"
     if prev is not None and r["net_new"][prev]:
