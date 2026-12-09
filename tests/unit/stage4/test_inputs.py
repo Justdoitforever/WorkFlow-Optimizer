@@ -53,6 +53,7 @@ def test_stage4_has_operating_inputs_only():
         "tax_capital",
         "financing",
         "bank",  # the bank forecast template's drivers (shown for banks only)
+        "saas",  # the SaaS forecast template's drivers (shown for SaaS companies only)
         "weights",
     }
 

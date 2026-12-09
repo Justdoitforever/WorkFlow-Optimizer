@@ -69,3 +69,43 @@ def test_the_driver_tree_agent_proposes_no_segment_trees_for_a_saas_build() -> N
     ctx = AgentContext(run_id="r", stage=StageId.FORECAST, input=inp)
     assert DriverTreeAgent().propose(ctx) == []
     assert any("SaaS: no segment revenue trees" in n and "ARR bridge" in n for n in ctx.notes)
+
+
+def test_bank_and_saas_sliders_share_the_template_rows() -> None:
+    """A company uses one industry template at most, so the bank and SaaS inputs share numbered rows: the
+    sync callback's size does not grow with each template (tests/unit/perf/test_page_speed.py)."""
+    from app.pages import stage4_forecast as page
+    from erw.engine import discount as disc
+    from erw.engine import forecast as fc
+
+    assert not set(page.KEYS) & {s.key for s in disc.SPECS if s.group in ("bank", "saas")}
+    crwd = _model("crwd")
+    smap = page.slot_map(crwd)
+    rows = {smap[k]: k for k in page.TPL_KEYS if k in smap}
+    assert {"saas_growth", "saas_retention", "sm_pct"} <= set(rows)
+    styles = page.row_styles(crwd)
+    assert styles[page.KEYS.index(rows["sm_pct"])] == {}
+    labels = page.slider_props(crwd, "base")["label"]
+    # the build's growth slider names CrowdStrike's own driver (new-logo ARR)
+    growth = labels[page.KEYS.index(rows["saas_growth"])]
+    assert "New-logo ARR" in json.dumps(growth, default=str)
+    # a value typed in the row lands on the driver it maps to
+    moved = page.apply_input(crwd, "base", rows["sm_pct"], 50)
+    assert moved is not None
+    periods = crwd["schedules"]["base"]["periods"]
+    assert fc._drivers_by_case(moved["assumptions"])["base"]["sm_pct"][periods[0]] == 0.5
+    # a company with no template: every template row hidden
+    general = json.loads(json.dumps(crwd))
+    general["schedules"]["base"]["template"] = None
+    hidden = page.row_styles(general)
+    assert all(hidden[page.KEYS.index(k)] == {"display": "none"} for k in page.TPL_KEYS)
+
+
+def test_a_bank_shows_its_own_drivers_in_the_template_rows() -> None:
+    from app.pages import stage4_forecast as page
+    from tests.unit.engine.test_bank_model import _model as bank_model
+
+    jpm = bank_model("jpm_bank")
+    smap = page.slot_map(jpm)
+    shown = {smap[k] for k in page.TPL_KEYS if k in smap and page.row_styles(jpm)[page.KEYS.index(k)] == {}}
+    assert shown and all(page.disc.SPEC[d].group == "bank" for d in shown)

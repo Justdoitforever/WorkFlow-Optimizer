@@ -288,15 +288,23 @@ def test_a_general_company_has_no_saas_drivers_or_lines() -> None:
 
 # ------------------------------------------------------------------ sliders
 def test_sliders_shown_follow_the_saas_build(models: dict[str, Any]) -> None:
+    from erw.engine import discount as disc
     from erw.engine import inputs_catalog as catalog
 
     crwd = set(catalog.shown(models["crwd"]))
-    assert {"arr_nrr", "new_logo_pct", "arr_conversion", "sm_pct", "ga_pct", "deferred_pct"} <= crwd
+    # one slider each for the build's growth driver, retention and conversion (set on CrowdStrike's own
+    # drivers: new-logo ARR, ARR NRR, revenue / average ARR)
+    assert {"saas_growth", "saas_retention", "saas_coverage", "sm_pct", "ga_pct", "deferred_pct"} <= crwd
     assert {"buyback_fcf_pct", "subscription_gm", "services_gm", "tax_rate"} <= crwd
     # no growth_y1 (revenue is built from ARR), no S&G&A total, no measure CrowdStrike does not report
     assert not crwd & {"growth_y1", "opex_pct", "sga_pct", "arr_grr", "crpo_growth", "loan_growth", "nim"}
     crm = set(catalog.shown(models["crm"]))
-    assert {"crpo_growth", "crpo_coverage"} <= crm and not crm & {"arr_nrr", "arr_conversion"}
+    assert {"saas_growth", "saas_coverage"} <= crm and "saas_retention" not in crm  # CRM reports no NRR
+    assert disc.read(models["crm"], "base")["saas_growth"] == pytest.approx(
+        fc._drivers_by_case(models["crm"]["assumptions"])["base"]["crpo_growth"][
+            models["crm"]["schedules"]["base"]["periods"][0]
+        ]
+    )
 
 
 def test_a_growth_slider_moves_the_first_year_and_keeps_the_fade(models: dict[str, Any]) -> None:
@@ -305,7 +313,7 @@ def test_a_growth_slider_moves_the_first_year_and_keeps_the_fade(models: dict[st
     out = models["crwd"]
     periods = out["schedules"]["base"]["periods"]
     before = fc._drivers_by_case(out["assumptions"])["base"]["arr_nrr"]
-    moved = fc.recalc(disc.write(out, "base", "arr_nrr", 1.25))
+    moved = fc.recalc(disc.write(out, "base", "saas_retention", 1.25))  # CrowdStrike: ARR NRR
     vals = fc._drivers_by_case(moved["assumptions"])["base"]["arr_nrr"]
     assert vals[periods[0]] == pytest.approx(1.25) and vals[periods[-1]] == pytest.approx(before[periods[-1]])
     a0 = _saas(out)["arr"]["ending"][1]

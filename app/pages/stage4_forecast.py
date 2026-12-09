@@ -974,16 +974,29 @@ LBL, RM, ADD = f"{P}-lbl", f"{P}-rm", f"{P}-add"
 # dots, which component ids cannot); slot i drives the i-th reported segment's ``seg:<line_id>``.
 SEG_SLOTS = 12
 SLOT_KEYS = [f"seg_{i + 1}" for i in range(SEG_SLOTS)]
-KEYS = [s.key for s in disc.SPECS]
+# Industry template sliders (the bank and SaaS forecast templates): a company uses one template at most,
+# so the templates share numbered rows (slot i drives the template's i-th input) rather than each adding
+# its own. Every row is a property of the sync callback, which the browser walks before each action near
+# Stage 4 (tests/unit/perf/test_page_speed.py caps it).
+TEMPLATE_GROUPS = ("bank", "saas")
+TEMPLATE_SPECS = {g: [s.key for s in disc.SPECS if s.group == g] for g in TEMPLATE_GROUPS}
+TPL_SLOTS = max(len(v) for v in TEMPLATE_SPECS.values())
+TPL_KEYS = [f"tpl_{i + 1}" for i in range(TPL_SLOTS)]
+TPL_TITLE = "Industry template: the bank or software / SaaS model's own drivers"
+TPL_SPEC = disc.InputSpec("tpl", "", TEMPLATE_GROUPS[0], 0, 100, 0.5)
+KEYS = [s.key for s in disc.SPECS if s.group not in TEMPLATE_GROUPS]
 KEYS[KEYS.index("growth_final") + 1 : KEYS.index("growth_final") + 1] = SLOT_KEYS
+KEYS[KEYS.index("weight_base") : KEYS.index("weight_base")] = TPL_KEYS
 TREE_HINT = "Set by the driver tree in the revenue build (edit it there, or switch the tree off)."
 
 
 def slot_map(payload: dict[str, Any]) -> dict[str, str]:
-    """Page key -> slider key (the driver for segment slots; itself otherwise)."""
+    """Page key -> slider key (the driver for segment and template slots; itself otherwise)."""
     segs = catalog.segment_keys(payload)
-    out = {k: k for k in KEYS if k not in SLOT_KEYS}
+    out = {k: k for k in KEYS if k not in SLOT_KEYS and k not in TPL_KEYS}
     out.update({slot: seg for slot, seg in zip(SLOT_KEYS, segs, strict=False)})
+    template = str(((payload.get("schedules") or {}).get("base") or {}).get("template") or "")
+    out.update(dict(zip(TPL_KEYS, TEMPLATE_SPECS.get(template, []), strict=False)))
     return out
 
 
@@ -992,6 +1005,8 @@ def _page_key(payload: dict[str, Any], key: str) -> str:
 
 
 def _spec(key: str) -> disc.InputSpec:
+    if key in TPL_KEYS:
+        return TPL_SPEC
     return disc.SEG_SPEC if key in SLOT_KEYS else disc.SPEC[key]
 
 
@@ -1027,7 +1042,9 @@ def _input_row(key: str) -> html.Div:
                             min=spec.lo,
                             max=spec.hi,
                             step=spec.step,
-                            marks=disc.marks(key) if key not in SLOT_KEYS else disc.marks("seg:"),
+                            marks=disc.marks("seg:")
+                            if key in SLOT_KEYS or key in TPL_KEYS
+                            else disc.marks(key),
                             updatemode="mouseup",
                             tooltip={"placement": "bottom", "always_visible": False},
                         ),
@@ -1062,6 +1079,9 @@ def inputs_panel() -> html.Div:
     groups = []
     for gid, title in disc.GROUPS.items():
         keys = [k for k in KEYS if _spec(k).group == gid]
+        if not keys:  # a template group: its rows are the shared template slots
+            continue
+        title = TPL_TITLE if keys[0] in TPL_KEYS else title
         scope = "this case" if _spec(keys[0]).per_case else "all cases"
         groups.append(
             html.Div(
@@ -1138,6 +1158,30 @@ def _label(key: str, base: dict[str, Any]) -> str:
     if key.startswith(disc.SEG_PREFIX):
         return f"Growth: {model3.segment_label(base, key)}, first forecast year"
     return disc.SPEC[key].label
+
+
+def _row_label(
+    payload: dict[str, Any], case: str, page_key: str, rk: str | None, base: dict[str, Any]
+) -> Any:
+    """The row's label: the segment's or template input's name for slots (with the input's note)."""
+    if page_key in SLOT_KEYS:
+        return _label(rk, base) if rk else disc.SEG_SPEC.label
+    if page_key not in TPL_KEYS:
+        return _spec(page_key).label
+    if not rk:
+        return ""
+    label = _alias_label(payload, case, rk) if rk in disc.SAAS_ALIAS else disc.SPEC[rk].label
+    note = disc.SPEC[rk].help
+    return [label, html.Span(note, className="erw-in-help d-block")] if note else label
+
+
+def _alias_label(payload: dict[str, Any], case: str, key: str) -> str:
+    """A SaaS slider names the driver it sets for this company (erw.engine.discount.SAAS_ALIAS)."""
+    d = disc.alias_driver(disc._case_values(payload, case), key)  # noqa: SLF001
+    if d is None:
+        return disc.SPEC[key].label
+    label = model3.spec(d).label
+    return f"{label}, first forecast year" if key != "saas_coverage" else label
 
 
 def readout(payload: dict[str, Any]) -> list[Any]:
@@ -1231,7 +1275,7 @@ def slider_props(payload: dict[str, Any], case: str) -> dict[str, list[Any]]:
         out["step"].append(step)
         out["marks"].append(disc.marks(rk, lo, hi))
         out["disabled"].append(bool(smap.get(k)) and _locked(payload, case, rk))
-        out["label"].append(_label(rk, base) if k in SLOT_KEYS and k in smap else _spec(k).label)
+        out["label"].append(_row_label(payload, case, k, smap.get(k), base))
     return out
 
 

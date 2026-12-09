@@ -316,11 +316,29 @@ SPECS: list[InputSpec] = [
     InputSpec("cash_pct_deposits", "Cash % deposits", "bank", 0, 60, 0.5),
     InputSpec("securities_pct_deposits", "Investment securities % deposits", "bank", 0, 100, 0.5),
     InputSpec("cet1_target", "CET1 target (limits buybacks)", "bank", 4, 20, 0.1),
-    # the SaaS template (erw.engine.saas_model): growth and retention fade from the first forecast year to
-    # the row's final-year rate; the other rates are set flat
-    InputSpec("arr_growth", "ARR growth, first forecast year", "saas", -20, 100, 0.5),
-    InputSpec("arr_nrr", "Net revenue retention (ARR), first forecast year", "saas", 70, 180, 0.5),
-    InputSpec("new_logo_pct", "New-logo ARR % opening ARR, first forecast year", "saas", 0, 60, 0.25),
+    # the SaaS template (erw.engine.saas_model). Each company's revenue build uses one growth driver, one
+    # retention rate and one conversion ratio of its own kind (ARR, revenue, cRPO, customers or subscription
+    # revenue): one slider each, set on that driver (SAAS_ALIAS). Growth and retention fade from the first
+    # forecast year to the row's final-year rate; the other rates are set flat. Rarer drivers (revenue per
+    # customer, services growth, cost per employee) are edited in the grid.
+    InputSpec(
+        "saas_growth",
+        "Revenue build growth driver, first forecast year",
+        "saas",
+        -20,
+        100,
+        0.25,
+        help="New-logo ARR, ARR, cRPO, customer or subscription growth: whichever builds the revenue.",
+    ),
+    InputSpec(
+        "saas_retention",
+        "Net revenue retention, first forecast year",
+        "saas",
+        70,
+        180,
+        0.5,
+        help="Shown only when the company reports it (ARR-based or revenue-based).",
+    ),
     InputSpec(
         "arr_grr",
         "Gross revenue retention (ARR)",
@@ -330,17 +348,14 @@ SPECS: list[InputSpec] = [
         0.25,
         help="Shown only when the company reports it; churn = opening ARR x (1 - GRR).",
     ),
-    InputSpec("arr_conversion", "Recurring revenue / average ARR", "saas", 50, 150, 0.5),
-    InputSpec("rev_nrr", "Net revenue retention (revenue), first forecast year", "saas", 70, 180, 0.5),
-    InputSpec("new_customer_pct", "New-customer revenue % last year's, first year", "saas", 0, 60, 0.25),
-    InputSpec("crpo_growth", "Current RPO growth, first forecast year", "saas", -20, 100, 0.5),
-    InputSpec("crpo_coverage", "Opening current RPO / the year's revenue", "saas", 30, 150, 0.5),
-    InputSpec("customer_growth", "Customer growth, first forecast year", "saas", -20, 100, 0.5),
-    InputSpec("arpu_growth", "Revenue per customer growth, first forecast year", "saas", -30, 60, 0.5),
     InputSpec(
-        "subscription_growth", "Subscription revenue growth, first forecast year", "saas", -20, 100, 0.5
+        "saas_coverage",
+        "Revenue / average ARR, or opening cRPO / revenue",
+        "saas",
+        30,
+        150,
+        0.5,
     ),
-    InputSpec("services_growth", "Services revenue growth, first forecast year", "saas", -50, 100, 0.5),
     InputSpec("subscription_gm", "Subscription gross margin", "saas", 0, 98, 0.25),
     InputSpec("services_gm", "Services gross margin", "saas", -100, 90, 0.5),
     InputSpec("sm_pct", "Sales and marketing % revenue", "saas", 0, 100, 0.25),
@@ -356,12 +371,31 @@ SPECS: list[InputSpec] = [
         1,
         help="Share repurchases as a share of the year's free cash flow; none in a year FCF is negative.",
     ),
-    InputSpec("cost_per_head_growth", "Cost per employee growth", "saas", -10, 20, 0.25),
     InputSpec("weight_base", "Base case weight", "weights", 0, 100, 5, per_case=False),
     InputSpec("weight_upside", "Upside case weight", "weights", 0, 100, 5, per_case=False),
     InputSpec("weight_downside", "Downside case weight", "weights", 0, 100, 5, per_case=False),
 ]
 SPEC = {s.key: s for s in SPECS}
+# a SaaS slider -> the drivers it sets, the first the case has (one per company's revenue build)
+SAAS_ALIAS: dict[str, tuple[str, ...]] = {
+    "saas_growth": (
+        "new_logo_pct",
+        "arr_growth",
+        "new_customer_pct",
+        "crpo_growth",
+        "customer_growth",
+        "subscription_growth",
+    ),
+    "saas_retention": ("arr_nrr", "rev_nrr"),
+    "saas_coverage": ("arr_conversion", "crpo_coverage"),
+}
+
+
+def alias_driver(drivers: Any, key: str) -> str | None:
+    """The driver a SaaS slider sets for this company (the first of SAAS_ALIAS[key] in ``drivers``)."""
+    return next((d for d in SAAS_ALIAS.get(key, ()) if d in drivers), None)
+
+
 # One growth slider per reported revenue segment (driver ``seg:<line_id>``): first-year growth, fading in a
 # straight line to the segment's final-year rate. The key is the driver itself, so one shared spec.
 SEG_PREFIX = "seg:"
@@ -625,7 +659,8 @@ def available(payload: dict[str, Any]) -> set[str]:
             # (S&M and G&A replace SG&A, so no opex total; buybacks follow free cash flow, so no payout total)
             if "revenue_growth" in need:
                 keys |= {"growth_y1", "growth_final"}
-            return keys | (need & {*DRIVER_KEYS, *FADE_KEYS})
+            keys |= {k for k in SAAS_ALIAS if alias_driver(need, k)}
+            return keys | (need & {*DRIVER_KEYS, *FADE_KEYS} & set(SPEC))
         keys |= {"growth_y1", "growth_final"} | (need & set(DRIVER_KEYS))
         keys |= {k for k, parts in COMPOSITE.items() if need & set(parts)}
     return keys
@@ -655,6 +690,9 @@ def read(payload: dict[str, Any], case: str) -> dict[str, float | None]:
         out[k] = (vals[k] or {}).get(periods[0]) if periods else None
     for k in FADE_KEYS:
         out[k] = (vals.get(k) or {}).get(periods[0]) if periods and vals.get(k) else None
+    for k in SAAS_ALIAS:
+        d = alias_driver(vals, k)
+        out[k] = out.get(d) if d else None
     weights = payload.get("case_weights") or DEFAULT_WEIGHTS
     for c in CASES:
         out[f"weight_{c}"] = weights.get(c, 0.0)
@@ -670,6 +708,11 @@ def write(payload: dict[str, Any], case: str, key: str, value: float | None) -> 
     """Payload with one input changed. Driver inputs set every forecast year of the case (revenue growth
     fades linearly from the first-year to the final-year rate); case weights go to ``case_weights``.
     Discount-rate and terminal keys are Stage 5's and are ignored here."""
+    if key in SAAS_ALIAS:  # the driver this company's revenue build uses
+        d = alias_driver(_case_values(payload, case), key)
+        if d is None:
+            return copy.deepcopy(payload)
+        key = d
     out = copy.deepcopy(payload)
     periods = ((out.get("schedules") or {}).get("base") or {}).get("periods") or []
     owned = tree_owned(out, case)
