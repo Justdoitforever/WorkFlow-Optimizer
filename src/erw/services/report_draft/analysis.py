@@ -71,10 +71,23 @@ class Fin:
     # the bank template's lines (erw.engine.bank_model), base case, the reported base year first then the
     # forecast years: NIM, provisions, efficiency, CET1, ROTCE, TBVPS ... ({} for any other model)
     bank: dict[str, list[float | None]] = field(default_factory=dict)
+    # the SaaS template's lines (erw.engine.saas_model), base case, base year first: ARR, NRR, billings,
+    # FCF less SBC, Rule of 40 ... only what the company reports or the model calculates ({} otherwise)
+    saas: dict[str, list[float | None]] = field(default_factory=dict)
+    saas_info: dict[str, Any] = field(default_factory=dict)  # mode label, not reported items
 
     @property
     def is_bank(self) -> bool:
         return bool(self.bank)
+
+    @property
+    def is_saas(self) -> bool:
+        return bool(self.saas)
+
+    def s(self, item: str, i: int = 0) -> float | None:
+        """A SaaS line: ``i`` 0 is the reported base year, 1 the first forecast year."""
+        vals = self.saas.get(item) or []
+        return vals[i] if 0 <= i < len(vals) else None
 
     def b(self, item: str, i: int = 0) -> float | None:
         """A bank line: ``i`` 0 is the reported base year, 1 the first forecast year."""
@@ -201,6 +214,8 @@ def fin(src: Sources) -> Fin:
         layer=layer,
         basis_why=str(cb["why"]),
         bank=_bank_lines(d.statement("base")),
+        saas=_saas_lines(d.statement("base")),
+        saas_info=_saas_info(d.statement("base")),
     )
 
 
@@ -251,6 +266,60 @@ def _bank_lines(st: dict[str, Any]) -> dict[str, list[float | None]]:
             if key in BANK_LINES and isinstance(vals, list) and key not in out:
                 out[key] = [_num(v) for v in vals[: len(periods)]]
     return out
+
+
+# SaaS line -> (block in st["saas"], key)
+SAAS_LINES: dict[str, tuple[str, str]] = {
+    "arr": ("arr", "ending"),
+    "arr_growth": ("arr", "growth"),
+    "net_new_arr": ("arr", "net_new"),
+    "nrr": ("arr", "nrr"),
+    "grr": ("arr", "grr"),
+    "subscription_revenue": ("revenue", "subscription"),
+    "services_revenue": ("revenue", "services"),
+    "subscription_growth": ("revenue", "subscription_growth"),
+    "billings": ("billings", "billings"),
+    "billings_growth": ("billings", "billings_growth"),
+    "deferred_revenue": ("billings", "deferred_current"),
+    "crpo": ("rpo", "crpo"),
+    "rpo": ("rpo", "rpo"),
+    "fcf": ("cash", "fcf"),
+    "fcf_margin": ("cash", "fcf_margin"),
+    "sbc": ("cash", "sbc"),
+    "sbc_pct": ("cash", "sbc_pct"),
+    "fcf_less_sbc": ("cash", "fcf_less_sbc"),
+    "fcf_less_sbc_margin": ("cash", "fcf_less_sbc_margin"),
+    "rule_of_40": ("cash", "rule_of_40"),
+    "net_dilution": ("shares", "net_dilution_pct"),
+    "magic_number": ("unit_economics", "magic_number"),
+    "sm_pct": ("margins", "sm_pct"),
+}
+
+
+def _saas_lines(st: dict[str, Any]) -> dict[str, list[float | None]]:
+    """The SaaS template's lines from one case's statements, base year first; {} for another template or
+    when the first column is not a reported year. A line with no value in any year is left out."""
+    periods = list(st.get("periods") or [])
+    sa = st.get("saas") if st.get("template") == "saas" else None
+    if not isinstance(sa, dict) or not periods or not str(periods[0]).endswith("A"):
+        return {}
+    out: dict[str, list[float | None]] = {}
+    for key, (block, line) in SAAS_LINES.items():
+        vals = (sa.get(block) or {}).get(line) if isinstance(sa.get(block), dict) else None
+        if isinstance(vals, list) and any(isinstance(v, (int, float)) for v in vals):
+            out[key] = [_num(v) for v in vals[: len(periods)]]
+    return out
+
+
+def _saas_info(st: dict[str, Any]) -> dict[str, Any]:
+    sa = st.get("saas") if st.get("template") == "saas" else None
+    if not isinstance(sa, dict):
+        return {}
+    return {
+        "mode": sa.get("revenue_mode"),
+        "mode_label": sa.get("mode_label") or "",
+        "not_reported": [str(x.get("item")) for x in sa.get("not_reported") or [] if isinstance(x, dict)],
+    }
 
 
 # ------------------------------------------------------------------ the Street

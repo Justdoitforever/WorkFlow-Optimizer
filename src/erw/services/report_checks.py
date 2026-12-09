@@ -739,7 +739,8 @@ def _other_headline(title: str, view: dict[str, Any], refs: rn.Refs | None) -> s
 
 
 # ------------------------------------------------------------------------------------ 5. freshness
-# a bank's headline lines (the bank template) are its spread, credit cost, returns and capital
+# a bank's headline lines (the bank template) are its spread, credit cost, returns and capital; a SaaS
+# company's (the SaaS template) its ARR, billings, FCF less SBC and Rule of 40
 HEADLINES = (
     "revenue",
     "operating_income",
@@ -750,6 +751,11 @@ HEADLINES = (
     "rotce",
     "cet1_ratio",
     "tbvps",
+    "arr",
+    "nrr",
+    "billings",
+    "fcf_less_sbc",
+    "rule_of_40",
 )
 
 

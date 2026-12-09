@@ -534,6 +534,34 @@ def _bank_rows(d: ReportData, nh: int, nf: int) -> list[tuple[str, list[str]]]:
     return out
 
 
+def _saas_rows(d: ReportData, nh: int, nf: int, div: float, unit: str) -> list[tuple[str, list[str]]]:
+    """The SaaS template's lines (erw.engine.saas_model): the reported base year in the last history
+    column, then the forecast; only lines the company reports or the model calculates; none for another
+    model."""
+    st = d.statement("base")
+    periods = list(st.get("periods") or [])
+    sa = st.get("saas") if st.get("template") == "saas" else None
+    if not isinstance(sa, dict) or not periods or not str(periods[0]).endswith("A"):
+        return []
+    out: list[tuple[str, list[str]]] = []
+    for label, block, item, kind in (
+        (f"Ending ARR ({unit})", "arr", "ending", "m"),
+        ("Net revenue retention", "arr", "nrr", "%"),
+        (f"Billings ({unit})", "billings", "billings", "m"),
+        (f"FCF less SBC ({unit})", "cash", "fcf_less_sbc", "m"),
+        ("Rule of 40", "cash", "rule_of_40", "%"),
+    ):
+        vals = list((sa.get(block) or {}).get(item) or [])
+        if sum(isinstance(v, (int, float)) for v in vals) < 2:
+            continue
+        cells = ["-"] * (nh - 1) + [
+            (pct(v, 1) if kind == "%" else f"{v / div:,.1f}") if isinstance(v, (int, float)) else "-"
+            for v in vals[: nf + 1]
+        ]
+        out.append((label, cells + ["-"] * (nh + nf - len(cells))))
+    return out
+
+
 def _kfin_applies(d: ReportData) -> str | None:
     return "reported revenue (and forecast when approved)" if d.has("revenue", 2) else None
 
@@ -588,6 +616,7 @@ def _kfin_build(d: ReportData, o: dict[str, Any]) -> Built:
         fcf_f = d.fc_line("unlevered_fcf")[:3]
         fcf = fcf_h + (fcf_f or [None] * (len(labels) - nh))
         rows.append((f"Free cash flow ({unit})", [f"{v / div:,.1f}" if v is not None else "-" for v in fcf]))
+        rows += _saas_rows(d, nh, len(labels) - nh, div, unit)
     table = [["", *labels], *[[n, *cells] for n, cells in rows]]
     text = f"Key financials, {labels[0]}-{labels[-1]}"
     if growth and growth[nh - 1] is not None:

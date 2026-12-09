@@ -919,6 +919,16 @@ BANK_TABLE = (
 )
 
 
+SAAS_TABLE = (
+    ("Ending ARR", "arr", "m"),
+    ("Net revenue retention", "nrr", "%"),
+    ("Billings", "billings", "m"),
+    ("Current RPO", "crpo", "m"),
+    ("FCF less SBC", "fcf_less_sbc", "m"),
+    ("Rule of 40", "rule_of_40", "%"),
+)
+
+
 def _table(c: Ctx) -> list[list[str]]:
     f = c.f
     hist_n = min(3, len(f.years))
@@ -952,8 +962,9 @@ def _table(c: Ctx) -> list[list[str]]:
         rows.append([label] + cells)
 
     def bank(item: str) -> list[float | None]:
-        """A bank template line: the reported base year in the last history column, then the forecast."""
-        vals = list(f.bank.get(item) or [])
+        """A bank (or SaaS) template line: the reported base year in the last history column, then the
+        forecast."""
+        vals = list(f.bank.get(item) or f.saas.get(item) or [])
         h: list[float | None] = [None] * hist_n
         if hist_n and vals:
             h[-1] = vals[0]
@@ -970,6 +981,9 @@ def _table(c: Ctx) -> list[list[str]]:
             add("Gross margin", series("gross_margin"), "%")
         add("Operating income", series("operating_income"), "m")
         add("Operating margin", series("op_margin"), "%")
+    if f.is_saas:  # the SaaS template's lines (what the company reports, or the model calculates)
+        for label, item, fmt in SAAS_TABLE:
+            add(label, bank(item), fmt)
     if f.non_gaap:
         add("Non-GAAP operating margin", series("op_margin_ng"), "%")
     add("Net income", series("net_income"), "m")
@@ -1014,6 +1028,8 @@ def estimates(c: Ctx, full: bool = False) -> Writer:
         w.say(line, ASSUMPTION, c.r(4)).cite(*(("margins", "eps") if i == 0 else ()))
         if f.is_bank and (bank_line := _bank_forecast(f, i)):
             w.say(f"That rests on {bank_line}", ASSUMPTION, c.r(4))
+        if f.is_saas and (saas_line := _saas_forecast(f, i)):
+            w.say(saas_line, ASSUMPTION, c.r(4))
         ng = _non_gaap_line(c, i)
         if ng:
             w.say(ng, ASSUMPTION, c.r(4))
@@ -1232,6 +1248,55 @@ def _estimate_changes(c: Ctx, w: Writer) -> None:
         c.notes.append(f"Estimate changes: {name} left out, {why}")
 
 
+def _saas_forecast(f: Fin, i: int) -> str:
+    """The SaaS lines of one forecast year's sentence: ARR and NRR (if the company reports them), billings,
+    FCF less SBC and the Rule of 40."""
+    y = f.fc_years[i] if i < len(f.fc_years) else ""
+    parts = []
+    if (arr := f.s("arr", i + 1)) is not None:
+        nrr = f.s("nrr", i + 1)
+        parts.append(
+            f"ending ARR of {musd(arr)}" + (f" at net revenue retention of {pct(nrr, 0)}" if nrr else "")
+        )
+    elif (crpo := f.s("crpo", i + 1)) is not None:
+        parts.append(f"current RPO of {musd(crpo)}")
+    if (bill := f.s("billings", i + 1)) is not None:
+        parts.append(f"billings of {musd(bill)}")
+    if (less := f.s("fcf_less_sbc", i + 1)) is not None:
+        parts.append(f"free cash flow less stock compensation of {musd(less)}")
+    if (r40 := f.s("rule_of_40", i + 1)) is not None:
+        parts.append(f"a Rule of 40 score of {pct(r40, 0)}")
+    return f"For {y} that means {join_names(parts)}" if y and len(parts) >= 2 else ""
+
+
+def _saas_metrics(c: Ctx, w: Writer) -> None:
+    """A SaaS company's operating metrics: the reported base year against the last forecast year, and
+    what the company does not report (so the model does not estimate)."""
+    f = c.f
+    n = max((len(v) for v in f.saas.values()), default=0) - 1
+    last = f.fc_years[n - 1] if 0 < n <= len(f.fc_years) else ""
+    for label, item, kind in (
+        ("ending annual recurring revenue (ARR)", "arr", "m"),
+        ("net revenue retention", "nrr", "%"),
+        ("gross revenue retention", "grr", "%"),
+        ("current remaining performance obligations (cRPO)", "crpo", "m"),
+        ("free cash flow less stock-based compensation", "fcf_less_sbc", "m"),
+        ("Rule of 40 score", "rule_of_40", "%"),
+    ):
+        v0 = f.s(item, 0)
+        if v0 is None:
+            continue
+        show = musd if kind == "m" else (lambda v: pct(v, 0))
+        w.say(f"The {label} was {show(v0)} in {f.last}", FACT, c.r(3, 4))
+        v1 = f.s(item, n) if last else None
+        if v1 is not None:
+            w.say(f"We forecast {show(v1)} by {last}", ASSUMPTION, c.r(4))
+    missing = [m for m in f.saas_info.get("not_reported") or [] if m in ("ARR", "Net revenue retention")]
+    if missing:
+        names = join_names([m if m == "ARR" else m.lower() for m in missing])
+        w.note(f"{c.name} does not report {names}, so the model does not estimate it")
+
+
 def _bank_forecast(f: Fin, i: int) -> str:
     """The bank lines of one forecast year's sentence: NIM, provisions and ROTCE (whichever exist)."""
     parts = []
@@ -1318,6 +1383,8 @@ def _profitability(c: Ctx, w: Writer) -> None:
     roe = f.h("roe")
     if roe is not None:
         w.say(f"Return on average equity (ROE) was {pct(roe)} in {f.last}", FACT, c.r(3)).cite("roe")
+    if f.is_saas:
+        _saas_metrics(c, w)
     w.end()
 
 

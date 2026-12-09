@@ -138,6 +138,34 @@ VOCAB: tuple[Metric, ...] = (
     _m("cet1_ratio", "CET1 ratio", PCT, r"CET1(?: ratio)?", r"common equity tier 1(?: ratio)?"),
     _m("rotce", "ROTCE", PCT, r"ROTCE", r"return on tangible common equity"),
     _m("tbvps", "Tangible book value per share", PER_SHARE, r"tangible book value per share", r"TBVPS"),
+    # ---- software / SaaS (the SaaS template, erw.engine.saas_model)
+    _m("arr", "ARR", MONEY, r"(?:ending |total )?ARR(?! growth)", r"annual(?:ized)? recurring revenue"),
+    _m("arr_growth", "ARR growth", PCT, r"ARR growth"),
+    _m("net_new_arr", "Net new ARR", MONEY, r"net new ARR"),
+    _m(
+        "nrr",
+        "Net revenue retention",
+        PCT,
+        r"NRR",
+        r"(?:dollar-based )?net (?:revenue |dollar )?retention(?: rate)?",
+    ),
+    _m("grr", "Gross revenue retention", PCT, r"GRR", r"gross (?:revenue |dollar )?retention(?: rate)?"),
+    _m("billings", "Billings", MONEY, r"(?:calculated )?billings(?! growth)"),
+    _m("billings_growth", "Billings growth", PCT, r"billings growth"),
+    _m("crpo", "Current RPO", MONEY, r"cRPO", r"current (?:RPO|remaining performance obligations?)"),
+    _m("rpo", "RPO", MONEY, r"RPO", r"remaining performance obligations?"),
+    _m("deferred_revenue", "Deferred revenue", MONEY, r"(?:current )?deferred revenue"),
+    _m(
+        "fcf_less_sbc",
+        "FCF less SBC",
+        MONEY,
+        r"FCF (?:less|minus|net of|after) SBC",
+        r"free cash flow (?:less|minus|net of|after) (?:stock|share)-based compensation",
+    ),
+    _m("rule_of_40", "Rule of 40", PCT, r"Rule of 40(?: score)?"),
+    _m("sales_marketing", "Sales and marketing", MONEY, r"sales (?:and|&) marketing(?: expense)?", r"S&M"),
+    _m("general_admin", "G&A", MONEY, r"general (?:and|&) administrative(?: expense)?", r"G&A"),
+    _m("subscription_revenue", "Subscription revenue", MONEY, r"subscription revenues?"),
     # ---- valuation (no fiscal period)
     _m(
         "price_target",
@@ -428,6 +456,38 @@ def references(inherited: dict[str, Any], view: dict[str, Any] | None = None) ->
                 refs.fc_years.add(y)
                 for key, v in row.items():
                     refs.put(SAME.get(str(key), str(key)), case, y, v)
+    # the SaaS template's lines per case (erw.engine.saas_model): ARR, NRR, billings, cRPO, FCF less SBC,
+    # Rule of 40; the base year is the reported one
+    for case, st in (forecast.get("statements") or {}).items():
+        sa = st.get("saas") if isinstance(st, dict) and st.get("template") == "saas" else None
+        if not isinstance(sa, dict):
+            continue
+        case = str(case).lower()
+        years = [_year_of(p) for p in st.get("periods") or []]
+        for key, (block, line) in (
+            ("arr", ("arr", "ending")),
+            ("arr_growth", ("arr", "growth")),
+            ("net_new_arr", ("arr", "net_new")),
+            ("nrr", ("arr", "nrr")),
+            ("grr", ("arr", "grr")),
+            ("billings", ("billings", "billings")),
+            ("billings_growth", ("billings", "billings_growth")),
+            ("crpo", ("rpo", "crpo")),
+            ("rpo", ("rpo", "rpo")),
+            ("fcf_less_sbc", ("cash", "fcf_less_sbc")),
+            ("rule_of_40", ("cash", "rule_of_40")),
+        ):
+            svals = (sa.get(block) or {}).get(line) if isinstance(sa.get(block), dict) else None
+            for i, (y, v) in enumerate(zip(years, svals or [], strict=False)):
+                if y is not None:
+                    refs.put(key, "" if i == 0 else case, y, v)
+    # the company's reported SaaS measures (Stage 4 base year: from Stage 3's KPI lines)
+    saas_base = ((forecast.get("schedules") or {}).get("base") or {}).get("saas") or {}
+    for key, src in (("arr", "arr"), ("nrr", "nrr"), ("grr", "grr"), ("crpo", "crpo")):
+        for label, v in ((saas_base.get(src) or {}).get("by_year") or {}).items():
+            y = _year_of(label)
+            if y is not None:
+                refs.put(key, "", y, v)
     # the non-GAAP layer per case (erw.engine.non_gaap) and the company's own reconciliation
     for case, st in (forecast.get("statements") or {}).items():
         layer = st.get("non_gaap") if isinstance(st, dict) else None
