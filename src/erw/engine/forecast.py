@@ -17,10 +17,11 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from erw.engine import bank_model, driver_tree, model3, non_gaap, quarters
+from erw.engine import bank_model, driver_tree, model3, non_gaap, quarters, saas_model
 
 DRIVERS: dict[str, tuple[str, str]] = {
-    k: (s.label, s.kind) for k, s in {**model3.BANK_DRIVER_SPECS, **model3.DRIVER_SPECS}.items()
+    k: (s.label, s.kind)
+    for k, s in {**model3.BANK_DRIVER_SPECS, **model3.SAAS_DRIVER_SPECS, **model3.DRIVER_SPECS}.items()
 }
 # outlier tolerance beyond the historical range, per kind (days in days, the rest in fraction points)
 TOLERANCE = {"growth": 0.10, "margin": 0.05, "rate": 0.03, "payout": 0.25, "days": 20.0}
@@ -50,6 +51,8 @@ def required_drivers(base: dict[str, Any]) -> list[str]:
     days, debt schedule, dividends and buybacks, shares); older bases the original summary drivers."""
     if bank_model.is_bank(base):
         return bank_model.required_drivers(base, base.get("capital"))
+    if saas_model.is_saas(base):
+        return saas_model.required_drivers(base)
     has = lambda k: base.get(k) is not None  # noqa: E731
     gross = has("gross_profit")
     out: list[str] = [f"{model3.SEG_PREFIX}{s['line_id']}" for s in model3.base_segments(base)]
@@ -234,6 +237,9 @@ def default_cases(
     (``erw.engine.bank_model``); ``capital`` = ``schedules.bank_capital`` adds the CET1 target."""
     if bank_model.is_bank(base):
         return bank_model.default_cases(base, rates, price, capital)
+    if saas_model.is_saas(base):
+        general = default_cases(saas_model.general_base(base), rates, price, capital)
+        return saas_model.default_cases(base, rates, price, general)
     periods: list[str] = base["periods"]
     n = len(periods)
     g0 = _clip(rates["revenue_growth"]["last"], -0.20, 0.50) if rates.get("revenue_growth") else 0.05
@@ -329,6 +335,8 @@ def project(
     """One case. ``drivers``: driver -> period -> value. Returns statements with the base year first."""
     if bank_model.is_bank(base):
         return bank_model.project(base, drivers, settings)
+    if saas_model.is_saas(base):
+        return saas_model.project(base, drivers, settings)
     return model3.project(base, drivers, settings)
 
 
@@ -336,6 +344,8 @@ def can_project(base: dict[str, Any], drivers: dict[str, dict[str, float]]) -> b
     """Revenue and a margin are enough to project; everything else defaults to zero / held flat."""
     if bank_model.is_bank(base):
         return bank_model.can_project(base, drivers)
+    if saas_model.is_saas(base):
+        return saas_model.can_project(base, drivers)
     revenue = "revenue_growth" in drivers or model3.segments_active(base, drivers)
     margin = ("gross_margin" in drivers) or ("ebit_margin" in drivers)
     return revenue and margin
@@ -345,6 +355,8 @@ def scale_growth(drivers: dict[str, dict[str, float]], k: float) -> dict[str, di
     """Copy with every revenue growth driver (total and segments) multiplied by ``k``."""
     if "loan_growth" in drivers:  # the bank template: loans, deposits and fees
         return bank_model.scale_growth(drivers, k)
+    if any(d in model3.SAAS_DRIVER_SPECS for d in drivers):  # the SaaS template: the revenue build's levers
+        return saas_model.scale_growth(drivers, k)
     d = copy.deepcopy(drivers)
     for key in d:
         if key == "revenue_growth" or key.startswith(model3.SEG_PREFIX):
@@ -356,6 +368,8 @@ def shift_margin(drivers: dict[str, dict[str, float]], dm: float) -> dict[str, d
     """Copy with the operating margin shifted by ``dm`` (decimal points) through the cost driver in use."""
     if "efficiency_ratio" in drivers:  # the bank template: through the efficiency ratio
         return bank_model.shift_margin(drivers, dm)
+    if any(d in model3.SAAS_DRIVER_SPECS for d in drivers):  # the SaaS template: through sales and marketing
+        return saas_model.shift_margin(drivers, dm)
     d = copy.deepcopy(drivers)
     if "gross_margin" not in d:
         key, sign = "ebit_margin", 1.0
@@ -381,6 +395,8 @@ def complete(base: dict[str, Any], drivers: dict[str, dict[str, float]]) -> bool
     """Every part of the model has a driver for every year (one of each group's alternatives)."""
     if bank_model.is_bank(base):
         return bank_model.complete(base, drivers)
+    if saas_model.is_saas(base):
+        return saas_model.complete(base, drivers)
     periods = base["periods"]
 
     def full(keys: list[str]) -> bool:
@@ -454,8 +470,12 @@ def recalc(payload: dict[str, Any]) -> dict[str, Any]:
     """Copy of a Stage 4 payload with statements, model checks and outlier flags recomputed. Active driver
     trees (``schedules.driver_trees``) first rewrite the revenue (and mix margin) drivers they own."""
     pre = (payload.get("schedules") or {}).get("base")
-    # a bank's forecast runs on loans, deposits and the margin: segment revenue trees do not drive it
-    out = dict(payload) if bank_model.is_bank(pre) else driver_tree.compile_into(dict(payload))
+    # a bank's forecast runs on loans, deposits and the margin, and a SaaS forecast on its revenue build
+    # (ARR, retention, RPO, mix): segment revenue trees do not drive them
+    own_build = bank_model.is_bank(pre) or (
+        saas_model.is_saas(pre) and (pre or {}).get("saas", {}).get("revenue_mode") != "total"
+    )
+    out = dict(payload) if own_build else driver_tree.compile_into(dict(payload))
     schedules = out.get("schedules") or {}
     base = schedules.get("base")
     if not base:

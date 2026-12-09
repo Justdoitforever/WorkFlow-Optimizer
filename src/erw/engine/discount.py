@@ -51,6 +51,7 @@ GROUPS = {
     "tax_capital": "Tax, payout and interest",
     "financing": "Debt schedule and share count",
     "bank": "Bank: balance sheet, margin, costs and credit",
+    "saas": "Software / SaaS: ARR, retention, mix, costs and billings",
     "weights": "Case weights",
 }
 
@@ -315,6 +316,47 @@ SPECS: list[InputSpec] = [
     InputSpec("cash_pct_deposits", "Cash % deposits", "bank", 0, 60, 0.5),
     InputSpec("securities_pct_deposits", "Investment securities % deposits", "bank", 0, 100, 0.5),
     InputSpec("cet1_target", "CET1 target (limits buybacks)", "bank", 4, 20, 0.1),
+    # the SaaS template (erw.engine.saas_model): growth and retention fade from the first forecast year to
+    # the row's final-year rate; the other rates are set flat
+    InputSpec("arr_growth", "ARR growth, first forecast year", "saas", -20, 100, 0.5),
+    InputSpec("arr_nrr", "Net revenue retention (ARR), first forecast year", "saas", 70, 180, 0.5),
+    InputSpec("new_logo_pct", "New-logo ARR % opening ARR, first forecast year", "saas", 0, 60, 0.25),
+    InputSpec(
+        "arr_grr",
+        "Gross revenue retention (ARR)",
+        "saas",
+        50,
+        100,
+        0.25,
+        help="Shown only when the company reports it; churn = opening ARR x (1 - GRR).",
+    ),
+    InputSpec("arr_conversion", "Recurring revenue / average ARR", "saas", 50, 150, 0.5),
+    InputSpec("rev_nrr", "Net revenue retention (revenue), first forecast year", "saas", 70, 180, 0.5),
+    InputSpec("new_customer_pct", "New-customer revenue % last year's, first year", "saas", 0, 60, 0.25),
+    InputSpec("crpo_growth", "Current RPO growth, first forecast year", "saas", -20, 100, 0.5),
+    InputSpec("crpo_coverage", "Opening current RPO / the year's revenue", "saas", 30, 150, 0.5),
+    InputSpec("customer_growth", "Customer growth, first forecast year", "saas", -20, 100, 0.5),
+    InputSpec("arpu_growth", "Revenue per customer growth, first forecast year", "saas", -30, 60, 0.5),
+    InputSpec(
+        "subscription_growth", "Subscription revenue growth, first forecast year", "saas", -20, 100, 0.5
+    ),
+    InputSpec("services_growth", "Services revenue growth, first forecast year", "saas", -50, 100, 0.5),
+    InputSpec("subscription_gm", "Subscription gross margin", "saas", 0, 98, 0.25),
+    InputSpec("services_gm", "Services gross margin", "saas", -100, 90, 0.5),
+    InputSpec("sm_pct", "Sales and marketing % revenue", "saas", 0, 100, 0.25),
+    InputSpec("ga_pct", "General and administrative % revenue", "saas", 0, 60, 0.25),
+    InputSpec("cap_software_pct", "Capitalised software % revenue", "saas", 0, 20, 0.1),
+    InputSpec("deferred_pct", "Current deferred revenue % revenue", "saas", 0, 200, 0.5),
+    InputSpec(
+        "buyback_fcf_pct",
+        "Buybacks % free cash flow",
+        "saas",
+        0,
+        100,
+        1,
+        help="Share repurchases as a share of the year's free cash flow; none in a year FCF is negative.",
+    ),
+    InputSpec("cost_per_head_growth", "Cost per employee growth", "saas", -10, 20, 0.25),
     InputSpec("weight_base", "Base case weight", "weights", 0, 100, 5, per_case=False),
     InputSpec("weight_upside", "Upside case weight", "weights", 0, 100, 5, per_case=False),
     InputSpec("weight_downside", "Downside case weight", "weights", 0, 100, 5, per_case=False),
@@ -375,9 +417,34 @@ DRIVER_KEYS = (
     "cash_pct_deposits",
     "securities_pct_deposits",
     "cet1_target",
+    "arr_grr",
+    "arr_conversion",
+    "crpo_coverage",
+    "subscription_gm",
+    "services_gm",
+    "sm_pct",
+    "ga_pct",
+    "cap_software_pct",
+    "deferred_pct",
+    "buyback_fcf_pct",
+    "cost_per_head_growth",
 )
-# bank growth drivers: the slider sets the first forecast year, fading to the row's final-year rate
-FADE_KEYS = ("loan_growth", "deposit_growth", "fee_growth")
+# bank and SaaS growth drivers: the slider sets the first forecast year, fading to the row's final-year rate
+FADE_KEYS = (
+    "loan_growth",
+    "deposit_growth",
+    "fee_growth",
+    "arr_growth",
+    "arr_nrr",
+    "new_logo_pct",
+    "rev_nrr",
+    "new_customer_pct",
+    "crpo_growth",
+    "customer_growth",
+    "arpu_growth",
+    "subscription_growth",
+    "services_growth",
+)
 TREE_METHOD = driver_tree.TREE_METHOD  # rows a driver tree compiles; sliders leave them
 
 
@@ -552,6 +619,12 @@ def available(payload: dict[str, Any]) -> set[str]:
     if base:
         need = set(required_drivers(base))
         if base.get("template") == "bank":
+            return keys | (need & {*DRIVER_KEYS, *FADE_KEYS})
+        if base.get("template") == "saas":
+            # the SaaS build's own drivers; one revenue-growth slider only when revenue is the general line
+            # (S&M and G&A replace SG&A, so no opex total; buybacks follow free cash flow, so no payout total)
+            if "revenue_growth" in need:
+                keys |= {"growth_y1", "growth_final"}
             return keys | (need & {*DRIVER_KEYS, *FADE_KEYS})
         keys |= {"growth_y1", "growth_final"} | (need & set(DRIVER_KEYS))
         keys |= {k for k, parts in COMPOSITE.items() if need & set(parts)}

@@ -57,10 +57,14 @@ CHECK_LABELS = {
 Row = tuple[str, str, str, int]
 IS_ROWS: list[Row] = [
     ("revenue", "Revenue", "subtotal", 1),
+    ("subscription_revenue", "   Subscription / recurring revenue", "item", 1),
+    ("services_revenue", "   Services and other revenue", "item", 1),
     ("cogs", "Cost of revenue", "item", -1),
     ("gross_profit", "Gross profit", "subtotal", 1),
     ("gross_margin", "Gross margin", "ratio", 1),
     ("rd", "Research and development", "item", -1),
+    ("sales_marketing", "Sales and marketing", "item", -1),
+    ("general_admin", "General and administrative", "item", -1),
     ("sga", "Selling, general and administrative", "item", -1),
     ("other_opex", "Other operating expenses", "item", -1),
     ("operating_expenses", "Total operating expenses", "item", -1),
@@ -93,6 +97,7 @@ BS_ROWS: list[Row] = [
     ("other_noncurrent_assets", "Other non-current assets", "item", 1),
     ("total_assets", "Total assets", "subtotal", 1),
     ("payables", "Accounts payable", "item", 1),
+    ("deferred_revenue", "Deferred revenue, current", "item", 1),
     ("other_current_liabilities", "Other current liabilities", "item", 1),
     ("total_current_liabilities", "Total current liabilities", "subtotal", 1),
     ("debt", "Debt", "item", 1),
@@ -114,8 +119,10 @@ CF_ROWS: list[Row] = [
     ("change_inventory", "(Increase) / decrease in inventory", "item", 1),
     ("change_payables", "Increase / (decrease) in payables", "item", 1),
     ("change_other_wc", "Other working capital", "item", 1),
+    ("change_deferred_revenue", "Increase / (decrease) in deferred revenue", "item", 1),
     ("cash_from_operations", "Cash from operations", "subtotal", 1),
     ("capex", "Capital expenditure", "item", 1),
+    ("capitalized_software", "   of which capitalised software", "memo", 1),
     ("cash_from_investing", "Cash from investing", "subtotal", 1),
     ("debt_issuance", "Debt issued", "item", 1),
     ("debt_repayment", "Debt repaid", "item", 1),
@@ -333,7 +340,17 @@ def _rows(
 
 def income_view(st: dict[str, Any], base: dict[str, Any]) -> html.Div:
     inc = st["income_statement"]
-    rows = _rows(IS_ROWS, inc, _ratios(inc))
+    spec = IS_ROWS
+    if inc.get("sales_marketing"):
+        # the SaaS template splits SG&A into S&M and G&A: show the parts, not the total as well
+        labels = (st.get("saas") or {}).get("labels") or {}
+        spec = [
+            (k, f"   {labels[t]}" if t and labels.get(t) else label, style, sign)
+            for k, label, style, sign in IS_ROWS
+            if k != "sga"
+            for t in [{"subscription_revenue": "sub", "services_revenue": "svc"}.get(k)]
+        ]
+    rows = _rows(spec, inc, _ratios(inc))
     seg = st.get("segments") or {}
     if seg.get("lines"):
         seg_rows = [(f"   {s['label']}", "item", s["values"]) for s in seg["lines"]]
@@ -442,6 +459,11 @@ def schedules_view(st: dict[str, Any], drivers: dict[str, dict[str, float]]) -> 
         ("Other current assets", "item", bs["other_current_assets"]),
         ("Payables", "item", [-v if v is not None else None for v in bs["payables"]]),
         (
+            "Deferred revenue, current",
+            "item",
+            [-v if v is not None else None for v in bs.get("deferred_revenue") or []],
+        ),
+        (
             "Other current liabilities",
             "item",
             [-v if v is not None else None for v in bs["other_current_liabilities"]],
@@ -467,12 +489,19 @@ def schedules_view(st: dict[str, Any], drivers: dict[str, dict[str, float]]) -> 
     )
     if s.get("shares"):
         sh = s["shares"]
+        saas_tpl = st.get("template") == "saas"
         blocks.append(
             (
                 "Share count (millions)",
                 [
                     ("Opening shares", "item", sh["opening"]),
-                    ("+ Issued (dilution)", "item", sh["issued"]),
+                    (
+                        "+ Issued for stock compensation (SBC / share price)"
+                        if saas_tpl
+                        else "+ Issued (dilution)",
+                        "item",
+                        sh["issued"],
+                    ),
                     ("- Repurchased (buybacks / price)", "item", sh["repurchased"]),
                     ("Closing shares", "subtotal", sh["closing"]),
                 ],
@@ -485,12 +514,178 @@ def schedules_view(st: dict[str, Any], drivers: dict[str, dict[str, float]]) -> 
         else "Interest on opening balances: no circular reference."
     )
     return html.Div(
-        [
+        saas_view(st)
+        + [
             html.Div([html.H6(t, className="erw-fc-sched-title"), _table(t, periods, r)], className="mb-3")
             for t, r in blocks
         ]
         + [html.Small(note, className="erw-hint")]
     )
+
+
+# ------------------------------------------------------------------ the SaaS template (erw.engine.saas_model)
+def _col(vals: Any, n: int) -> list[Any]:
+    return list(vals) if vals else [None] * n
+
+
+def saas_blocks(st: dict[str, Any]) -> list[tuple[str, list[tuple[str, str, list[Any]]]]]:
+    """The SaaS schedules: the revenue build (ARR bridge or the measure the company reports), billings and
+    deferred revenue, RPO, cash and SBC, unit economics. A measure the company does not report is absent
+    (the note under the schedules lists it), never filled in."""
+    sa = st.get("saas") or {}
+    if not sa:
+        return []
+    n = len(st["periods"])
+    blocks: list[tuple[str, list[tuple[str, str, list[Any]]]]] = []
+    arr = sa.get("arr") or {}
+    if arr:
+        rows = [
+            ("Beginning ARR", "item", arr["beginning"]),
+            ("+ New-logo ARR", "item", arr["new"]),
+            (
+                "+ Expansion"
+                if any(v is not None for v in arr.get("churn") or [])
+                else "+ Expansion, net of churn",
+                "item",
+                arr["expansion"],
+            ),
+            (
+                "- Churn",
+                "item",
+                [-v if isinstance(v, (int, float)) else None for v in arr.get("churn") or []],
+            ),
+            ("Ending ARR", "subtotal", arr["ending"]),
+            ("ARR growth", "ratio", arr.get("growth")),
+            ("Net revenue retention", "ratio", arr.get("nrr")),
+            ("Gross revenue retention", "ratio", arr.get("grr")),
+            ("Recurring revenue / average ARR", "ratio", arr.get("conversion")),
+        ]
+        blocks.append(("ARR bridge", [r for r in rows if r[2] and any(v is not None for v in r[2])]))
+    rev = sa.get("revenue") or {}
+    labels = sa.get("labels") or {}
+    rows = [
+        (labels.get("sub") or "Subscription / recurring revenue", "item", rev.get("subscription")),
+        (labels.get("svc") or "Services and other revenue", "item", rev.get("services")),
+        ("Total revenue", "subtotal", rev.get("total")),
+        ("Recurring revenue growth", "ratio", rev.get("subscription_growth")),
+        ("Services % revenue", "ratio", rev.get("services_share")),
+    ]
+    blocks.append(
+        (
+            f"Revenue build: {sa.get('mode_label', '')}",
+            [r for r in rows if r[2] and any(v is not None for v in r[2])],
+        )
+    )
+    bill = sa.get("billings") or {}
+    if bill:
+        blocks.append(
+            (
+                "Billings and deferred revenue",
+                [
+                    ("Revenue", "item", bill["revenue"]),
+                    ("+ Increase in current deferred revenue", "item", bill["change_deferred"]),
+                    ("Billings (calculated)", "subtotal", bill["billings"]),
+                    ("Billings growth", "ratio", bill["billings_growth"]),
+                    ("Deferred revenue, current", "item", bill["deferred_current"]),
+                    ("Deferred revenue, non-current (held flat)", "memo", bill["deferred_noncurrent"]),
+                ],
+            )
+        )
+    rpo = sa.get("rpo") or {}
+    if rpo:
+        rows = [
+            ("Remaining performance obligations", "item", rpo.get("rpo")),
+            ("Current RPO (next 12 months)", "item", rpo.get("crpo")),
+            ("Opening current RPO / the year's revenue", "ratio", rpo.get("crpo_coverage")),
+        ]
+        rows = [r for r in rows if r[2] and any(v is not None for v in r[2])]
+        if rows:
+            blocks.append(("Contracted revenue (RPO)", rows))
+    cash = sa.get("cash") or {}
+    if cash:
+        blocks.append(
+            (
+                "Free cash flow, stock compensation and the Rule of 40",
+                [
+                    ("Free cash flow (cash from operations - capex)", "item", cash["fcf"]),
+                    ("FCF margin", "ratio", cash["fcf_margin"]),
+                    ("Stock-based compensation", "item", cash["sbc"]),
+                    ("SBC % revenue", "ratio", cash["sbc_pct"]),
+                    ("FCF less SBC", "subtotal", cash["fcf_less_sbc"]),
+                    ("FCF less SBC margin", "ratio", cash["fcf_less_sbc_margin"]),
+                    ("Revenue growth", "ratio", cash["revenue_growth"]),
+                    ("Rule of 40 (revenue growth + FCF margin)", "ratio", cash["rule_of_40"]),
+                ],
+            )
+        )
+    sh = sa.get("shares") or {}
+    if sh:
+        blocks.append(
+            (
+                "Dilution from stock compensation (millions of shares)",
+                [
+                    ("Opening shares", "item", _col(sh.get("opening"), n)),
+                    ("+ Issued for SBC (SBC / share price)", "item", _col(sh.get("sbc_issued"), n)),
+                    ("- Repurchased", "item", _col(sh.get("repurchased"), n)),
+                    ("Closing shares", "subtotal", _col(sh.get("closing"), n)),
+                    ("Net dilution", "ratio", _col(sh.get("net_dilution_pct"), n)),
+                    ("Share price used ($)", "per_share", _col(sh.get("share_price"), n)),
+                ],
+            )
+        )
+    ue = sa.get("unit_economics") or {}
+    if ue:
+        rows = [
+            ("Magic number", "per_share", ue.get("magic_number")),
+            ("CAC payback (months)", "item", ue.get("cac_payback_months")),
+            ("Gross revenue retention", "ratio", ue.get("gross_retention")),
+        ]
+        rows = [r for r in rows if r[2] and any(v is not None for v in r[2])]
+        if rows:
+            blocks.append(("Unit economics", rows))
+    hc = sa.get("headcount") or {}
+    if hc:
+        blocks.append(
+            (
+                "Headcount implied by the cost base",
+                [
+                    ("Employees", "item", hc["employees"]),
+                    ("Operating cost per employee ($)", "item", hc["cost_per_head_usd"]),
+                ],
+            )
+        )
+    return blocks
+
+
+def saas_view(st: dict[str, Any]) -> list[Any]:
+    """The SaaS schedules at the top of the Schedules tab, with what the build uses and what the company
+    does not report (so is not modelled)."""
+    sa = st.get("saas") or {}
+    if not sa:
+        return []
+    periods = st["periods"]
+    out: list[Any] = [
+        html.Div(
+            [html.H6(t, className="erw-fc-sched-title"), _table(t, periods, r)],
+            className="mb-3",
+        )
+        for t, r in saas_blocks(st)
+        if r
+    ]
+    uses = sa.get("uses") or []
+    missing = sa.get("not_reported") or []
+    basis = (sa.get("unit_economics") or {}).get("basis")
+    notes = [html.Li(u) for u in uses] + ([html.Li(f"Unit economics: {basis}.")] if basis else [])
+    if missing:
+        notes.append(
+            html.Li(
+                "Not reported, so not modelled or estimated: "
+                + "; ".join(f"{m['item']} ({m['why']})" for m in missing)
+                + "."
+            )
+        )
+    out.append(html.Ul(notes, className="erw-hint small mb-3"))
+    return out
 
 
 # ------------------------------------------------------------------ the bank template (erw.engine.bank_model)
@@ -757,9 +952,16 @@ def render(payload: dict[str, Any], case: str) -> tuple[list[Any], Any, Any]:
         non_gaap_panel.view(payload, case),
         _rates(payload),
     ]
+    saas = st.get("saas") or {}
     note = html.Small(
-        "Every number in these tabs is calculated by the model from the inputs above (read-only). The first "
-        "column is the reported base year from Stage 3.",
+        (
+            f"SaaS template (chosen by the industry module). Revenue build: {saas.get('mode_label', '')}. "
+            "The revenue build, billings, FCF less SBC and the Rule of 40 are in the Schedules tab. "
+            if saas
+            else ""
+        )
+        + "Every number in these tabs is calculated by the model from the inputs above (read-only). "
+        "The first column is the reported base year from Stage 3.",
         className="erw-hint d-block",
     )
     return panes, check_strip(payload, case), note

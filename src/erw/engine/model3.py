@@ -75,6 +75,9 @@ DRIVER_SPECS: dict[str, DriverSpec] = {
     "payout_pct": DriverSpec("Buybacks + dividends % net income", "payout", "financing"),
     "buyback_price": DriverSpec("Buyback price ($ per share)", "price", "financing"),
     "dilution_pct": DriverSpec("New shares issued % opening shares", "rate", "financing"),
+    # the SaaS template's hooks into this model (erw.engine.saas_model); absent from every other forecast
+    "deferred_pct": DriverSpec("Current deferred revenue % revenue", "rate", "working_capital"),
+    "buyback_fcf_pct": DriverSpec("Buybacks % free cash flow", "payout", "financing"),
 }
 # the bank template's drivers (erw.engine.bank_model); fee lines are "fee:<line_id>"
 FEE_PREFIX = "fee:"
@@ -101,6 +104,28 @@ BANK_DRIVER_SPECS: dict[str, DriverSpec] = {
     "preferred_dividends": DriverSpec("Preferred dividends ($M)", "money", "capital"),
     "cet1_target": DriverSpec("CET1 target ratio (limits buybacks)", "rate", "capital"),
 }
+# the SaaS template's drivers (erw.engine.saas_model)
+SAAS_DRIVER_SPECS: dict[str, DriverSpec] = {
+    "arr_nrr": DriverSpec("Net revenue retention (ARR)", "rate", "saas_revenue"),
+    "arr_grr": DriverSpec("Gross revenue retention (ARR)", "rate", "saas_revenue"),
+    "new_logo_pct": DriverSpec("New-logo ARR % beginning ARR", "growth", "saas_revenue"),
+    "arr_growth": DriverSpec("Net new ARR % beginning ARR (ARR growth)", "growth", "saas_revenue"),
+    "arr_conversion": DriverSpec("Revenue / average ARR", "rate", "saas_revenue"),
+    "rev_nrr": DriverSpec("Net revenue retention (revenue)", "rate", "saas_revenue"),
+    "new_customer_pct": DriverSpec("Revenue from new customers % last year", "growth", "saas_revenue"),
+    "crpo_growth": DriverSpec("Current RPO growth", "growth", "saas_revenue"),
+    "crpo_coverage": DriverSpec("Opening current RPO / revenue", "rate", "saas_revenue"),
+    "customer_growth": DriverSpec("Customer growth", "growth", "saas_revenue"),
+    "arpu_growth": DriverSpec("Revenue per customer growth", "growth", "saas_revenue"),
+    "subscription_growth": DriverSpec("Subscription revenue growth", "growth", "saas_revenue"),
+    "services_growth": DriverSpec("Services revenue growth", "growth", "saas_revenue"),
+    "subscription_gm": DriverSpec("Subscription gross margin", "margin", "costs"),
+    "services_gm": DriverSpec("Services gross margin", "margin", "costs"),
+    "sm_pct": DriverSpec("Sales and marketing % revenue", "margin", "costs"),
+    "ga_pct": DriverSpec("General and administrative % revenue", "margin", "costs"),
+    "cap_software_pct": DriverSpec("Capitalised software % revenue", "rate", "capital_assets"),
+    "cost_per_head_growth": DriverSpec("Operating cost per employee growth", "growth", "costs"),
+}
 GROUP_LABELS = {
     "revenue": "Revenue",
     "costs": "Costs, SBC and tax",
@@ -111,6 +136,7 @@ GROUP_LABELS = {
     "income": "Net interest income and fees",
     "credit": "Credit losses",
     "capital": "Capital, payout and shares",
+    "saas_revenue": "Revenue build (ARR, retention, RPO, customers)",
 }
 DEFAULT_SETTINGS: dict[str, Any] = {
     "years": 5,
@@ -131,6 +157,8 @@ def spec(driver: str, base: dict[str, Any] | None = None) -> DriverSpec:
         return DriverSpec(f"Growth: {label}", "growth", "income")
     if driver in DRIVER_SPECS:
         return DRIVER_SPECS[driver]
+    if driver in SAAS_DRIVER_SPECS:
+        return SAAS_DRIVER_SPECS[driver]
     return BANK_DRIVER_SPECS.get(driver, DriverSpec(driver, "rate", "costs"))
 
 
@@ -175,6 +203,7 @@ def opening(base: dict[str, Any]) -> dict[str, float]:
     net assets, debt, equity) map onto the same lines: net working capital is "other current assets" and
     other net assets "PP&E and other"."""
     b = {k: 0.0 for k in (*BS_ASSETS, *BS_LIABS, *BS_EQUITY)}
+    b["deferred_revenue"] = 0.0  # only the SaaS template carries it as its own line (deferred_line)
     cash, debt = _f(base.get("cash")) or 0.0, _f(base.get("debt")) or 0.0
     equity = _f(base.get("equity")) or 0.0
     b["cash"], b["debt"] = cash, debt
@@ -210,7 +239,25 @@ def opening(base: dict[str, Any]) -> dict[str, float]:
     liabilities = total_assets - equity
     b["other_noncurrent_liabilities"] = liabilities - b["payables"] - b["other_current_liabilities"] - debt
     b["retained_earnings"] = equity - b["paid_in_capital"] - b["aoci"]
+    if deferred_line(base):
+        # current deferred revenue out of other current liabilities, as its own working-capital line
+        dr = float(base["deferred_revenue_current"])
+        b["deferred_revenue"], b["other_current_liabilities"] = dr, b["other_current_liabilities"] - dr
     return b
+
+
+def deferred_line(base: dict[str, Any]) -> bool:
+    """The SaaS template models current deferred revenue as its own line (erw.engine.saas_model)."""
+    return (
+        base.get("template") == "saas"
+        and is_detailed(base)
+        and _f(base.get("deferred_revenue_current")) is not None
+    )
+
+
+def sbc_shares(base: dict[str, Any]) -> bool:
+    """The SaaS template issues shares for stock-based compensation at the share price (SBC / price)."""
+    return base.get("template") == "saas"
 
 
 def base_segments(base: dict[str, Any]) -> list[dict[str, Any]]:
@@ -371,21 +418,12 @@ def _year(
             ("other_current_liabilities", "other_cl_pct"),
         ):
             y[k] = rev * _d(drivers, drv, p) if drv in drivers else rev * prev[f"_pct_{k}"]
-    nwc = (
-        y["receivables"]
-        + y["inventory"]
-        + y["other_current_assets"]
-        - y["payables"]
-        - y["other_current_liabilities"]
-    )
-    prev_nwc = (
-        prev["receivables"]
-        + prev["inventory"]
-        + prev["other_current_assets"]
-        - prev["payables"]
-        - prev["other_current_liabilities"]
-    )
-    y["change_nwc"] = nwc - prev_nwc  # increase = cash out
+    # current deferred revenue (SaaS template): % of revenue; every other model carries none
+    if "deferred_pct" in drivers:
+        y["deferred_revenue"] = rev * _d(drivers, "deferred_pct", p)
+    else:
+        y["deferred_revenue"] = rev * prev.get("_pct_deferred_revenue", 0.0)
+    y["change_nwc"] = _nwc(y) - _nwc(prev)  # increase = cash out
     # 5) debt schedule
     issued = _d(drivers, "debt_issuance", p)
     repaid = min(_d(drivers, "debt_repayment", p), prev["debt"] + issued)
@@ -407,18 +445,42 @@ def _year(
     y["income_tax"] = max(pretax, 0.0) * tax_rate
     ni = pretax - y["income_tax"]
     y["net_income"] = ni
-    # 7) payout and shares
+    # 7) cash from operations (it does not depend on the payout)
+    y["change_receivables"] = -(y["receivables"] - prev["receivables"])
+    y["change_inventory"] = -(y["inventory"] - prev["inventory"])
+    y["change_payables"] = y["payables"] - prev["payables"]
+    y["change_other_wc"] = -(
+        (y["other_current_assets"] - prev["other_current_assets"])
+        - (y["other_current_liabilities"] - prev["other_current_liabilities"])
+    )
+    y["change_deferred_revenue"] = y["deferred_revenue"] - prev.get("deferred_revenue", 0.0)
+    cfo = (
+        ni
+        + y["da"]
+        + y["sbc"]
+        + y["change_receivables"]
+        + y["change_inventory"]
+        + y["change_payables"]
+        + y["change_other_wc"]
+        + y["change_deferred_revenue"]
+    )
+    y["cash_from_operations"] = cfo
+    # 8) payout and shares
     if "dividend_pct" in drivers or "buyback_pct" in drivers:
         div = max(ni, 0.0) * _d(drivers, "dividend_pct", p)
         bb = max(ni, 0.0) * _d(drivers, "buyback_pct", p)
     else:
         div, bb = 0.0, max(ni, 0.0) * _d(drivers, "payout_pct", p)
+    if "buyback_fcf_pct" in drivers:  # SaaS template: buybacks from free cash flow (operations - capex)
+        bb += max(cfo - capex, 0.0) * _d(drivers, "buyback_fcf_pct", p)
     y["dividends"], y["buybacks"], y["payout"] = div, bb, div + bb
     shares0 = prev.get("shares")
     if shares0:
         price = _d(drivers, "buyback_price", p)
         repurchased = bb / price if price > 0 else 0.0
         issued_sh = shares0 * _d(drivers, "dilution_pct", p)
+        if sbc_shares(base):  # shares granted as stock compensation, at the share price
+            issued_sh += y["sbc"] / price if price > 0 else 0.0
         shares = shares0 + issued_sh - repurchased
         y["shares_issued"], y["shares_repurchased"], y["shares"] = issued_sh, repurchased, shares
         avg = (shares0 + shares) / 2
@@ -431,24 +493,6 @@ def _year(
     y["aoci"] = prev["aoci"]
     for k in ("securities", "goodwill", "other_noncurrent_assets", "other_noncurrent_liabilities"):
         y[k] = prev[k]
-    # 8) cash flow
-    y["change_receivables"] = -(y["receivables"] - prev["receivables"])
-    y["change_inventory"] = -(y["inventory"] - prev["inventory"])
-    y["change_payables"] = y["payables"] - prev["payables"]
-    y["change_other_wc"] = -(
-        (y["other_current_assets"] - prev["other_current_assets"])
-        - (y["other_current_liabilities"] - prev["other_current_liabilities"])
-    )
-    cfo = (
-        ni
-        + y["da"]
-        + y["sbc"]
-        + y["change_receivables"]
-        + y["change_inventory"]
-        + y["change_payables"]
-        + y["change_other_wc"]
-    )
-    y["cash_from_operations"] = cfo
     y["cash_from_investing"] = -capex
     pre_revolver = issued - repaid - div - bb
     cash_before = prev["cash"] + cfo - capex + pre_revolver
@@ -470,8 +514,9 @@ def _year(
 def _totals(y: dict[str, float]) -> None:
     y["total_current_assets"] = sum(y[k] for k in BS_ASSETS[:5])
     y["total_assets"] = y["total_current_assets"] + sum(y[k] for k in BS_ASSETS[5:])
-    y["total_current_liabilities"] = y["payables"] + y["other_current_liabilities"]
-    y["total_liabilities"] = sum(y[k] for k in BS_LIABS)
+    dr = y.get("deferred_revenue", 0.0)
+    y["total_current_liabilities"] = y["payables"] + y["other_current_liabilities"] + dr
+    y["total_liabilities"] = sum(y[k] for k in BS_LIABS) + dr
     y["equity"] = sum(y[k] for k in BS_EQUITY)
     y["liabilities_and_equity"] = y["total_liabilities"] + y["equity"]
     y["net_debt"] = y["debt"] + y["revolver"] - y["cash"] - y["securities"]
@@ -553,6 +598,7 @@ def project(
     prev["_base_revenue"] = rev0
     for k in WC_KEYS:
         prev[f"_pct_{k}"] = open_bs[k] / rev0 if rev0 else 0.0
+    prev["_pct_deferred_revenue"] = open_bs["deferred_revenue"] / rev0 if rev0 else 0.0
     seg_total = 0.0
     for s in base_segments(base):
         prev[f"_seg:{s['line_id']}"] = float(s["value"])
@@ -571,7 +617,7 @@ def project(
         years.append(y)
         nxt = dict(y)
         nxt["_base_revenue"] = rev0
-        for k in WC_KEYS:
+        for k in (*WC_KEYS, "deferred_revenue"):
             nxt[f"_pct_{k}"] = prev[f"_pct_{k}"]
         prev = nxt
     b0 = base_column(base)
@@ -603,6 +649,17 @@ def project(
     cf["dividends"] = [None if v is None else -v for v in cf["dividends"]]
     cf["buybacks"] = [None if v is None else -v for v in cf["buybacks"]]
     cf["debt_repayment"] = [None if v is None else -v for v in cf["debt_repayment"]]
+    if deferred_line(base):
+        i = BS_LINES.index("other_current_liabilities")
+        bs = {
+            **{k: bs[k] for k in BS_LINES[:i]},
+            "deferred_revenue": row("deferred_revenue"),
+            **{k: bs[k] for k in BS_LINES[i:]},
+        }
+        cf_rows = list(cf)
+        cf_rows.insert(cf_rows.index("change_other_wc") + 1, "change_deferred_revenue")
+        cf["change_deferred_revenue"] = row("change_deferred_revenue", None)
+        cf = {k: cf[k] for k in cf_rows}
     segments_out: dict[str, Any] = {}
     if base_segments(base):
         segments_out = {
@@ -711,6 +768,7 @@ def _nwc(y: dict[str, float]) -> float:
         + y["other_current_assets"]
         - y["payables"]
         - y["other_current_liabilities"]
+        - y.get("deferred_revenue", 0.0)
     )
 
 
@@ -739,7 +797,7 @@ def year_checks(
     prev = open_bs
     for p, y in zip(periods, years, strict=True):
         assets = sum(y[k] for k in BS_ASSETS)
-        claims = sum(y[k] for k in BS_LIABS) + sum(y[k] for k in BS_EQUITY)
+        claims = sum(y[k] for k in BS_LIABS) + sum(y[k] for k in BS_EQUITY) + y.get("deferred_revenue", 0.0)
         out["balance_sheet_balances"].append(abs(assets - claims) < TOLERANCE)
         flows = y["cash_from_operations"] + y["cash_from_investing"] + y["cash_from_financing"]
         out["cash_ties"].append(

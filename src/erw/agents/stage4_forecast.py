@@ -19,7 +19,7 @@ from typing import Any
 
 from erw.agents.base import AgentContext, register
 from erw.domain.models import ClaimType, Evidence, Proposal, StageId
-from erw.engine import bank_model, quarters
+from erw.engine import bank_model, model3, quarters, saas_model
 from erw.engine.forecast import CASES, DRIVERS, default_cases, required_drivers
 from erw.engine.history import HistoryTable, base_rates, base_year, history_table
 
@@ -74,7 +74,11 @@ class ForecastAgent:
         from erw.ingest import industry_library
 
         pack = _pack_id(ctx)
-        if industry_library.forecast_template(pack) != bank_model.TEMPLATE:
+        template = industry_library.forecast_template(pack)
+        if template == saas_model.TEMPLATE:
+            self._saas(ctx, table, history, base, rates, pack)
+            return None
+        if template != bank_model.TEMPLATE:
             return None
         missing = bank_model.missing_lines(table)
         if missing:
@@ -102,6 +106,43 @@ class ForecastAgent:
             )
         return capital
 
+    @staticmethod
+    def _company(ctx: AgentContext) -> str:
+        """The company's name from the brief (to read "Total <Name> ARR" as the company's ARR)."""
+        brief = ctx.input.inherited.get(StageId.BRIEF.key) or {}
+        c = brief.get("company") or {}
+        return str(c.get("name") or c.get("company_name") or "")
+
+    def _saas(
+        self,
+        ctx: AgentContext,
+        table: HistoryTable,
+        history: dict[str, Any],
+        base: dict[str, Any],
+        rates: dict[str, Any],
+        pack: str,
+    ) -> None:
+        """The SaaS template (erw.engine.saas_model): the revenue build the company's own facts support,
+        the mix, deferred revenue, S&M / G&A, capitalised software; what is not reported is noted."""
+        if not model3.is_detailed(base):
+            ctx.notes.append(
+                f"The {pack} industry module asks for the SaaS forecast template, but the base year has no "
+                "balance-sheet detail: the general model is used. Re-accept the Stage 3 base year."
+            )
+            return
+        saas = saas_model.saas_base(table, history.get("facts") or [], base, self._company(ctx))
+        base["template"] = saas_model.TEMPLATE
+        base["template_from"] = pack
+        base["saas"] = saas
+        saas_model.base_fields(table, saas, base)
+        rates.update(saas_model.saas_rates(table, saas))
+        missing = "; ".join(f"{x['item']} ({x['why']})" for x in saas.get("not_reported") or [])
+        ctx.notes.append(
+            f"SaaS template: revenue from {saas['mode_label'].lower()}. "
+            + " ".join(saas.get("uses") or [])
+            + (f" Not reported, so not modelled or estimated: {missing}." if missing else "")
+        )
+
     def propose(self, ctx: AgentContext) -> list[Proposal]:
         history = ctx.input.effective().get("history", {})
         table = history_table(history.get("facts", []))
@@ -124,6 +165,15 @@ class ForecastAgent:
                 f"{b['net_interest_income']:,.0f}, fees {b['fee_income']:,.0f}, loans {b['loans']:,.0f}, "
                 f"deposits {b['deposits']:,.0f}, common equity {b['common_equity']:,.0f} ($ millions). "
                 f"Forecast years {base['periods'][0]} to {base['periods'][-1]}."
+            )
+        elif saas_model.is_saas(base):
+            s = base["saas"]
+            base_text = (
+                f"SaaS template (industry module {base.get('template_from')}). Base year {base['label']} "
+                f"(ended {base['fy_end']}) from approved Stage 3 facts: revenue {base['revenue']:,.0f}, cash "
+                f"{base['cash']:,.0f}, debt {base['debt']:,.0f} ($ millions). Revenue: {s['mode_label']}. "
+                + " ".join(s.get("uses") or [])
+                + f" Forecast years {base['periods'][0]} to {base['periods'][-1]}."
             )
         else:
             base_text = (
@@ -180,15 +230,20 @@ class ForecastAgent:
             rows = [a for a in defaults if a["case"] == case and (case, a["driver"]) not in have]
             if not rows:
                 continue
-            growth = next((a for a in rows if a["driver"] in ("revenue_growth", "loan_growth")), None)
+            lever = saas_model.lever(base) if saas_model.is_saas(base) else ""
+            growth = next((a for a in rows if a["driver"] in ("revenue_growth", "loan_growth", lever)), None)
             path = ", ".join(f"{v:.1%}" for v in growth["values"].values()) if growth else ""
-            what = "Loan" if growth and growth["driver"] == "loan_growth" else "Revenue"
+            what = (
+                "Loan growth"
+                if growth and growth["driver"] == "loan_growth"
+                else (model3.spec(lever).label if growth and growth["driver"] == lever else "Revenue growth")
+            )
             proposals.append(
                 Proposal(
                     agent_id=self.agent_id,
                     target_path="assumptions[]",
                     proposed_value=rows,
-                    rationale=f"{case.capitalize()} case, {len(rows)} drivers. {what} growth {path}. "
+                    rationale=f"{case.capitalize()} case, {len(rows)} drivers. {what} {path}. "
                     + rows[0]["rationale"].split(".")[0]
                     + ". Defaults anchored on history; edit them before approving.",
                     evidence=evidence[:1],

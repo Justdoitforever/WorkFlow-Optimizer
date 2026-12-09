@@ -613,6 +613,29 @@ class DriverTreeAgent:
             pack
         ) == bank_model.TEMPLATE and not bank_model.missing_lines(t)
 
+    @staticmethod
+    def _saas_build(
+        base: dict[str, Any], effective: dict[str, Any], t: Any, facts: list[dict[str, Any]]
+    ) -> str:
+        """The SaaS template's revenue build (its label) when the run uses it, or will once its base year is
+        accepted, and revenue is built from a SaaS measure; "" when revenue is the general line (segment
+        trees then still apply)."""
+        from erw.engine import model3, saas_model
+        from erw.ingest import industry_library
+
+        sa = base.get("saas") if saas_model.is_saas(base) else None
+        if sa is None:
+            pack = str((effective.get(StageId.BUSINESS.key) or {}).get("industry_pack_id") or "")
+            if industry_library.forecast_template(pack) != saas_model.TEMPLATE or not model3.is_detailed(
+                base
+            ):
+                return ""
+            name = str(((effective.get(StageId.BRIEF.key) or {}).get("company") or {}).get("name") or "")
+            sa = saas_model.saas_base(t, facts, base, name)
+        if (sa or {}).get("revenue_mode", "total") == "total":
+            return ""
+        return str(sa.get("mode_label") or saas_model.MODE_LABELS[sa["revenue_mode"]])
+
     def propose(self, ctx: AgentContext) -> list[Proposal]:
         from erw.engine import quarters
 
@@ -628,6 +651,13 @@ class DriverTreeAgent:
                 "Bank: no segment revenue trees. The bank forecast template is the Stage 2 bank driver tree "
                 "(interest income from yields on loans and other earning assets, interest expense from "
                 "deposit and funding costs, fees by line, efficiency, credit): see the driver tree panel."
+            )
+            return []
+        saas_build = self._saas_build(base, effective, t, facts)
+        if saas_build:
+            ctx.notes.append(
+                "SaaS: no segment revenue trees. The SaaS forecast template builds revenue "
+                f"({saas_build}): see the Schedules tab."
             )
             return []
         fresh = base_year(t) or {}
