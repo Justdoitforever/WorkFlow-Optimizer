@@ -190,6 +190,9 @@ def _ratio_value(v: float) -> float | None:
 QUARTER = re.compile(r"^Q([1-4])\s*FY\s?(\d{4}|\d{2})$", re.I)
 
 
+NO_YEAR_END = "_no_year_end"  # kpi_series: measures found only at dates that are not fiscal year ends
+
+
 def kpi_series(
     t: Any, facts: list[dict[str, Any]], fy_ends: list[str], company: str = ""
 ) -> dict[str, dict[str, Any]]:
@@ -215,6 +218,7 @@ def kpi_series(
     # labels of the approved non-filing lines
     labels: dict[str, tuple[str, str]] = {}  # line -> (label, source)
     q4: dict[str, dict[str, float]] = {}
+    seen: dict[str, list[str]] = {}  # line -> the periods Stage 3 holds
     for f in facts:
         if f.get("status", "approved") != "approved":
             continue
@@ -225,6 +229,7 @@ def kpi_series(
         if "." not in key:
             continue
         labels.setdefault(key, (str(f.get("line_label") or raw), str(f.get("source") or "")))
+        seen.setdefault(key, []).append(str(f.get("period") or "").strip())
         m = QUARTER.match(str(f.get("period") or "").strip())
         v = _millions(f)
         if m and v is not None and m.group(1) == "4":
@@ -252,6 +257,12 @@ def kpi_series(
             vals[end] = round(float(v), 6)
         if vals:
             out[kind] = {"values": vals, "label": label, "line": line, "source": source}
+        elif kind not in NO_YEAR_END:
+            # the measure is in Stage 3, but never at a fiscal year end (quarters of a later year, say)
+            out.setdefault(NO_YEAR_END, {})[kind] = {
+                "label": label,
+                "periods": sorted(set(seen.get(line, []))),
+            }
     return out
 
 
@@ -374,8 +385,18 @@ def saas_base(t: Any, facts: list[dict[str, Any]], base: dict[str, Any], company
         mode = "subscription"
     else:
         mode = "total"
+    partial = kpis.get(NO_YEAR_END) or {}
+
+    def absent(kind: str, what: str) -> str:
+        """Why a measure is not used: what Stage 3 holds, never more."""
+        if kind in partial:
+            got = partial[kind]
+            when = ", ".join(x for x in got["periods"] if x) or "no dated period"
+            return f"{got['label']} is in Stage 3 only for {when}, not at a fiscal year end: not used"
+        return what
+
     if "arr" not in kpis:
-        not_reported.append({"item": "ARR", "why": "no ARR line approved in Stage 3"})
+        not_reported.append({"item": "ARR", "why": absent("arr", "no ARR line approved in Stage 3")})
     elif mode != "arr":
         have = ", ".join(_fy(e) for e in sorted(kpis["arr"]["values"])) or "no fiscal year end"
         not_reported.append(
@@ -387,14 +408,19 @@ def saas_base(t: Any, facts: list[dict[str, Any]], base: dict[str, Any], company
         )
     if nrr0 is None:
         not_reported.append(
-            {"item": "Net revenue retention", "why": "not reported in Stage 3 for " + _fy(end)}
+            {"item": "Net revenue retention", "why": absent("nrr", "not reported in Stage 3 for " + _fy(end))}
         )
     if grr0 is None:
         not_reported.append(
-            {"item": "Gross revenue retention", "why": "not reported in Stage 3 for " + _fy(end)}
+            {
+                "item": "Gross revenue retention",
+                "why": absent("grr", "not reported in Stage 3 for " + _fy(end)),
+            }
         )
     if crpo0 is None:
-        not_reported.append({"item": "Current RPO", "why": "not reported in Stage 3 for " + _fy(end)})
+        not_reported.append(
+            {"item": "Current RPO", "why": absent("crpo", "not reported in Stage 3 for " + _fy(end))}
+        )
     # the line the build drives: recurring revenue when the company splits it out, else total revenue
     line = "sub" if mix and mode in ("arr", "retention", "customers", "subscription") else "total"
     out: dict[str, Any] = {

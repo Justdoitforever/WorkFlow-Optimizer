@@ -325,3 +325,27 @@ def test_a_growth_slider_moves_the_first_year_and_keeps_the_fade(models: dict[st
         < out["statements"]["base"]["income_statement"]["operating_income"][1]
     )
     assert more_sm["model_checks"]["balance_sheet_balances"]
+
+
+def test_arr_only_for_later_quarters_is_not_used_and_the_note_says_what_stage3_holds() -> None:
+    facts = saas_facts("crwd", kpis=False)
+    for q, v in (("Q2 FY2027", 5800.0), ("Q3 FY2027", 6000.0)):
+        facts.append(
+            {
+                "line_item": "doc.segments.arr",
+                "line_label": "Total ending ARR",
+                "statement": "segments",
+                "period": q,
+                "value": v,
+                "unit": "USD",
+                "scale": 1_000_000,
+                "status": "approved",
+                "source": "test",
+            }
+        )
+    out = _model("crwd", facts)
+    s = out["schedules"]["base"]["saas"]
+    assert s["revenue_mode"] != "arr" and not s.get("arr")
+    why = next(x["why"] for x in s["not_reported"] if x["item"] == "ARR")
+    assert "Q2 FY2027" in why and "not at a fiscal year end" in why
+    assert "no ARR line" not in why
