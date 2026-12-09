@@ -506,3 +506,22 @@ def test_exhibits_read_the_saas_template_statement_block(models, valued) -> None
     assert a["closing"] == ending and a["n_hist"] == 1 and "SaaS template" in a["source"]
     assert catalog.build("saas_arr_bridge", d).takeaway.startswith("Net new ARR of $900m")
     assert sx.retention(d)["nrr"] == []  # one reported year, no KPI history: no trend, never the forecast
+
+
+def test_template_reported_years_give_the_retention_trend_and_arr_history(models, valued) -> None:
+    """``schedules.base.saas`` holds the reported KPI years: they give NRR and cRPO a trend and put the
+    reported ARR year ends ahead of the template's roll-forward."""
+    f = copy.deepcopy(models["crwd"])
+    st = f["statements"]["base"]
+    n = len(st["periods"])
+    ending = [4000.0 + 900.0 * i for i in range(n)]
+    st["saas"] = {"arr": {"ending": ending, "net_new": [None] + [900.0] * (n - 1)}}
+    f["schedules"]["base"]["saas"] = {
+        "arr": {"label": "ARR", "by_year": {"FY2024": 2600.0, "FY2025": 3300.0}},
+        "nrr": {"label": "Net retention", "by_year": {"FY2024": 1.19, "FY2025": 1.15, "FY2026": 1.12}},
+    }
+    d = data(f, valued["crwd"])
+    assert [p for p, _ in sx.retention(d)["nrr"]] == ["FY2024", "FY2025", "FY2026"]
+    a = sx.arr_rows(d)
+    assert a["n_hist"] == 3 and a["closing"][:3] == [2600.0, 3300.0, 4000.0]
+    assert a["net_new"][:3] == [None, 700.0, 700.0]

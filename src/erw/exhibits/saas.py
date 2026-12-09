@@ -70,7 +70,56 @@ def _sched(d: ReportData) -> dict[str, Any]:
         return s
     st = (d.forecast.get("statements") or {}).get("base") or {}
     sa = st.get("saas") if isinstance(st, dict) else None
-    return _from_statement(st, sa) if isinstance(sa, dict) else {}
+    out = _from_statement(st, sa) if isinstance(sa, dict) else {}
+    facts = ((d.forecast.get("schedules") or {}).get("base") or {}).get("saas")
+    return _with_reported_years(out, facts) if isinstance(facts, dict) else out
+
+
+def _by_year(fact: Any) -> dict[str, float]:
+    """A template KPI's reported year-end values ({label, line, by_year {"FY2026": v}, ...})."""
+    by = fact.get("by_year") if isinstance(fact, dict) else None
+    return (
+        {str(p): v for p, x in (by or {}).items() if (v := _f(x)) is not None} if isinstance(by, dict) else {}
+    )
+
+
+def _with_reported_years(out: dict[str, Any], facts: dict[str, Any]) -> dict[str, Any]:
+    """Add the template's reported KPI years (``schedules.base.saas``): NRR and cRPO trends when the statement
+    gives fewer than two reported points, and ARR year ends before the base year ahead of the roll-forward
+    (net new ARR between them is the change in reported ARR)."""
+    from erw.exhibits import outlook as ol
+
+    out = dict(out)
+    for key in ("nrr", "crpo"):
+        by = _by_year(facts.get(key))
+        if len(by) >= 2 and len(out.get(key) or {}) < 2:
+            out[key] = by
+    arr, by = out.get("arr"), _by_year(facts.get("arr"))
+    if isinstance(arr, dict) and arr.get("periods") and by:
+        first = ol.period_key(str(arr["periods"][0]))
+        before = sorted((p for p in by if ol.period_key(p) < first), key=ol.period_key)
+        if before:
+            n = len(before)
+            levels = [by[p] for p in before]
+            closing0 = (arr.get("closing") or [None])[0]
+            net = [None, *[b - a for a, b in zip(levels, levels[1:], strict=False)]]
+            nn = list(arr.get("net_new") or [None] * len(arr["periods"]))
+            if nn and nn[0] is None and closing0 is not None:
+                nn[0] = closing0 - levels[-1]
+            pad = [None] * n
+            out["arr"] = {
+                **arr,
+                "periods": before + list(arr["periods"]),
+                "opening": pad + list(arr.get("opening") or []),
+                "new": pad + list(arr.get("new") or []),
+                "expansion": pad + list(arr.get("expansion") or []),
+                "churn": pad + list(arr.get("churn") or []),
+                "net_new": net + nn,
+                "closing": levels + list(arr.get("closing") or []),
+                "reported": [True] * n + list(arr.get("reported") or []),
+                "source": "company reports approved in Stage 3 and the Stage 4 SaaS template",
+            }
+    return out
 
 
 def _from_statement(st: dict[str, Any], sa: dict[str, Any]) -> dict[str, Any]:
