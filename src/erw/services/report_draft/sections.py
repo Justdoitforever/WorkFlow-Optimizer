@@ -20,6 +20,7 @@ from erw.engine import basis as bs
 from erw.services import scorecard as sc
 from erw.services.report_draft import business as bz
 from erw.services.report_draft import outlook
+from erw.services.report_draft import saas as saas_text
 from erw.services.report_draft import text as tx
 from erw.services.report_draft.analysis import (
     Debate,
@@ -1072,6 +1073,7 @@ def estimates(c: Ctx, full: bool = False) -> Writer:
         _cash_and_balance(c, w)
     else:
         _cash_line(c, w)
+    saas_text.estimates_lines(c, w)
     kp = [] if outlook.kpi_table(c, w) else _kpi_table(c)
     if kp:
         w.table(
@@ -1500,6 +1502,7 @@ def valuation(c: Ctx) -> Writer:
                 v = _f((x or {}).get("value"))
                 if v is not None and x.get("label"):
                     w.say(f"{x['label']} gives {money(v)} per share as a cross-check", ASSUMPTION, c.r(5))
+    saas_text.valuation_lines(c, w)
     methods = [
         m
         for m in val.get("methods") or []

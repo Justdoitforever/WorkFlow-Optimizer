@@ -179,6 +179,18 @@ def series(
         debt[0] = _n(base.get("debt"))
     fcf = [None, *[_n(v) for v in (st.get("unlevered_fcf") or [None])[1:n]]]
     fcf = (fcf + [None] * n)[:n]
+    sbc = col(cf, "sbc") if any(v is not None for v in col(cf, "sbc")) else col(inc, "sbc")
+    # the model's unlevered FCF starts from GAAP EBIT, which is after SBC; a template that adds SBC back
+    # says so (``unlevered_fcf_basis: before_sbc``)
+    before = st.get("unlevered_fcf_basis") == "before_sbc"
+    fcf_pre = [
+        (f if before else f + s) if f is not None and s is not None else None
+        for f, s in zip(fcf, sbc, strict=True)
+    ]
+    fcf_after = [
+        (f - s if before else f) if f is not None and s is not None else None
+        for f, s in zip(fcf, sbc, strict=True)
+    ]
     end0 = _d(base.get("fy_end"))
     dated = end0 is not None
     if end0 is None and anchor is not None:
@@ -204,6 +216,9 @@ def series(
         "eps": eps,
         "dps": dps,
         "fcf": fcf,
+        "sbc": sbc,
+        "fcf_pre_sbc": fcf_pre,
+        "fcf_after_sbc": fcf_after,
         "equity": eq,
         "bvps": bvps,
         "tce": tce,
@@ -306,6 +321,9 @@ def price_target(
     label, basis, metric = mt.METHODS[method]
     if eb["applies"]:
         label = basis_label(label, eb["basis"])
+    fb = fcf_basis(inputs, method)
+    if fb == "pre_sbc" and any(v is not None for v in s["fcf_pre_sbc"][1:]):
+        metric, label = "fcf_pre_sbc", "EV/FCF (FCF before SBC, the peers' basis)"
     tdate = vd + timedelta(days=round(horizon_months * YEAR / 12))
     ends = s["ends"]
     if all(v is None for v in s[metric][1:]):
@@ -377,6 +395,16 @@ def price_target(
     out["equity_per_share"] = equity_ps
     out["target"] = equity_ps + (divs if add_dividends else 0.0)
     return out
+
+
+def fcf_basis(inputs: dict[str, Any], method: str) -> str:
+    """The FCF an EV/FCF multiple applies to: "pre_sbc" (FCF before stock-based compensation, the basis
+    companies and terminals quote FCF on, so peers' EV/FCF compares like with like) or "" (the model's
+    unlevered FCF, after SBC). Set by the analyst or the software valuation stage
+    (``inputs.target.fcf_basis``); only EV/FCF reads it."""
+    if method != "ev_fcf":
+        return ""
+    return str((inputs.get("target") or {}).get("fcf_basis") or "")
 
 
 EARNINGS_METRICS = ("eps", "ebitda", "ebit")

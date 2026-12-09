@@ -408,6 +408,111 @@ _REF = re.compile(r"^stage(\d):(.*)$")
 _STREET = re.compile(r"street|consensus|broker|estimate|capital ?iq|yahoo|factset|bloomberg|doc_", re.I)
 
 
+METHOD_WORDS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "ev_sales": ("EV/NTM revenue", ("ntm revenue", "ev/sales", "ev/revenue")),
+    "ev_fcf": ("EV/FCF", ("ev/ntm fcf", "ev/fcf", "free cash flow")),
+    "pe": ("P/E", ("p/e", "price/earnings", "earnings multiple")),
+    "dcf": ("the DCF", ("dcf", "discounted cash flow")),
+    "ev_ebitda": ("EV/EBITDA", ("ev/ebitda",)),
+}
+
+
+def method_items(view: dict[str, Any], inherited: dict[str, Any]) -> list[Item]:
+    """A price target set on weighted methods (Stage 5 ``price_target.weights``): the report's target equals
+    the weighted sum, and the valuation text names each weighted method and the multiple's basis (NTM;
+    non-GAAP EPS for a non-GAAP P/E)."""
+    valuation = inherited.get(StageId.VALUATION.key) or {}
+    pt = valuation.get("price_target") or {}
+    ws = [w for w in pt.get("weights") or [] if isinstance(w, dict) and _num(w.get("value")) is not None]
+    if not ws:
+        return []
+    out: list[Item] = []
+    blended = sum((_num(w.get("weight")) or 0.0) * (_num(w.get("value")) or 0.0) for w in ws)
+    parts = " + ".join(
+        f"{(_num(w.get('weight')) or 0):.0%} {w.get('label')} ({_money(_num(w['value']) or 0)})" for w in ws
+    )
+    target = _num(view.get("price_target")) if not isinstance(view.get("price_target"), dict) else None
+    if target is not None:
+        if _close(target, blended):
+            out.append(
+                Item(
+                    "consistency.target_methods",
+                    "consistency",
+                    PASS,
+                    f"Price target {_money(target)} is the weighted methods: {parts}",
+                    "Price target field",
+                    "fields",
+                )
+            )
+        else:
+            alone = _num(pt.get("primary_target"))
+            why = (
+                " It is the primary method alone; Stage 5 weights the methods."
+                if alone is not None and _close(target, alone)
+                else ""
+            )
+            out.append(
+                Item(
+                    "consistency.target_methods",
+                    "consistency",
+                    WARNING,
+                    f"Price target {_money(target)} is not the weighted methods ({parts} = "
+                    f"{_money(blended)}).{why}",
+                    "Price target field",
+                    "fields",
+                    _money(target),
+                    _money(blended),
+                    fix={"kind": "set_field", "field": "price_target", "value": round(blended, 2)},
+                    fix_label=f"Set the target to {_money(blended)}",
+                )
+            )
+    secs = [x for x in _sections(view) if "valuation" in str(x.get("title") or "").lower()]
+    if not secs:
+        return out
+    body = " ".join(str(x.get("body") or "") for x in secs).lower()
+    sid, title = str(secs[0].get("id") or ""), str(secs[0].get("title") or "Valuation")
+    for w in ws:
+        m = str(w.get("method") or "")
+        name, words = METHOD_WORDS.get(m, (str(w.get("label") or m), (str(w.get("label") or m).lower(),)))
+        if not any(x in body for x in words):
+            out.append(
+                Item(
+                    "consistency.method_named",
+                    "consistency",
+                    WARNING,
+                    f"The valuation text does not name {name}, weighted {(_num(w.get('weight')) or 0):.0%} "
+                    "in the price target",
+                    title,
+                    sid,
+                )
+            )
+    methods = {str(w.get("method")) for w in ws}
+    if "ev_sales" in methods and "ntm" not in body:
+        out.append(
+            Item(
+                "consistency.multiple_basis",
+                "consistency",
+                WARNING,
+                "The valuation text does not say the revenue multiple is on next-twelve-month (NTM) revenue",
+                title,
+                sid,
+            )
+        )
+    pe: dict[str, Any] = next((r for r in pt.get("cross_checks") or [] if r.get("method") == "pe"), {})
+    if "pe" in methods and pe.get("earnings_basis") == "non_gaap" and "non-gaap" not in body:
+        out.append(
+            Item(
+                "consistency.multiple_basis",
+                "consistency",
+                WARNING,
+                "The P/E in the price target is on non-GAAP EPS: the valuation text should say so",
+                title,
+                sid,
+            )
+        )
+    return out
+
+
 def claim_items(view: dict[str, Any], inherited: dict[str, Any], ctx: Context | None) -> list[Item]:
     from erw.services import report_doc as rd  # late: report_doc reads this module's results
 
@@ -805,6 +910,7 @@ def run(view: dict[str, Any], inherited: dict[str, Any], ctx: Context | None = N
     numbers = number_items(view, refs)
     rep.items += numbers
     rep.items += consistency_items(view, inherited, refs)
+    rep.items += method_items(view, inherited)
     rep.items += claim_items(view, inherited, ctx)
     rep.items += exhibit_items(view, ctx, refs)
     if ctx is not None:

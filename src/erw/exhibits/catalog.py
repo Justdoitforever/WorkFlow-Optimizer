@@ -2626,6 +2626,78 @@ _DEFS: list[ChartDef] = [
         size="wide",
     ),
 ]
+
+
+def _saas_defs() -> list[ChartDef]:
+    """The software and SaaS exhibits (erw.exhibits.saas): they apply only when the company reports the
+    data (ARR, retention, cRPO, SBC) or Stage 5 valued it as a software company."""
+    from erw.exhibits import saas as sx
+
+    return [
+        ChartDef(
+            "saas_arr_bridge",
+            "ARR bridge",
+            "financials",
+            FINANCIALS,
+            "ARR at 3+ year ends (Stage 3 KPI or the Stage 4 SaaS template)",
+            sx._arr_applies,
+            sx._arr_build,
+            order=3,
+        ),
+        ChartDef(
+            "saas_retention",
+            "Net revenue retention and current RPO growth",
+            "financials",
+            FINANCIALS,
+            "net revenue retention or current RPO reported for 2+ periods",
+            sx._ret_applies,
+            sx._ret_build,
+            order=4,
+        ),
+        ChartDef(
+            "saas_margin_bridge",
+            "Operating-margin bridge",
+            "financials",
+            FINANCIALS,
+            "a software valuation in Stage 5 and the Stage 4 operating margin",
+            sx._mb_applies,
+            sx._mb_build,
+            order=6,
+        ),
+        ChartDef(
+            "saas_fcf_sbc",
+            "FCF and FCF less SBC",
+            "financials",
+            FINANCIALS,
+            "a software valuation in Stage 5, cash flow and SBC for 3+ years",
+            sx._fs_applies,
+            sx._fs_build,
+            order=7,
+        ),
+        ChartDef(
+            "saas_ev_ntm_growth",
+            "EV/NTM revenue against growth",
+            "valuation",
+            VALUATION,
+            "3+ peers with EV/NTM revenue and growth (Stage 5 software valuation)",
+            sx._reg_applies,
+            sx._reg_build,
+            order=3,
+        ),
+        ChartDef(
+            "saas_rule_of_40",
+            "Rule of 40 against peers",
+            "valuation",
+            VALUATION,
+            "3+ peers with NTM growth and FCF margin (Stage 5 software valuation)",
+            sx._r40_applies,
+            sx._r40_build,
+            order=4,
+        ),
+    ]
+
+
+_DEFS += _saas_defs()
 CATALOG: dict[str, ChartDef] = {c.key: c for c in _DEFS}
 
 

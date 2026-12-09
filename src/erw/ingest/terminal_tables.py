@@ -326,9 +326,13 @@ def read_peers(rows: list[list[Any]], context: list[str] | None = None) -> PeerT
     chosen: dict[str, tuple[int, str]] = {}
     second: dict[str, tuple[int, str]] = {}
     rank = {"ntm": 0, "fy1": 1}
+    ltm: dict[str, int] = {}
     for j, (base, period) in cols.items():
         if base not in needs:
             chosen.setdefault(base, (j, period))
+            continue
+        if period == "ttm" and base == "revenue":
+            ltm.setdefault(base, j)  # LTM revenue: the base of NTM growth, never a forward figure
             continue
         if period == "ttm":
             out.unread.append(f"{headers[j]}: trailing, not forward (kept out of the forward comps)")
@@ -366,6 +370,10 @@ def read_peers(rows: list[list[Any]], context: list[str] | None = None) -> PeerT
             keymap[j] = f"{base}_fy2"
             out.columns[f"{base}_fy2"] = headers[j]
             out.periods[f"{base}_fy2"] = "FY2" if period == "fy2" else period.replace("Y", "FY")
+    for base, j in ltm.items():
+        keymap[j] = f"{base}_ltm"
+        out.columns[f"{base}_ltm"] = headers[j]
+        out.periods[f"{base}_ltm"] = "LTM"
     money_scale: dict[int, float] = {}
     for j in keymap:
         base = cols[j][0]

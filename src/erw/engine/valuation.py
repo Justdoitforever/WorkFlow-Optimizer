@@ -34,6 +34,7 @@ from typing import Any
 
 from erw.engine import forecast as fc
 from erw.engine import methods as mt
+from erw.engine import saas_valuation as sv
 from erw.engine import scenarios as sc
 from erw.engine import target as tg
 
@@ -961,6 +962,26 @@ def checks(result: dict[str, Any], inp: dict[str, Any], forecast: dict[str, Any]
                 ov,
             )
         )
+    if pt.get("weights"):
+        ws = pt["weights"]
+        blended = sum(float(w["weight"]) * float(w["value"]) for w in ws)
+        ok = bool(pt.get("target")) and abs(blended - pt["target"]) <= 0.005 * abs(pt["target"]) + 0.01
+        out.append(
+            _check(
+                "Price target equals its weighted methods",
+                ok,
+                " + ".join(f"{w['weight']:.0%} x {w['value']:,.2f} ({w['label']})" for w in ws)
+                + f" = {blended:,.2f}; target {pt.get('target') or 0:,.2f}.",
+                ov,
+            )
+        )
+    sd = ((result.get("saas") or {}).get("dcf") or {}).get("base") or {}
+    if sd.get("per_share") is not None:
+        # SBC counted exactly once: deducted from FCF on today's shares, or added back with new shares
+        once = (sd["treatment"] == "deduct" and not sd.get("new_shares")) or (
+            sd["treatment"] == "dilute" and (sd.get("new_shares") or 0) > 0
+        )
+        out.append(_check("SaaS DCF counts SBC once", once, sd.get("sbc_note", ""), ov))
     order = case_order(result, pt)
     if order:
         out.append(_check("Bull case above base, base above bear", order[0], order[1], ov))
@@ -1138,9 +1159,14 @@ def price_target_block(
     ind = inp.get("industry") or {}
     out: dict[str, Any] = {"method": method, "label": mt.METHODS.get(method, (method,))[0]}
     dcf_v = _dcf_value(result)
+    saas = result.get("saas") or {}
+    if sv.dcf_value(saas) is not None:
+        dcf_v = sv.dcf_value(saas)  # software: the SaaS DCF (SBC counted once, growth faded)
     multiple = _num(t.get("multiple"))
     if method in mt.MULTIPLE_METHODS:
         out.update(tg.price_target(forecast, inp, method, multiple, "base", vd, horizon, add_div))
+        if method == "ev_sales" and choice.get("stage"):
+            out["label"] = "EV/NTM revenue"  # software: revenue 12 months forward, against growth
         out["dcf_implied_multiple"] = tg.implied_multiple(dcf_v, forecast, inp, method, vd, horizon)
         out["current_multiple"] = tg.current_multiple(price, forecast, inp, method, vd)
         if method in ("p_b", "p_tbv"):
@@ -1204,16 +1230,6 @@ def price_target_block(
     elif method == "nav":
         nv = tg.nav(forecast, inp, _num(ind.get("cap_rate")), "base", vd)
         out.update(target=nv.get("per_share"), detail=nv)
-    cw = result.get("case_weights") or {
-        str(k): _num(v) or 0.0 for k, v in (forecast.get("case_weights") or {}).items()
-    }
-    present = {c: v["target"] for c, v in (out.get("cases") or {}).items() if v.get("target") is not None}
-    tot = sum(cw.get(c, 0.0) for c in present)
-    if present and tot:
-        out["probability_weighted"] = sum(v * cw.get(c, 0.0) for c, v in present.items()) / tot
-    if out.get("target") is not None and price:
-        out["upside"] = out["target"] / price - 1
-        out["price"] = price
     xs: list[dict[str, Any]] = []
     medians = t.get("peer_medians") or {}
     listed = list(choice.get("cross_checks") or [])
@@ -1230,6 +1246,11 @@ def price_target_block(
         }
         if m == "dcf":
             row["value"] = dcf_v
+            if sv.dcf_value(saas) is not None:
+                row["label"] = "DCF (SBC as a cost" + (
+                    ", growth faded)" if saas["dcf"]["base"].get("fade_years") else ")"
+                )
+                row["note"] = saas["dcf"]["base"].get("sbc_note", "")
         elif m == "residual_income":
             row["value"] = tg.residual_income(forecast, ke, g).get("per_share")
         elif m == "nav":
@@ -1292,6 +1313,8 @@ def price_target_block(
                 if pt.get("earnings_basis"):
                     row["earnings_basis"] = pt["earnings_basis"]
                     row["label"] = pt.get("label") or row.get("label")
+                elif pt.get("metric") == "fcf_pre_sbc":
+                    row["label"] = pt.get("label") or row.get("label")
             else:
                 row["note"] = (
                     f"Enter a multiple for this cross-check (the peer median {row['peer_median']:.1f}x is on "
@@ -1337,7 +1360,88 @@ def price_target_block(
                 row["note"] = ab.get("note", "")
             xs.append(row)
     out["cross_checks"] = xs
+    weights = {str(k): _num(v) or 0.0 for k, v in (t.get("weights") or {}).items() if (_num(v) or 0.0) > 0}
+    if weights and out.get("cases"):
+        _blend(out, weights, forecast, inp, result, vd, horizon, add_div)
+    cw = result.get("case_weights") or {
+        str(k): _num(v) or 0.0 for k, v in (forecast.get("case_weights") or {}).items()
+    }
+    present = {c: v["target"] for c, v in (out.get("cases") or {}).items() if v.get("target") is not None}
+    tot = sum(cw.get(c, 0.0) for c in present)
+    if present and tot:
+        out["probability_weighted"] = sum(v * cw.get(c, 0.0) for c, v in present.items()) / tot
+    if out.get("target") is not None and price:
+        out["upside"] = out["target"] / price - 1
+        out["price"] = price
     return out
+
+
+def _blend(
+    out: dict[str, Any],
+    weights: dict[str, float],
+    forecast: dict[str, Any],
+    inp: dict[str, Any],
+    result: dict[str, Any],
+    vd: date,
+    horizon: int,
+    add_div: Any,
+) -> None:
+    """The price target as the weighted sum of its methods (``inputs.target.weights``), per case: the
+    primary at its case multiple, each weighted cross-check at its multiple on the case's forecast, the DCF
+    of the case. A weighted method without a value is left out and the rest re-weighted, and the note says
+    so. ``primary_target`` keeps the primary method's own value."""
+    method = out["method"]
+    saas = result.get("saas") or {}
+    xrows = {r.get("method"): r for r in out.get("cross_checks") or []}
+    rows: list[dict[str, Any]] = []
+    missing: list[str] = []
+    for m, w in weights.items():
+        per_case: dict[str, float | None] = {}
+        for case, c in out["cases"].items():
+            if m == method:
+                per_case[case] = c.get("target")
+            elif m == "dcf":
+                v = sv.dcf_value(saas, case)
+                if v is None:
+                    v = ((result["cases"].get(case) or {}).get("values") or {}).get("dcf_perpetuity")
+                per_case[case] = v
+            elif m in mt.MULTIPLE_METHODS and _num((xrows.get(m) or {}).get("multiple")) is not None:
+                x = float(xrows[m]["multiple"])
+                per_case[case] = tg.price_target(forecast, inp, m, x, case, vd, horizon, add_div).get(
+                    "target"
+                )
+            else:
+                per_case[case] = None
+        if per_case.get("base") is None:
+            missing.append(mt.METHODS.get(m, (m,))[0])
+            continue
+        label = (out.get("label") if m == method else (xrows.get(m) or {}).get("label")) or mt.METHODS[m][0]
+        rows.append({"method": m, "label": label, "weight": w, "values": per_case})
+    tot = sum(r["weight"] for r in rows)
+    if not rows or not tot:
+        out["weights_note"] = "No weighted method has a value: the price target is the primary method's."
+        return
+    out["primary_target"] = out.get("target")
+    for case, c in out["cases"].items():
+        used = [(r["weight"], r["values"].get(case)) for r in rows if r["values"].get(case) is not None]
+        wsum = sum(w for w, _ in used)
+        c["primary_target"] = c.get("target")
+        c["target"] = sum(w * v for w, v in used) / wsum if wsum else None  # type: ignore[operator]
+    out["target"] = out["cases"].get("base", {}).get("target")
+    out["weights"] = [
+        {
+            "method": r["method"],
+            "label": r["label"],
+            "weight": r["weight"] / tot,
+            "value": r["values"]["base"],
+        }
+        for r in rows
+    ]
+    out["weights_note"] = (
+        "Price target = "
+        + " + ".join(f"{r['weight'] / tot:.0%} {r['label']}" for r in rows)
+        + (f". Left out (no value yet): {', '.join(missing)}; the rest re-weighted." if missing else ".")
+    )
 
 
 def _case_return(forecast: dict[str, Any], case: str, method: str) -> float | None:
@@ -1395,6 +1499,9 @@ def compute(
     if not inp.get("valuation_date"):
         inp["valuation_date"] = date.today().isoformat()
     result = value_cases(forecast, inp)
+    stage = (inp.get("method") or {}).get("stage")
+    if stage and forecast.get("statements"):
+        result["saas"] = sv.block(forecast, inp, result["rates"], stage)
     result["price_target"] = price_target_block(forecast, inp, result)
     rates = result["rates"]
     price = _num(inp["share_price"])
@@ -1526,6 +1633,11 @@ def compute(
         payload["football_field"] += method_rows(pt)
     if inp.get("method"):
         payload["method_choice"] = inp["method"]
+    if result.get("saas"):
+        payload["saas"] = result["saas"]
+        grid = result["saas"].get("dcf_sensitivity")
+        if grid:
+            payload["sensitivities"]["saas_dcf_margin_x_growth"] = grid
     scen = sc.build(
         forecast,
         result["cases"],

@@ -93,6 +93,15 @@ def forecast_template(module_id: str | None) -> str:
     return m.forecast_template if m else ""
 
 
+def valuation_stages(module_id: str | None) -> dict[str, Any]:
+    """A module's valuation stages (growth and profitability stage -> methods and price-target weights,
+    as practitioners value that industry), or {} when the module has none (the general rules apply)."""
+    for m in _raw().get("modules") or []:
+        if module_id and m.get("id") == module_id and isinstance(m.get("valuation_stages"), dict):
+            return dict(m["valuation_stages"])
+    return {}
+
+
 def families() -> tuple[dict[str, Any], ...]:
     """The KPI vocabulary's families as stored: {key, label, pattern, industries}."""
     return tuple(_raw().get("families") or ())
@@ -130,4 +139,5 @@ __all__ = [
     "module_by_id",
     "module_for_sic",
     "modules",
+    "valuation_stages",
 ]

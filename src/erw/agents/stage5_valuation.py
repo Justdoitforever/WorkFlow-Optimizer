@@ -745,15 +745,40 @@ def method_proposals(
         )
     target = inputs.get("target") or {}
     method = target.get("method") or cur_primary or choice.primary["method"]
+    use_choice = current if current.get("stage") or current.get("analyst_override") else choice.as_dict()
+    stage = (use_choice or {}).get("stage") or {}
+    staged: dict[str, Any] = {}
+    if stage and not target.get("weights") and method == stage.get("primary"):
+        staged["weights"] = dict(stage.get("weights") or {})
+        if stage.get("fcf_basis"):
+            staged["fcf_basis"] = stage["fcf_basis"]
+        if stage.get("earnings_basis") and not target.get("earnings_basis"):
+            staged["earnings_basis"] = stage["earnings_basis"]
     if target.get("multiple") is None and method in mt.MULTIPLE_METHODS and forecast.get("statements"):
         try:
-            tmp = val.compute(forecast, {**inputs, "method": current or choice.as_dict()})
+            tmp = val.compute(
+                forecast, {**inputs, "method": use_choice, "target": {**target, **staged, "weights": {}}}
+            )
         except Exception:  # a forecast the engine cannot read: nothing to suggest
             tmp = {}
         pt = tmp.get("price_target") or {}
-        use = current or choice.as_dict()
+        use = use_choice
         x, why = None, ""
-        if (
+        reg = ((tmp.get("saas") or {}).get("regression")) or {}
+        med = (((tmp.get("saas") or {}).get("peer_medians")) or {}).get(method) or {}
+        if method == "ev_sales" and reg.get("usable"):
+            x = reg["implied"]
+            why = f"the peers' EV/NTM revenue line read at the company's figure ({reg['reason']})"
+        elif (
+            method in ("ev_sales", "ev_fcf") and stage and int(med.get("n") or 0) >= val.MIN_PEERS_FOR_MEDIAN
+        ):
+            x = med["median"]
+            why = f"the median NTM multiple of {med['n']} peers" + (
+                f" (the growth regression is not used: {reg.get('reason', '')})"
+                if method == "ev_sales"
+                else ""
+            )
+        elif (
             method in ("p_b", "p_tbv")
             and isinstance(pt.get("justified_pb"), int | float)
             and pt["justified_pb"] > 0
@@ -774,15 +799,45 @@ def method_proposals(
                 Proposal(
                     agent_id=ValuationAgent.agent_id,
                     target_path="inputs.target",
-                    proposed_value={**target, "method": method, "multiple": x, "horizon_months": 12},
+                    proposed_value={
+                        **target,
+                        **staged,
+                        "method": method,
+                        "multiple": x,
+                        "horizon_months": 12,
+                    },
                     rationale=f"Starting target multiple {x:.1f}x {mt.METHODS[method][0]}: {why}. Replace it "
                     "with one justified by the stock's own history and peers (import them on this page), and "
-                    "write why.",
+                    "write why." + (f" {_weights_text(stage)}" if staged.get("weights") else ""),
                     confidence=0.4,
                     claim_type=ClaimType.ANALYST_ASSUMPTION,
                 )
             )
+            staged = {}
+    if staged:
+        out.append(
+            Proposal(
+                agent_id=ValuationAgent.agent_id,
+                target_path="inputs.target",
+                proposed_value={**target, **staged, "method": method},
+                rationale=_weights_text(stage),
+                confidence=0.6,
+                claim_type=ClaimType.ANALYST_JUDGMENT,
+            )
+        )
     return out
+
+
+def _weights_text(stage: dict[str, Any]) -> str:
+    """One line: the stage, the price-target weights and the bases, as the analyst sees them."""
+    bases = []
+    if stage.get("fcf_basis") == "pre_sbc":
+        bases.append("EV/FCF on FCF before SBC, the basis peers' FCF is quoted on (the DCF deducts SBC)")
+    if stage.get("earnings_basis") == "non_gaap":
+        bases.append("P/E on non-GAAP EPS, labelled non-GAAP")
+    return f"Price-target weights for {stage.get('reason', '')}" + (
+        f" Bases: {'; '.join(bases)}." if bases else ""
+    )
 
 
 register(ValuationAgent())

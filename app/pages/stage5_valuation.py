@@ -41,6 +41,7 @@ from erw.engine import comps as cp
 from erw.engine import consensus as cons
 from erw.engine import discount as disc
 from erw.engine import methods as mt
+from erw.engine import saas_valuation as sv
 from erw.engine import valuation as val
 from erw.services.scorecard import dcf_used, target_case_value
 
@@ -339,6 +340,22 @@ def target_form(inp: dict[str, Any]) -> dict[str, Any]:
         "pt_dividends": ["div"] if t.get("add_dividends") in (None, True) else [],
         "pt_justification": t.get("justification") or "",
         "pt_basis": t.get("earnings_basis") or "auto",
+        "pt_fcf_basis": t.get("fcf_basis") or "model",
+        "pt_weights": [
+            {
+                "method": k,
+                "label": mt.STAGE_LABELS.get(k) or mt.METHODS.get(k, (k,))[0],
+                "weight": round((_num(v) or 0.0) * 100, 2),
+            }
+            for k, v in (t.get("weights") or {}).items()
+        ],
+        "saas_sbc": sv.settings(inp)["sbc_treatment"],
+        "saas_margin": (
+            round(sv.settings(inp)["terminal_margin"] * 100, 2)
+            if sv.settings(inp)["terminal_margin"] is not None
+            else None
+        ),
+        "saas_regx": sv.settings(inp)["regression_x"] or "best",
         "pt_cross": [
             {
                 "method": c.get("method"),
@@ -387,12 +404,25 @@ def target_inputs(f: dict[str, Any]) -> dict[str, Any]:
             "add_dividends": "div" in (f.get("pt_dividends") or []),
             "horizon_months": int(_num(f.get("pt_horizon")) or 12),
             "earnings_basis": f.get("pt_basis") if f.get("pt_basis") in ("gaap", "non_gaap") else "",
+            "fcf_basis": "pre_sbc" if f.get("pt_fcf_basis") == "pre_sbc" else "",
+            "weights": {
+                str(r["method"]): (_num(r.get("weight")) or 0.0) / 100
+                for r in f.get("pt_weights") or []
+                if r.get("method") and (_num(r.get("weight")) or 0.0) > 0
+            },
             "case_multiples": cm,
             "cross_multiples": {
                 r["method"]: _num(r.get("multiple"))
                 for r in f.get("pt_cross") or []
                 if r.get("method") and _num(r.get("multiple")) is not None
             },
+        },
+        "saas": {
+            "sbc_treatment": f.get("saas_sbc") if f.get("saas_sbc") in sv.TREATMENTS else "deduct",
+            "terminal_margin": (_num(f.get("saas_margin")) / 100)
+            if _num(f.get("saas_margin")) is not None
+            else None,
+            "regression_x": f.get("saas_regx") if f.get("saas_regx") in ("ntm_growth", "rule_of_40") else "",
         },
         "industry": {
             r["key"]: (_num(r.get("value")) or 0) / (100 if r.get("unit") == "%" else 1)
@@ -1019,7 +1049,7 @@ def results(payload: dict[str, Any], case: str = "base") -> Any:
             _section(
                 "Price target build",
                 "bi-bullseye",
-                [target_results(payload)],
+                [target_results(payload), saas_results(payload)],
                 "Target multiple × forward metric at the target date, plus dividends; bull and bear use "
                 "their own forecast cases (and multiples if set); cross-checks below.",
             )
@@ -1898,6 +1928,92 @@ def target_panel() -> html.Div:
                 className="mb-2",
             ),
             html.Div(id=f"{P}-pt-evidence", className="mb-2"),
+            html.Div(
+                [
+                    html.Label(
+                        "Price-target weights (%; blank = the primary method alone). Proposed from the "
+                        "company's growth and profitability stage",
+                        className="erw-label",
+                    ),
+                    _small_table(
+                        "pt-weights",
+                        [
+                            {"name": "Method", "id": "label", "editable": False},
+                            {"name": "Weight (%)", "id": "weight", "type": "numeric", "editable": True},
+                        ],
+                    ),
+                    html.Div(
+                        [
+                            html.Label("EV/FCF on", className="erw-label me-2 mb-0"),
+                            dbc.Select(
+                                id=f"{P}-pt-fcf-basis",
+                                options=[
+                                    {
+                                        "label": "FCF before SBC (the basis peers' FCF is quoted on)",
+                                        "value": "pre_sbc",
+                                    },
+                                    {"label": "The model's unlevered FCF (after SBC)", "value": "model"},
+                                ],
+                                value="model",
+                                size="sm",
+                                style={"maxWidth": "24rem"},
+                            ),
+                        ],
+                        className="d-flex align-items-center gap-2 my-2",
+                    ),
+                    dbc.Row(
+                        [
+                            dbc.Col(
+                                [
+                                    html.Label("SaaS DCF: SBC counted as", className="erw-label"),
+                                    dbc.Select(
+                                        id=f"{P}-saas-sbc",
+                                        options=[
+                                            {
+                                                "label": "A cost (FCF after SBC, today's shares)",
+                                                "value": "deduct",
+                                            },
+                                            {
+                                                "label": "Dilution (FCF before SBC, shares SBC issues)",
+                                                "value": "dilute",
+                                            },
+                                        ],
+                                        value="deduct",
+                                        size="sm",
+                                    ),
+                                ],
+                                md=5,
+                            ),
+                            dbc.Col(
+                                [
+                                    html.Label("Terminal FCF margin after SBC (%)", className="erw-label"),
+                                    _num_input("saas-margin", "mature peers"),
+                                ],
+                                md=3,
+                            ),
+                            dbc.Col(
+                                [
+                                    html.Label("EV/NTM revenue regressed on", className="erw-label"),
+                                    dbc.Select(
+                                        id=f"{P}-saas-regx",
+                                        options=[
+                                            {"label": "The better fit", "value": "best"},
+                                            {"label": "NTM revenue growth", "value": "ntm_growth"},
+                                            {"label": "Rule of 40", "value": "rule_of_40"},
+                                        ],
+                                        value="best",
+                                        size="sm",
+                                    ),
+                                ],
+                                md=4,
+                            ),
+                        ],
+                        className="g-2 mb-2",
+                        id=f"{P}-saas-row",
+                    ),
+                ],
+                id=f"{P}-weights-wrap",
+            ),
             html.Label(
                 "Cross-check multiples (blank = the peer median, when at least 3 peers have one)",
                 className="erw-label",
@@ -2036,6 +2152,90 @@ def target_evidence(payload: dict[str, Any]) -> Any:
     )
 
 
+def _xm(v: Any) -> str:
+    return f"{v:.1f}x" if isinstance(v, int | float) else "–"
+
+
+def saas_results(payload: dict[str, Any]) -> Any:
+    """Software valuation detail: NTM multiples (company and peers, with sources), the growth-adjusted
+    fit, and the SaaS DCF (SBC treatment, fade, terminal margin and its source)."""
+    sa = payload.get("saas") or {}
+    if not sa:
+        return None
+    c = sa.get("company_ntm") or {}
+    med = sa.get("peer_medians") or {}
+    reg = sa.get("regression") or {}
+    d = (sa.get("dcf") or {}).get("base") or {}
+    rows = [
+        (
+            "EV/NTM revenue",
+            c.get("ev_ntm_revenue"),
+            (med.get("ev_sales") or {}).get("median"),
+            c.get("revenue_source"),
+        ),
+        (
+            "EV/NTM FCF (before SBC)",
+            c.get("ev_ntm_fcf"),
+            (med.get("ev_fcf") or {}).get("median"),
+            c.get("fcf_source"),
+        ),
+        ("EV/NTM FCF after SBC", c.get("ev_ntm_fcf_after_sbc"), None, c.get("fcf_source")),
+    ]
+    tbl = dbc.Table(
+        [
+            html.Thead(
+                html.Tr(
+                    [
+                        html.Th("NTM multiple"),
+                        html.Th(payload.get("ticker") or "Company", className="erw-num"),
+                        html.Th("Peer median", className="erw-num"),
+                        html.Th("Company basis"),
+                    ]
+                )
+            ),
+            html.Tbody(
+                [
+                    html.Tr(
+                        [
+                            html.Td(a),
+                            html.Td(_xm(b), className="erw-num"),
+                            html.Td(_xm(m), className="erw-num"),
+                            html.Td(src or ""),
+                        ]
+                    )
+                    for a, b, m, src in rows
+                ]
+            ),
+        ],
+        size="sm",
+        className="erw-fin mb-1",
+    )
+    lines = [
+        f"Stage: {(sa.get('stage') or {}).get('label', '')}.",
+        f"EV today: {c.get('ev_source', 'no share price')}. "
+        f"Peers: {sa.get('peer_source') or 'no peer multiples imported'}.",
+        f"NTM revenue {_m(c.get('revenue'))}M vs LTM {_m(c.get('revenue_ltm'))}M "
+        f"({c.get('revenue_ltm_source', '')}): "
+        f"growth {_pct(c.get('growth'))}; FCF margin before SBC {_pct(c.get('fcf_pre_sbc_margin'))}; "
+        f"Rule of 40 {_pct(c.get('rule_of_40'))}.",
+        f"Growth-adjusted EV/NTM revenue: {reg.get('reason', 'not computed')}",
+    ]
+    if d:
+        lines += [
+            f"SaaS DCF {_money(d.get('per_share'))} a share. {d.get('sbc_note', '')}",
+            d.get("fade_note", ""),
+            f"Terminal FCF margin after SBC {_pct((d.get('terminal_margin') or {}).get('value'))}: "
+            f"{(d.get('terminal_margin') or {}).get('source', '')}. Terminal value "
+            f"{_pct(d.get('tv_share'))} of EV.",
+        ]
+    elif sa.get("dcf") or {}:
+        lines.append(next(iter(sa["dcf"].values())).get("note", ""))
+    return html.Div(
+        [html.H6("Software valuation (NTM multiples, growth-adjusted, SaaS DCF)", className="mt-3"), tbl]
+        + [html.Div(x, className="erw-muted") for x in lines if x]
+    )
+
+
 def target_results(payload: dict[str, Any]) -> Any:
     pt = payload.get("price_target") or {}
     if not pt:
@@ -2058,6 +2258,10 @@ def target_results(payload: dict[str, Any]) -> Any:
             )
         if pt.get("dividends"):
             lines.append(f"+ dividends over the horizon {_money(pt['dividends'])} per share")
+    if pt.get("weights_note"):
+        lines.insert(0, pt["weights_note"])
+        if pt.get("primary_target") is not None:
+            lines.insert(1, f"Primary method alone: {_money(pt['primary_target'])}.")
     if pt.get("earnings_basis_note"):
         lines.append(pt["earnings_basis_note"])
     if pt.get("note"):
@@ -2517,6 +2721,9 @@ def with_peer_medians(
         if isinstance(v, dict) and isinstance(v.get("median"), int | float)
     }
     target = {**(inputs.get("target") or {}), "peer_medians": med}
+    pts = sv.peer_points(comps)
+    if pts:
+        target["peer_points"] = pts  # the SaaS NTM multiples and growth regression read these
     if brokers:
         target["broker_multiples"] = brokers
     return {**inputs, "target": target}
@@ -2632,6 +2839,11 @@ FORM_IDS = [
     ("pt-dividends", "value"),
     ("pt-justification", "value"),
     ("pt-basis", "value"),
+    ("pt-fcf-basis", "value"),
+    ("pt-weights", "data"),
+    ("saas-sbc", "value"),
+    ("saas-margin", "value"),
+    ("saas-regx", "value"),
     ("pt-cross", "data"),
     ("industry", "data"),
     ("sotp", "data"),
@@ -2664,6 +2876,11 @@ FORM_KEYS = [
     "pt_dividends",
     "pt_justification",
     "pt_basis",
+    "pt_fcf_basis",
+    "pt_weights",
+    "saas_sbc",
+    "saas_margin",
+    "saas_regx",
     "pt_cross",
     "industry",
     "sotp",
@@ -2696,6 +2913,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Output(f"{P}-dcf-note", "children"),
         Output(f"{P}-w-perp-col", "style"),
         Output(f"{P}-w-exit-col", "style"),
+        Output(f"{P}-saas-row", "style"),
         Input(payload_id, "value"),
     )
     def _method(payload_text):  # type: ignore[no-untyped-def]
@@ -2715,6 +2933,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             dcf_note(payload),
             no_dcf,
             no_dcf,
+            None if choice.get("stage") else hide,
         )
 
     @app.callback(

@@ -51,6 +51,7 @@ FLOWS: dict[str, tuple[str, ...]] = {
     "amortization": ("AmortizationOfIntangibleAssets",),
     "eps": ("EarningsPerShareDiluted", "DilutedEarningsLossPerShare"),
     "cfo": ("NetCashProvidedByUsedInOperatingActivities", "CashFlowsFromUsedInOperatingActivities"),
+    "sbc": ("ShareBasedCompensation", "AllocatedShareBasedCompensationExpense"),
     "capex": (
         "PaymentsToAcquirePropertyPlantAndEquipment",
         "PaymentsToAcquireProductiveAssets",
@@ -177,6 +178,7 @@ def fundamentals(cf: dict[str, Any], ticker: str = "") -> dict[str, Any] | None:
         fcf = cfo - capex if cfo is not None and capex is not None else None
         ebitda = oi + da if oi is not None and da is not None else None  # no D&A tag: not guessed
         cash, debt = s("cash", e), s("debt", e)
+        sbc = f("sbc", e)
         return {
             "fy": _fy(e),
             "fy_end": e,
@@ -195,6 +197,8 @@ def fundamentals(cf: dict[str, Any], ticker: str = "") -> dict[str, Any] | None:
             "capex": capex,
             "fcf": fcf,
             "fcf_margin": fcf / r if fcf is not None and r else None,
+            "sbc": sbc,
+            "sbc_margin": sbc / r if sbc is not None and r else None,
             "equity": eq,
             "cash": cash,
             "debt": debt,

@@ -10,8 +10,11 @@ reported numbers (losses, growth, segments, margins vs history), and says what a
 * broker-dealers and asset managers: P/E, P/B cross-check;
 * REITs: P/FFO, with NAV (cap rate) as a cross-check; P/E excluded (real-estate depreciation);
 * loss-making companies: EV/Sales (if growing) or EV/EBITDA; P/E excluded;
-* high-growth software and internet: EV/Sales with the Rule of 40, EV/FCF cross-check;
-* mature software: P/E, EV/FCF cross-check;
+* software with valuation stages in the industry library (``software_stage``): by growth and profitability
+  stage, as software analysts value it: not yet profitable -> EV/NTM revenue against growth plus a SaaS DCF;
+  scaled and profitable -> EV/FCF, P/E on non-GAAP EPS and a DCF; each with price-target weights;
+* other high-growth software and internet: EV/Sales with the Rule of 40, EV/FCF cross-check;
+* other mature software and internet: P/E, EV/FCF cross-check;
 * semiconductors and other cyclicals: P/E or EV/EBITDA on mid-cycle earnings (flagged when margins sit
   well above their own history);
 * utilities, retail, staples, pharma, everything else: P/E, EV/EBITDA cross-check;
@@ -129,6 +132,7 @@ class Choice:
     industry_inputs: list[dict[str, str]]
     rule_of_40: dict[str, Any] | None = None
     segments: list[str] = field(default_factory=list)
+    stage: dict[str, Any] | None = None  # software_stage(): growth / profitability stage, weights, why
 
     def as_dict(self) -> dict[str, Any]:
         out = {
@@ -144,6 +148,8 @@ class Choice:
             out["segments"] = self.segments
         if self.rule_of_40 is not None:
             out["rule_of_40"] = self.rule_of_40
+        if self.stage is not None:
+            out["stage"] = self.stage
         return out
 
 
@@ -248,6 +254,94 @@ def profile_of(f: Facts) -> str:
     return PACK_PROFILE.get(f.pack_id, "general")
 
 
+STAGE_LABELS = {
+    "ev_sales": "EV/NTM revenue, against growth",
+    "ev_fcf": "EV/NTM FCF",
+    "pe": "P/E on non-GAAP EPS",
+    "dcf": "DCF (SBC as a cost)",
+}
+
+
+def _stage_module(f: Facts) -> tuple[str, dict[str, Any]]:
+    from erw.ingest import industry_library as il
+
+    by_sic = il.module_for_sic(f.sic)
+    for mid in (f.pack_id, by_sic.id if by_sic else ""):
+        st = il.valuation_stages(mid)
+        if st.get("stages"):
+            return mid, st
+    return "", {}
+
+
+def software_stage(f: Facts) -> dict[str, Any] | None:
+    """The growth and profitability stage of a software company whose industry module lists valuation
+    stages: {id, label, module, profitable, high_growth, primary, weights, cross, earnings_basis, fcf_basis,
+    reason}. None when no module covers the company or the base year has no operating result."""
+    mid, cfg = _stage_module(f)
+    if not cfg:
+        return None
+    oi = f.operating_income if f.operating_income is not None else f.net_income
+    if oi is None:
+        return None
+    profitable = oi > 0
+    hg_cut = float(cfg.get("high_growth") or HIGH_GROWTH)
+    high = (f.revenue_growth or 0.0) >= hg_cut
+    st = next((s for s in cfg["stages"] if bool(s.get("profitable")) == profitable), None)
+    if st is None:
+        return None
+    label = str(st.get("label") or st["id"])
+    if not high and st.get("label_slow"):
+        label = str(st["label_slow"])
+    cross = [str(c) for c in st.get("cross") or []]
+    if high:
+        cross += [str(c) for c in st.get("cross_high_growth") or [] if c not in cross]
+    margin = f"GAAP operating margin {oi / f.revenue:.1%}" if f.revenue else "GAAP operating result"
+    growth = f"revenue growth {f.revenue_growth:+.1%}" if f.revenue_growth is not None else "growth n/a"
+    weights = {str(k): float(v) for k, v in (st.get("weights") or {}).items()}
+    return {
+        "id": st["id"],
+        "label": label,
+        "module": mid,
+        "profitable": profitable,
+        "high_growth": high,
+        "primary": str(st["primary"]),
+        "weights": weights,
+        "cross": cross,
+        "earnings_basis": str(st.get("earnings_basis") or ""),
+        "fcf_basis": str(st.get("fcf_basis") or ""),
+        "reason": f"{label} ({growth}, {margin}): "
+        + " + ".join(f"{STAGE_LABELS.get(k, METHODS[k][0])} {w:.0%}" for k, w in weights.items())
+        + ". "
+        + str(st.get("why") or ""),
+    }
+
+
+def _staged(f: Facts, stage: dict[str, Any], signals: list[str]) -> Choice:
+    """The software choice for a stage: primary, weighted cross-checks (DCF included) and the rest."""
+    prim = stage["primary"]
+    primary = {**_m(prim, stage["reason"]), "label": STAGE_LABELS.get(prim, METHODS[prim][0])}
+    cross = [
+        {
+            **_m(k, f"Weighted {w:.0%} in the price target."),
+            "label": STAGE_LABELS.get(k, METHODS[k][0]),
+        }
+        for k, w in stage["weights"].items()
+        if k != prim
+    ]
+    for k in stage["cross"]:
+        if k != prim and k not in stage["weights"]:
+            cross.append({**_m(k, "Cross-check, not weighted."), "label": STAGE_LABELS.get(k, METHODS[k][0])})
+    excluded = []
+    if not stage["profitable"]:
+        excluded.append(_m("pe", "P/E does not apply: no GAAP operating profit in the base year."))
+    r40 = rule_of_40(f.revenue_growth, f.fcf_margin)
+    if r40:
+        signals.append(f"Rule of 40: {r40['score']:.0%}")
+    signals.append(f"Stage: {stage['label']}")
+    label = f"Software: {stage['label'].lower()}"
+    return Choice("software", label, primary, cross, excluded, signals, [], r40, list(f.segments), stage)
+
+
 def choose(f: Facts) -> Choice:
     """Primary method, cross-checks and exclusions for one company, each with a reason."""
     prof = profile_of(f)
@@ -277,6 +371,19 @@ def choose(f: Facts) -> Choice:
         if avg > 0 and now > avg * (1 + PEAK_MARGIN_GAP):
             peak = True
             signals.append(f"Operating margin {now:.1%} vs {avg:.1%} average: earnings look above mid-cycle")
+
+    stage = software_stage(f) if prof == "software" else None
+    if stage is not None:
+        ch = _staged(f, stage, signals)
+        if len(f.segments) >= 2:
+            ch.cross_checks.append(
+                _m(
+                    "sotp",
+                    f"{len(f.segments)} reportable segments ({', '.join(f.segments[:4])}): value each "
+                    "on its own multiple.",
+                )
+            )
+        return ch
 
     no_ev = "Enterprise value does not apply: debt and deposits are this business's raw material."
     no_dcf = "An unlevered DCF does not apply: operating and financing cash flows cannot be separated."

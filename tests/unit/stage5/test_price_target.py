@@ -18,8 +18,17 @@ from tests.unit.stage5.test_valuation_engine import INPUTS, forecast
     ("sic", "pack", "growth", "ni", "profile", "primary", "excluded"),
     [
         ("3674", "", 0.50, 70000.0, "semis", "pe", set()),  # NVDA
-        ("7372", "", 0.10, 7000.0, "software", "pe", set()),  # ADBE: mature software
-        ("7372", "", 0.30, 500.0, "software", "ev_sales", set()),  # high-growth SaaS
+        # software is valued by stage (industry library, software_saas.valuation_stages)
+        ("7372", "", 0.10, 7000.0, "software", "ev_fcf", set()),  # ADBE: scaled and profitable
+        (
+            "7372",
+            "",
+            0.30,
+            500.0,
+            "software",
+            "ev_fcf",
+            set(),
+        ),  # profitable high growth: EV/NTM revenue cross
         ("5331", "", 0.07, 7000.0, "retail", "pe", set()),  # COST
         ("6021", "", 0.03, 50000.0, "bank", "p_b", {"dcf", "ev_ebitda", "ev_sales"}),  # JPM
         ("6798", "", 0.05, 900.0, "reit", "p_ffo", {"pe"}),  # O / PLD

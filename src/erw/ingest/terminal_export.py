@@ -312,6 +312,8 @@ PEER_FIELDS: list[tuple[str, str, str]] = [
     ("rotce", "ROTCE (%, banks)", "%"),
     ("dividend_yield", "Dividend yield (%)", "%"),
     ("eps_basis", "EPS basis (GAAP / Adjusted)", "text"),
+    # added last so templates filled before it still line up
+    ("revenue_ltm", "Revenue LTM ($m, for NTM growth)", "$m"),
 ]
 PCT_PEER = {
     "roe",
@@ -916,6 +918,14 @@ def fill_multiples(p: dict[str, Any]) -> dict[str, Any]:
     p["ev_ebit_ntm"] = p.get("ev_ebit_ntm") or div(ev, p.get("ebit_ntm"))
     if p.get("revenue_growth") is None and p.get("revenue_fy1") and p.get("revenue_fy2"):
         p["revenue_growth"] = p["revenue_fy2"] / p["revenue_fy1"] - 1
+    if p.get("revenue_growth_ntm") is None and p.get("revenue_ntm") and p.get("revenue_ltm"):
+        # NTM growth: next twelve months over the last twelve (software comps are read on it)
+        r = div(p["revenue_ntm"], p["revenue_ltm"])
+        p["revenue_growth_ntm"] = r - 1 if r is not None else None
+    if p.get("fcf_margin_ntm") is None:
+        fm = div(p.get("fcf_ntm"), p.get("revenue_ntm"))  # negative FCF: still a margin
+        if fm is not None:
+            p["fcf_margin_ntm"] = fm
     if p.get("eps_growth") is None and p.get("eps_fy1") and p.get("eps_fy2") and p["eps_fy1"] > 0:
         p["eps_growth"] = p["eps_fy2"] / p["eps_fy1"] - 1
     if p.get("ebitda_margin") is None:
