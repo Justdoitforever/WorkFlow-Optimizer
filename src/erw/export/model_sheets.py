@@ -23,6 +23,7 @@ from openpyxl.worksheet.worksheet import Worksheet
 
 from erw.engine import model3
 from erw.engine.forecast import _drivers_by_case, settings_of
+from erw.export import saas_sheets
 
 NAVY = "0E1A2B"
 INPUT = Font(color="1D4ED8")
@@ -181,9 +182,16 @@ def add_linked_model(wb: Workbook, forecast: dict[str, Any], case: str = "base")
     inc0, bs0, cf0 = st["income_statement"], st["balance_sheet"], st["cash_flow"]
     rev0 = float(base.get("revenue") or 0.0)
 
+    saas = saas_sheets.is_saas(base)
+    saas_rev = saas_sheets.revenue_built(base)
+    saas_gp = saas_sheets.gross_profit_built(base, drivers)
+    saas_opex = saas and ("sm_pct" in drivers or "ga_pct" in drivers)
+    deferred = model3.deferred_line(base)
+
     # ---------------------------------------------------------------- Inputs
     bk.section("Inputs", "Drivers (one value per forecast year)")
-    order = [d for d in model3.DRIVER_SPECS if d in drivers]
+    order = [d for d in model3.SAAS_DRIVER_SPECS if d in drivers] if saas else []
+    order += [d for d in model3.DRIVER_SPECS if d in drivers]
     segs = model3.base_segments(base)
     seg_active = model3.segments_active(base, drivers)
     seg_keys = [f"{model3.SEG_PREFIX}{s['line_id']}" for s in segs] if seg_active else []
@@ -197,7 +205,9 @@ def add_linked_model(wb: Workbook, forecast: dict[str, Any], case: str = "base")
     bk.constant("revolver_rate", "Revolver interest rate", float(settings.get("revolver_rate") or 0.0), PCT)
     bk.constant("days", "Days in year", model3.DAYS, "0")
     held = {k: (open_bs[k] / rev0 if rev0 else 0.0) for k in model3.WC_KEYS}
-    for k in model3.WC_KEYS:
+    if deferred:
+        held["deferred_revenue"] = open_bs["deferred_revenue"] / rev0 if rev0 else 0.0
+    for k in (*model3.WC_KEYS, *(["deferred_revenue"] if deferred else [])):
         bk.constant(
             f"held:{k}",
             f"{k.replace('_', ' ').capitalize()} % revenue (base year, used when no driver)",
@@ -255,6 +265,15 @@ def add_linked_model(wb: Workbook, forecast: dict[str, Any], case: str = "base")
             lambda c, p: f"={R('seg_other', p)}*(({seg_sum(c)})/({seg_sum(p)}))",
         )
         bk.line(S, "revenue", "Revenue", rev0, lambda c, p: f"={seg_sum(c)}+{R('seg_other', c)}", total=True)
+    elif saas_rev:
+        bk.line(
+            S,
+            "revenue",
+            "Revenue (the SaaS sheet's revenue build)",
+            rev0,
+            lambda c, p: f"={R('saas_revenue', c)}",
+            total=True,
+        )
     else:
         bk.line(
             S,
@@ -264,8 +283,8 @@ def add_linked_model(wb: Workbook, forecast: dict[str, Any], case: str = "base")
             lambda c, p: f"={R('revenue', p)}*(1+{I('revenue_growth', c, S)})",
             total=True,
         )
-    gross = has("gross_margin")
-    detail = gross and (has("rd_pct") or has("sga_pct"))
+    gross = has("gross_margin") or saas_gp
+    detail = gross and (has("rd_pct") or has("sga_pct") or saas_opex)
     if gross:
         bk.line(
             S,
@@ -277,9 +296,11 @@ def add_linked_model(wb: Workbook, forecast: dict[str, Any], case: str = "base")
         bk.line(
             S,
             "gross_profit",
-            "Gross profit",
+            "Gross profit (subscription + services, SaaS sheet)" if saas_gp else "Gross profit",
             b0.get("gross_profit"),
-            lambda c, p: f"={R('revenue', c)}*{I('gross_margin', c, S)}",
+            (lambda c, p: f"={R('saas_gross_profit', c)}")
+            if saas_gp
+            else (lambda c, p: f"={R('revenue', c)}*{I('gross_margin', c, S)}"),
             total=True,
         )
         if detail:
@@ -290,13 +311,36 @@ def add_linked_model(wb: Workbook, forecast: dict[str, Any], case: str = "base")
                 b0.get("rd"),
                 lambda c, p: f"={R('revenue', c)}*{I('rd_pct', c, S)}",
             )
-            bk.line(
-                S,
-                "sga",
-                "Selling, general and administrative",
-                b0.get("sga"),
-                lambda c, p: f"={R('revenue', c)}*{I('sga_pct', c, S)}",
-            )
+            if saas_opex:
+                bk.line(
+                    S,
+                    "sales_marketing",
+                    "Sales and marketing",
+                    inc0["sales_marketing"][0] if inc0.get("sales_marketing") else None,
+                    lambda c, p: f"={R('revenue', c)}*{I('sm_pct', c, S)}",
+                )
+                bk.line(
+                    S,
+                    "general_admin",
+                    "General and administrative",
+                    inc0["general_admin"][0] if inc0.get("general_admin") else None,
+                    lambda c, p: f"={R('revenue', c)}*{I('ga_pct', c, S)}",
+                )
+                bk.line(
+                    S,
+                    "sga",
+                    "Selling, general and administrative (S&M + G&A)",
+                    b0.get("sga"),
+                    lambda c, p: f"={R('sales_marketing', c)}+{R('general_admin', c)}",
+                )
+            else:
+                bk.line(
+                    S,
+                    "sga",
+                    "Selling, general and administrative",
+                    b0.get("sga"),
+                    lambda c, p: f"={R('revenue', c)}*{I('sga_pct', c, S)}",
+                )
             bk.line(
                 S,
                 "other_opex",
@@ -416,9 +460,22 @@ def add_linked_model(wb: Workbook, forecast: dict[str, Any], case: str = "base")
     Q = lambda k, c: bk.ref(k, c, S2)  # noqa: E731
     bk.section(S2, "PP&E roll-forward")
     bk.line(S2, "ppe_open", "Opening net PP&E", None, lambda c, p: f"={Q('ppe', p)}")
-    bk.line(
-        S2, "capex", "+ Capex", b0.get("capex"), lambda c, p: f"={Q('revenue', c)}*{I('capex_pct', c, S2)}"
-    )
+    if saas and has("cap_software_pct"):
+        bk.line(
+            S2,
+            "capex",
+            "+ Capex (incl. capitalised software, SaaS sheet)",
+            b0.get("capex"),
+            lambda c, p: f"={Q('revenue', c)}*{I('capex_pct', c, S2)}+{Q('saas_cap_software', c)}",
+        )
+    else:
+        bk.line(
+            S2,
+            "capex",
+            "+ Capex",
+            b0.get("capex"),
+            lambda c, p: f"={Q('revenue', c)}*{I('capex_pct', c, S2)}",
+        )
     if has("dep_rate"):
         bk.line(S2, "dep", "- Depreciation", None, lambda c, p: f"={Q('ppe_open', c)}*{I('dep_rate', c, S2)}")
     else:
@@ -477,13 +534,25 @@ def add_linked_model(wb: Workbook, forecast: dict[str, Any], case: str = "base")
             b0.get("dividends"),
             lambda c, p: f"=MAX({Q('net_income', c)},0)*{I('dividend_pct', c, S2)}",
         )
-        bk.line(
-            S2,
-            "buybacks",
-            "Buybacks",
-            b0.get("buybacks"),
-            lambda c, p: f"=MAX({Q('net_income', c)},0)*{I('buyback_pct', c, S2)}",
-        )
+        if has("buyback_fcf_pct"):
+            bk.line(
+                S2,
+                "buybacks",
+                "Buybacks (% net income + % free cash flow)",
+                b0.get("buybacks"),
+                lambda c, p: (
+                    f"=MAX({Q('net_income', c)},0)*{I('buyback_pct', c, S2)}"
+                    f"+MAX({Q('cash_from_operations', c)}-{Q('capex', c)},0)*{I('buyback_fcf_pct', c, S2)}"
+                ),
+            )
+        else:
+            bk.line(
+                S2,
+                "buybacks",
+                "Buybacks",
+                b0.get("buybacks"),
+                lambda c, p: f"=MAX({Q('net_income', c)},0)*{I('buyback_pct', c, S2)}",
+            )
     else:
         bk.line(S2, "dividends", "Dividends", b0.get("dividends"), lambda c, p: "=0")
         bk.line(
@@ -497,13 +566,25 @@ def add_linked_model(wb: Workbook, forecast: dict[str, Any], case: str = "base")
     if shares:
         bk.section(S2, "Share count (millions)")
         bk.line(S2, "sh_open", "Opening shares", None, lambda c, p: f"={Q('sh_close', p)}")
-        bk.line(
-            S2,
-            "sh_issued",
-            "+ Issued (dilution)",
-            None,
-            lambda c, p: f"={Q('sh_open', c)}*{I('dilution_pct', c, S2)}",
-        )
+        if model3.sbc_shares(base):
+            bk.line(
+                S2,
+                "sh_issued",
+                "+ Issued for stock compensation (SBC / share price) and dilution",
+                None,
+                lambda c, p: (
+                    f"={Q('sh_open', c)}*{I('dilution_pct', c, S2)}"
+                    f"+IF({I('buyback_price', c, S2)}>0,{Q('sbc', c)}/{I('buyback_price', c, S2)},0)"
+                ),
+            )
+        else:
+            bk.line(
+                S2,
+                "sh_issued",
+                "+ Issued (dilution)",
+                None,
+                lambda c, p: f"={Q('sh_open', c)}*{I('dilution_pct', c, S2)}",
+            )
         bk.line(
             S2,
             "sh_bought",
@@ -605,6 +686,17 @@ def add_linked_model(wb: Workbook, forecast: dict[str, Any], case: str = "base")
         total=True,
     )
     bk.line(S3, "payables", "Accounts payable", open_bs["payables"], wc("payables", "dpo", "cogs"))
+    if deferred:
+        held_dr = bk.const_ref("held:deferred_revenue", S3)
+        bk.line(
+            S3,
+            "deferred_revenue",
+            "Deferred revenue, current",
+            open_bs["deferred_revenue"],
+            (lambda c, p: f"={B('revenue', c)}*{I('deferred_pct', c, S3)}")
+            if has("deferred_pct")
+            else (lambda c, p: f"={B('revenue', c)}*{held_dr}"),
+        )
     if legacy_nwc:
         bk.line(
             S3,
@@ -634,7 +726,10 @@ def add_linked_model(wb: Workbook, forecast: dict[str, Any], case: str = "base")
         "total_current_liabilities",
         "Total current liabilities",
         None,
-        lambda c, p: f"={B('payables', c)}+{B('other_current_liabilities', c)}",
+        lambda c, p: (
+            f"={B('payables', c)}+{B('other_current_liabilities', c)}"
+            + (f"+{B('deferred_revenue', c)}" if deferred else "")
+        ),
         total=True,
     )
     bk.line(S3, "debt_bs", "Debt", open_bs["debt"], lambda c, p: f"={B('debt', c)}")
@@ -760,6 +855,15 @@ def add_linked_model(wb: Workbook, forecast: dict[str, Any], case: str = "base")
         "change_payables",
         "change_other_wc",
     ]
+    if deferred:
+        bk.line(
+            S4,
+            "change_deferred_revenue",
+            "Increase / (decrease) in deferred revenue",
+            None,
+            lambda c, p: f"={C('deferred_revenue', c)}-{C('deferred_revenue', p)}",
+        )
+        cfo.append("change_deferred_revenue")
     bk.line(
         S4,
         "cash_from_operations",
@@ -829,7 +933,13 @@ def add_linked_model(wb: Workbook, forecast: dict[str, Any], case: str = "base")
             "=-("
             + "+".join(
                 C(k, c)
-                for k in ("change_receivables", "change_inventory", "change_payables", "change_other_wc")
+                for k in (
+                    "change_receivables",
+                    "change_inventory",
+                    "change_payables",
+                    "change_other_wc",
+                    *(["change_deferred_revenue"] if deferred else []),
+                )
             )
             + ")"
         ),
@@ -879,6 +989,8 @@ def add_linked_model(wb: Workbook, forecast: dict[str, Any], case: str = "base")
             "so no circular reference.",
             "erw",
         )
+    if saas:
+        saas_sheets.add_saas_sheet(bk, base, st, drivers, I)
     _non_gaap_sheet(wb, bk, forecast, st, I, bool(shares))
     bk.finish()
     return True
@@ -1065,6 +1177,11 @@ CHECK_MAP: dict[str, tuple[str, str]] = {
     "intangibles_bs": ("balance_sheet", "intangibles"),
     "total_assets": ("balance_sheet", "total_assets"),
     "payables": ("balance_sheet", "payables"),
+    "deferred_revenue": ("balance_sheet", "deferred_revenue"),
+    "sales_marketing": ("income_statement", "sales_marketing"),
+    "general_admin": ("income_statement", "general_admin"),
+    "change_deferred_revenue": ("cash_flow", "change_deferred_revenue"),
+    "total_current_liabilities": ("balance_sheet", "total_current_liabilities"),
     "debt_bs": ("balance_sheet", "debt"),
     "revolver": ("balance_sheet", "revolver"),
     "total_liabilities": ("balance_sheet", "total_liabilities"),
