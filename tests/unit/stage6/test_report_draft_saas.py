@@ -98,3 +98,13 @@ def test_other_templates_have_no_saas_lines() -> None:
 
     src, _ = _draft(bank_inh(CAPITAL))
     assert not fin(src).is_saas
+
+
+def test_fcf_less_stock_compensation_is_checked_against_its_own_line(crwd: dict[str, Any]) -> None:
+    # the draft writes "free cash flow less stock compensation": that is FCF less SBC, never plain FCF
+    refs = rn.references(crwd)
+    sa = crwd[StageId.FORECAST.key]["statements"]["base"]["saas"]
+    v = sa["cash"]["fcf_less_sbc"][2]
+    text = f"For FY28E that means free cash flow less stock compensation of ${v:,.0f}m."
+    found = [f for f in rn.scan(text, refs) if f.text.startswith("$")]
+    assert found and all(f.metric == "fcf_less_sbc" and f.status != rn.MISMATCH for f in found)
