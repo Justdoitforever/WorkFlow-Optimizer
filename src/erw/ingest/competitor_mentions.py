@@ -158,7 +158,8 @@ def named_as_competitor(
     ``names`` adds other names the company is known by ("JPMorgan" next to "JPMorgan Chase"); the caller
     is responsible for those being unmistakable. ``sic`` (the company's SIC code) only decides which
     filings are read first when the search returns more than ``max_filings``. Raises ``SecError`` when
-    the search cannot be read, and ``ValueError`` when there is no usable name: nothing is returned on a guess."""
+    the search cannot be read, and ``ValueError`` when there is no usable name: nothing is returned on a
+    guess."""
     if client is None:
         from erw.ingest.sec import default_client
 
