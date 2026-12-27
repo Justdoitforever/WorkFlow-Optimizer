@@ -7,8 +7,8 @@
    premiums paid, DCF standalone and with synergies, leveraged buyout) and what an offer price implies.
 3. The acquirer: sources and uses, pro forma EPS, accretion / dilution, exchange ratio, ownership.
 
-All calculation is in ``erw.engine.mna``; nothing here is written for one company or industry. Inputs stay
-in the browser (no database table yet); the model downloads as Excel.
+All calculation is in ``erw.engine.mna``; nothing here is written for one company or industry. An analysis
+is saved by name (``erw.services.mna_store``) and downloads as an Excel model with live formulas.
 """
 
 from __future__ import annotations
@@ -16,12 +16,14 @@ from __future__ import annotations
 from typing import Any
 
 import dash_bootstrap_components as dbc
-from dash import Input, Output, State, dcc, html, no_update
+from dash import Input, Output, State, ctx, dcc, html, no_update
 
 from app.components import valuation_charts as charts
+from app.services import session_factory
 from erw.engine import mna
 from erw.export.mna_xlsx import workbook
 from erw.ingest import industry_library as lib
+from erw.services import mna_store
 
 P = "mna"
 
@@ -515,6 +517,70 @@ def fills(res: dict[str, Any] | None) -> dict[str, float]:
 FILL_KEYS = [f"{k}_{e}" for k, _, _ in [*RANGES[:-1], *DCF_RANGES] for e in ("lo", "hi")]
 
 
+# ------------------------------------------------------------------ saved analyses
+def saved_options() -> list[dict[str, str]]:
+    """The saved analyses for the Open list; empty when the database cannot be read."""
+    try:
+        rows = mna_store.listing(session_factory())
+    except Exception:  # the list is a convenience: the tab still works without it
+        return []
+    return [
+        {"label": f"{r['name']} (saved {r['updated_at']:%d %b %Y %H:%M} UTC)", "value": r["id"]} for r in rows
+    ]
+
+
+def _saved_bar() -> html.Div:
+    return _section(
+        "Saved analyses",
+        "bi-folder2-open",
+        [
+            dbc.Row(
+                [
+                    dbc.Col(
+                        [
+                            html.Label("Name", className="erw-label"),
+                            dbc.Input(id=f"{P}-name", size="sm", placeholder="e.g. the target's name"),
+                        ],
+                        md=3,
+                    ),
+                    dbc.Col(
+                        dbc.Button([html.I(className="bi bi-save me-1"), "Save"], id=f"{P}-save", size="sm"),
+                        md="auto",
+                        className="d-flex align-items-end",
+                    ),
+                    dbc.Col(
+                        [
+                            html.Label("Saved", className="erw-label"),
+                            dbc.Select(
+                                id=f"{P}-saved", options=saved_options(), size="sm", placeholder="Choose one"
+                            ),
+                        ],
+                        md=4,
+                    ),
+                    dbc.Col(
+                        dbc.Button("Open", id=f"{P}-open", size="sm", color="secondary", outline=True),
+                        md="auto",
+                        className="d-flex align-items-end",
+                    ),
+                    dbc.Col(
+                        dcc.ConfirmDialogProvider(
+                            dbc.Button("Delete", size="sm", color="danger", outline=True),
+                            id=f"{P}-delete",
+                            message="Delete the chosen saved analysis? This cannot be undone.",
+                        ),
+                        md="auto",
+                        className="d-flex align-items-end",
+                    ),
+                ],
+                className="mb-1",
+            ),
+            html.Div(id=f"{P}-save-msg", className="erw-hint"),
+        ],
+        "Save keeps every input below and the industry reference shown. Saving under an existing name "
+        "replaces it.",
+    )
+
+
 # ------------------------------------------------------------------ layout
 def layout() -> html.Div:
     return html.Div(
@@ -535,6 +601,7 @@ def layout() -> html.Div:
             ),
             dcc.Store(id=f"{P}-research"),
             dcc.Download(id=f"{P}-download"),
+            _saved_bar(),
             _section(
                 "1. Industry reference",
                 "bi-journal-text",
@@ -675,6 +742,75 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             )
         res = run_research(str(sic))
         return res, research_view(res)
+
+    @app.callback(
+        Output(f"{P}-saved", "options"),
+        Output(f"{P}-saved", "value"),
+        Output(f"{P}-save-msg", "children"),
+        Input(f"{P}-save", "n_clicks"),
+        Input(f"{P}-delete", "submit_n_clicks"),
+        State(f"{P}-name", "value"),
+        State(f"{P}-saved", "value"),
+        State(f"{P}-research", "data"),
+        *[State(f"{P}-{k}", "value") for k in KEYS],
+        prevent_initial_call=True,
+    )
+    def _save_or_delete(n_save, n_del, name, chosen, research, *vals):  # type: ignore[no-untyped-def]
+        try:
+            if ctx.triggered_id == f"{P}-delete":
+                if not (n_del and chosen):
+                    return no_update, no_update, "Choose a saved analysis to delete."
+                gone = mna_store.delete(session_factory(), chosen)
+                return saved_options(), None, "Deleted." if gone else "It was already deleted."
+            if not n_save:
+                return no_update, no_update, no_update
+            aid, created = mna_store.save(
+                session_factory(), name or "", dict(zip(KEYS, vals, strict=True)), research
+            )
+        except ValueError as exc:
+            return no_update, no_update, html.Span(str(exc), className="text-warning")
+        except Exception as exc:  # the database could not be written: say so, keep the form
+            return (
+                no_update,
+                no_update,
+                html.Span(f"Not saved: {type(exc).__name__}: {exc}", className="text-warning"),
+            )
+        return (
+            saved_options(),
+            aid,
+            f"Saved as “{(name or '').strip()}”" + ("." if created else " (replaced)."),
+        )
+
+    @app.callback(
+        *[Output(f"{P}-{k}", "value", allow_duplicate=True) for k in KEYS],
+        Output(f"{P}-name", "value"),
+        Output(f"{P}-research", "data", allow_duplicate=True),
+        Output(f"{P}-research-view", "children", allow_duplicate=True),
+        Output(f"{P}-save-msg", "children", allow_duplicate=True),
+        Input(f"{P}-open", "n_clicks"),
+        State(f"{P}-saved", "value"),
+        prevent_initial_call=True,
+    )
+    def _open(n, chosen):  # type: ignore[no-untyped-def]
+        keep = [no_update] * (len(KEYS) + 3)
+        if not n:
+            return (*keep, no_update)
+        if not chosen:
+            return (*keep, "Choose a saved analysis to open.")
+        try:
+            got = mna_store.load(session_factory(), chosen)
+        except Exception as exc:  # could not be read: change nothing on the form
+            return (*keep, html.Span(f"Not opened: {type(exc).__name__}: {exc}", className="text-warning"))
+        if got is None:
+            return (*keep, "That analysis no longer exists.")
+        vals = [got["inputs"].get(k) for k in KEYS]
+        return (
+            *vals,
+            got["name"],
+            got["research"],
+            research_view(got["research"]),
+            f"Opened “{got['name']}”. Press Calculate.",
+        )
 
     @app.callback(
         *[Output(f"{P}-{k}", "value", allow_duplicate=True) for k in FILL_KEYS],

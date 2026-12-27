@@ -243,14 +243,121 @@ def test_the_form_feeds_the_engine_with_percentages_as_fractions() -> None:
     assert target_only["merger"] == {} and target_only["valuation"]["rows"]
 
 
-def test_the_tab_is_registered_and_the_workbook_has_the_model() -> None:
+FULL = {
+    **FORM,
+    "t_high": 26,
+    "t_low": 15,
+    "t_revenue_ntm": 600,
+    "t_eps_ntm": 2.0,
+    "c_ev_revenue_ntm_lo": 2,
+    "c_ev_revenue_ntm_hi": 3,
+    "c_pe_ntm_lo": 9,
+    "c_pe_ntm_hi": 12,
+    "wacc_lo": 9,
+    "wacc_hi": 11,
+    "growth_lo": 2,
+    "growth_hi": 3,
+    "dcf_fcf": "90, 100, 110",
+    "syn_cost": 40,
+    "lbo_lev": 5,
+    "lbo_rate": 8,
+    "lbo_growth": 6,
+    "lbo_conv": 50,
+    "lbo_years": 4,
+    "lbo_exit_lo": 9,
+    "lbo_exit_hi": 11,
+    "lbo_irr_lo": 18,
+    "lbo_irr_hi": 24,
+    "d_stock": 40,
+    "d_debt": 70,
+    "d_debt_rate": 6,
+    "d_cash_rate": 3,
+    "d_fees": 2,
+    "d_intang": 20,
+    "d_life": 10,
+}
+
+
+def _book(values: dict[str, Any]) -> tuple[dict[str, Any], Any]:
+    res = page.calculate(values)
+    data = workbook(res["t"], res["a"], res["d"], res["valuation"], res["merger"], res["grid"])
+    return res, load_workbook(io.BytesIO(data))
+
+
+def test_the_tab_is_registered_and_the_workbook_has_every_sheet() -> None:
     assert [t.label for t in TABS] == ["Research", "Coverage", "M&A", "Site Lab"]
     assert page.layout() is not None and all(len(o["value"]) >= 4 for o in page.industry_options())
-    res = page.calculate(FORM)
-    wb = load_workbook(
-        io.BytesIO(workbook(res["t"], res["a"], res["d"], res["valuation"], res["merger"], res["grid"]))
-    )
-    assert wb.sheetnames == ["Inputs", "Value ranges", "Offer", "Merger model", "Accretion grid"]
-    cells = {r[0].value: r[1].value for r in wb["Merger model"].iter_rows() if r[0].value}
-    assert cells["Pro forma EPS"] == pytest.approx(res["merger"]["years"][0]["pro_forma_eps"])
-    assert wb["Value ranges"]["A2"].value == "Precedent transactions: EV / LTM EBITDA"
+    _res, wb = _book(FULL)
+    assert wb.sheetnames == ["Inputs", "Valuation", "DCF", "LBO", "Offer", "Merger", "Grid"]
+
+
+@pytest.mark.parametrize("values", [FULL, FORM, {k: v for k, v in FORM.items() if not k.startswith("a_")}])
+def test_the_workbooks_live_formulas_give_the_engines_figures(values) -> None:
+    """Every figure is a formula on the Inputs sheet, and evaluates to what the page shows."""
+    from tests.unit.export.formula_eval import Evaluator
+
+    res, wb = _book(values)
+    ev = Evaluator(wb)
+    rows = res["valuation"]["rows"]
+    assert len(rows) >= 4
+    for i, r in enumerate(rows, start=2):
+        ws = wb["Valuation"]
+        assert ws[f"A{i}"].value == r["label"] and str(ws[f"B{i}"].value).startswith("=MIN(")
+        assert ev.value("Valuation", f"B{i}") == pytest.approx(r["low"]), r["label"]
+        assert ev.value("Valuation", f"C{i}") == pytest.approx(r["high"]), r["label"]
+    offer = res["valuation"]["offer"]
+    got = {row[0].value: ev.value("Offer", row[1].coordinate) for row in wb["Offer"].iter_rows(min_row=2)}
+    assert got["Enterprise value ($M)"] == pytest.approx(offer["enterprise_value"])
+    assert got["Premium to the unaffected price"] == pytest.approx(offer["premium"])
+    for m in offer["multiples"]:
+        assert got[f"Implied {m['label']}"] == pytest.approx(m["value"])
+    if not res["merger"]:
+        assert "Merger" not in wb.sheetnames
+        return
+    m, ws = res["merger"], wb["Merger"]
+    line = {row[0].value: row for row in ws.iter_rows() if row[0].value}
+    one = lambda label: ev.value("Merger", line[label][1].coordinate)  # noqa: E731
+    assert one("New debt") == pytest.approx(m["sources"]["new_debt"])
+    assert one("Acquirer cash used") == pytest.approx(m["sources"]["cash_on_hand"])
+    assert one("Goodwill") == pytest.approx(m["goodwill"])
+    assert one("Target holders' ownership of the combined company") == pytest.approx(m["target_ownership"])
+    for y, year in enumerate(m["years"], start=1):
+        for label, key in (
+            ("Pro forma net income", "pro_forma_net_income"),
+            ("Pro forma EPS", "pro_forma_eps"),
+            ("Accretion / (dilution)", "accretion"),
+            ("Accretion before amortisation", "cash_accretion"),
+            ("Pre-tax synergies needed to break even", "breakeven_synergies"),
+        ):
+            assert ev.value("Merger", line[label][y].coordinate) == pytest.approx(year[key]), (label, y)
+
+
+def test_changing_an_input_cell_moves_the_formulas() -> None:
+    from tests.unit.export.formula_eval import Evaluator
+
+    _res, wb = _book(FULL)
+    before = Evaluator(wb).value("Valuation", "B2")
+    ws = wb["Inputs"]
+    row = next(r for r in ws.iter_rows() if r[0].value == "52-week low")
+    row[1].value = 11.0
+    assert before == 15.0 and Evaluator(wb).value("Valuation", "B2") == 11.0
+
+
+# ------------------------------------------------------------------ saved analyses
+def test_an_analysis_is_saved_replaced_opened_and_deleted(session_factory) -> None:
+    from erw.services import mna_store
+
+    with pytest.raises(ValueError, match="name"):
+        mna_store.save(session_factory, "  ", FORM)
+    aid, created = mna_store.save(session_factory, "Target Co", {**FORM, "t_high": None}, {"sic": "7372"})
+    assert created and [r["name"] for r in mna_store.listing(session_factory)] == ["Target Co"]
+    got = mna_store.load(session_factory, aid)
+    assert got is not None and got["inputs"]["t_net_income"] == "100, 110" and "t_high" not in got["inputs"]
+    assert got["research"] == {"sic": "7372"}
+    assert page.calculate(got["inputs"])["valuation"]["rows"] == page.calculate(FORM)["valuation"]["rows"]
+    again, created = mna_store.save(session_factory, "Target Co", {**FORM, "d_offer": 33})
+    assert again == aid and not created  # the same name replaces
+    reopened = mna_store.load(session_factory, aid)
+    assert reopened is not None and reopened["inputs"]["d_offer"] == 33 and reopened["research"] is None
+    assert mna_store.delete(session_factory, aid) and not mna_store.delete(session_factory, aid)
+    assert mna_store.load(session_factory, aid) is None and mna_store.listing(session_factory) == []
