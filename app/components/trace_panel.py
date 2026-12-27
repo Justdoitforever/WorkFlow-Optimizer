@@ -191,6 +191,8 @@ def register_callbacks(app, stage: StageId, payload_id: Any, inherited_id: Any) 
     def _show(line, case, year, payload_text, inherited_text, run_id):  # type: ignore[no-untyped-def]
         if not line:
             return None
+        if stage != StageId.VALUATION and year is None:
+            return html.Small("Pick a year.", className="erw-hint")
         try:
             chain = one(stage, load(payload_text), load(inherited_text), run_id, line, case, year)
         except Exception as exc:  # noqa: BLE001 - said in the panel; the stage page keeps working
