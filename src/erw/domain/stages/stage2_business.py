@@ -80,6 +80,9 @@ class ExternalFactor(BaseModel):
     sensitivity: str = ""
     direction: str = ""  # + / - / mixed
     category: str = ""  # macro | regulation | supply chain | competition | demand | ...
+    # a factor measured by a public data series (erw.agents.stage2_data): the reading's numbers, series
+    # id, observation date, URL and the Stage 4 driver it is a reference point for; {} otherwise
+    series: dict[str, Any] = Field(default_factory=dict)
     item_id: str = Field(default_factory=_item_id)
     sources: list[SourceRef] = Field(default_factory=list)
 

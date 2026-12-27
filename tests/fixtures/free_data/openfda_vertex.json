@@ -1,0 +1,645 @@
+{
+ "meta": {
+  "disclaimer": "Do not rely on openFDA to make decisions regarding medical care. While we make every effort to ensure that data is accurate, you should assume all results are unvalidated. We may limit or otherwise restrict your access to the API in line with our Terms of Service.",
+  "terms": "https://open.fda.gov/terms/",
+  "license": "https://open.fda.gov/license/",
+  "last_updated": "2026-12-22",
+  "results": {
+   "skip": 0,
+   "limit": 100,
+   "total": 10
+  }
+ },
+ "results": [
+  {
+   "submissions": [
+    {
+     "submission_type": "ORIG",
+     "submission_number": "1",
+     "submission_status": "AP",
+     "submission_status_date": "20120131",
+     "review_priority": "PRIORITY",
+     "submission_class_code": "TYPE 1",
+     "submission_class_code_description": "Type 1 - New Molecular Entity",
+     "submission_property_type": [
+      {
+       "code": "Orphan"
+      }
+     ],
+     "application_docs": [
+      {
+       "id": "43423",
+       "url": "http://www.accessdata.fda.gov/drugsatfda_docs/nda/2012/203188s000TOC.html",
+       "date": "20120313",
+       "type": "Review"
+      },
+      {
+       "id": "19440",
+       "url": "http://www.accessdata.fda.gov/drugsatfda_docs/label/2012/203188lbl.pdf",
+       "date": "20120131",
+       "type": "Label"
+      },
+      {
+       "id": "23957",
+       "url": "http://www.fda.gov/Drugs/DrugSafety/PostmarketDrugSafetyInformationforPatientsandProviders/ucm323671.htm",
+       "date": "20121012",
+       "type": "Other Important Information from FDA"
+      },
+      {
+       "id": "32385",
+       "url": "http://www.accessdata.fda.gov/drugsatfda_docs/appletter/2012/203188s000ltr.pdf",
+       "date": "20120131",
+       "type": "Letter"
+      }
+     ]
+    }
+   ],
+   "application_number": "NDA203188",
+   "sponsor_name": "VERTEX PHARMS",
+   "products": [
+    {
+     "product_number": "001",
+     "reference_drug": "Yes",
+     "brand_name": "KALYDECO",
+     "active_ingredients": [
+      {
+       "name": "IVACAFTOR",
+       "strength": "150MG"
+      }
+     ],
+     "reference_standard": "Yes",
+     "dosage_form": "TABLET",
+     "route": "ORAL",
+     "marketing_status": "Prescription"
+    }
+   ]
+  },
+  {
+   "submissions": [
+    {
+     "submission_type": "ORIG",
+     "submission_number": "1",
+     "submission_status": "AP",
+     "submission_status_date": "20180807",
+     "review_priority": "PRIORITY",
+     "submission_class_code": "TYPE 3",
+     "submission_class_code_description": "Type 3 - New Dosage Form",
+     "submission_property_type": [
+      {
+       "code": "Orphan"
+      }
+     ],
+     "application_docs": [
+      {
+       "id": "55142",
+       "url": "http://www.accessdata.fda.gov/drugsatfda_docs/label/2018/211358s000lbl.pdf",
+       "date": "20180809",
+       "type": "Label"
+      },
+      {
+       "id": "55155",
+       "url": "http://www.accessdata.fda.gov/drugsatfda_docs/appletter/2018/211358Orig1s000ltr.pdf",
+       "date": "20180810",
+       "type": "Letter"
+      },
+      {
+       "id": "58157",
+       "url": "http://www.accessdata.fda.gov/drugsatfda_docs/nda/2018/211358Orig1s000TOC.html",
+       "date": "20180807",
+       "type": "Review"
+      }
+     ]
+    }
+   ],
+   "application_number": "NDA211358",
+   "sponsor_name": "VERTEX PHARMS INC",
+   "products": [
+    {
+     "product_number": "002",
+     "reference_drug": "Yes",
+     "brand_name": "ORKAMBI",
+     "active_ingredients": [
+      {
+       "name": "IVACAFTOR",
+       "strength": "188MG/PACKET"
+      },
+      {
+       "name": "LUMACAFTOR",
+       "strength": "150MG/PACKET"
+      }
+     ],
+     "reference_standard": "Yes",
+     "dosage_form": "GRANULE",
+     "route": "ORAL",
+     "marketing_status": "Prescription"
+    }
+   ]
+  },
+  {
+   "submissions": [
+    {
+     "submission_type": "ORIG",
+     "submission_number": "1",
+     "submission_status": "AP",
+     "submission_status_date": "20150317",
+     "review_priority": "PRIORITY",
+     "submission_class_code": "TYPE 3",
+     "submission_class_code_description": "Type 3 - New Dosage Form",
+     "submission_property_type": [
+      {
+       "code": "Orphan"
+      }
+     ],
+     "application_docs": [
+      {
+       "id": "44964",
+       "url": "http://www.accessdata.fda.gov/drugsatfda_docs/nda/2015/207925Orig1s000SumR.pdf",
+       "date": "20160413",
+       "type": "Summary Review"
+      },
+      {
+       "id": "10626",
+       "url": "http://www.accessdata.fda.gov/drugsatfda_docs/appletter/2015/207925Orig1s000ltr.pdf",
+       "date": "20150324",
+       "type": "Letter"
+      },
+      {
+       "id": "19973",
+       "url": "http://www.accessdata.fda.gov/drugsatfda_docs/label/2015/207925s000lbl.pdf",
+       "date": "20150407",
+       "type": "Label"
+      },
+      {
+       "id": "23041",
+       "url": "http://www.accessdata.fda.gov/drugsatfda_docs/nda/2015/207925Orig1s000TOC.html",
+       "date": "20160413",
+       "type": "Review"
+      }
+     ]
+    }
+   ],
+   "application_number": "NDA207925",
+   "sponsor_name": "VERTEX PHARMS INC",
+   "products": [
+    {
+     "product_number": "005",
+     "reference_drug": "Yes",
+     "brand_name": "KALYDECO",
+     "active_ingredients": [
+      {
+       "name": "IVACAFTOR",
+       "strength": "13.4MG/PACKET"
+      }
+     ],
+     "reference_standard": "No",
+     "dosage_form": "GRANULE",
+     "route": "ORAL",
+     "marketing_status": "Prescription"
+    }
+   ]
+  },
+  {
+   "submissions": [
+    {
+     "submission_type": "ORIG",
+     "submission_number": "1",
+     "submission_status": "AP",
+     "submission_status_date": "20230426",
+     "review_priority": "PRIORITY",
+     "submission_class_code": "TYPE 3",
+     "submission_class_code_description": "Type 3 - New Dosage Form",
+     "submission_property_type": [
+      {
+       "code": "Orphan"
+      }
+     ],
+     "application_docs": [
+      {
+       "id": "74090",
+       "url": "http://www.accessdata.fda.gov/drugsatfda_docs/label/2023/217660s000lbl.pdf",
+       "date": "20230427",
+       "type": "Label"
+      },
+      {
+       "id": "74098",
+       "url": "https://www.accessdata.fda.gov/drugsatfda_docs/appletter/2023/217660orig1s000ltr.pdf",
+       "date": "20230427",
+       "type": "Letter"
+      },
+      {
+       "id": "76516",
+       "url": "https://www.accessdata.fda.gov/drugsatfda_docs/nda/2023/217660Orig1s000TOC.html",
+       "date": "20231107",
+       "type": "Review"
+      }
+     ]
+    }
+   ],
+   "application_number": "NDA217660",
+   "sponsor_name": "VERTEX PHARMS INC",
+   "products": [
+    {
+     "product_number": "001",
+     "reference_drug": "Yes",
+     "brand_name": "TRIKAFTA (COPACKAGED)",
+     "active_ingredients": [
+      {
+       "name": "ELEXACAFTOR, IVACAFTOR, TEZACAFTOR",
+       "strength": "80MG, 60MG, 40MG"
+      },
+      {
+       "name": "IVACAFTOR",
+       "strength": "59.5MG"
+      }
+     ],
+     "reference_standard": "No",
+     "dosage_form": "GRANULE",
+     "route": "ORAL",
+     "marketing_status": "Prescription"
+    }
+   ]
+  },
+  {
+   "submissions": [
+    {
+     "submission_type": "ORIG",
+     "submission_number": "1",
+     "submission_status": "AP",
+     "submission_status_date": "20150702",
+     "review_priority": "PRIORITY",
+     "submission_class_code": "TYPE 1",
+     "submission_class_code_description": "Type 1 - New Molecular Entity",
+     "submission_property_type": [
+      {
+       "code": "Orphan"
+      }
+     ],
+     "application_docs": [
+      {
+       "id": "10539",
+       "url": "http://www.accessdata.fda.gov/drugsatfda_docs/appletter/2015/206038Orig1s000ltr.pdf",
+       "date": "20150702",
+       "type": "Letter"
+      },
+      {
+       "id": "19701",
+       "url": "http://www.accessdata.fda.gov/drugsatfda_docs/label/2015/206038Orig1s000lbl.pdf",
+       "date": "20150702",
+       "type": "Label"
+      },
+      {
+       "id": "23011",
+       "url": "http://www.accessdata.fda.gov/drugsatfda_docs/nda/2015/0206038Orig1s000TOC.html",
+       "date": "20150807",
+       "type": "Review"
+      },
+      {
+       "id": "24509",
+       "url": "http://www.accessdata.fda.gov/drugsatfda_docs/nda/2015/0206038Orig1s000SumR.pdf",
+       "date": "20150807",
+       "type": "Summary Review"
+      }
+     ]
+    }
+   ],
+   "application_number": "NDA206038",
+   "sponsor_name": "VERTEX PHARMS INC",
+   "products": [
+    {
+     "product_number": "002",
+     "reference_drug": "Yes",
+     "brand_name": "ORKAMBI",
+     "active_ingredients": [
+      {
+       "name": "IVACAFTOR",
+       "strength": "125MG"
+      },
+      {
+       "name": "LUMACAFTOR",
+       "strength": "100MG"
+      }
+     ],
+     "reference_standard": "No",
+     "dosage_form": "TABLET",
+     "route": "ORAL",
+     "marketing_status": "Prescription"
+    }
+   ]
+  },
+  {
+   "submissions": [
+    {
+     "submission_type": "ORIG",
+     "submission_number": "1",
+     "submission_status": "AP",
+     "submission_status_date": "20110523",
+     "review_priority": "PRIORITY",
+     "submission_class_code": "TYPE 1/4",
+     "submission_class_code_description": "Type 1 - New Molecular Entity and Type 4 - New Combination",
+     "application_docs": [
+      {
+       "id": "43376",
+       "url": "http://www.accessdata.fda.gov/drugsatfda_docs/nda/2011/201917Orig1s000TOC.html",
+       "date": "20110708",
+       "type": "Review"
+      },
+      {
+       "id": "19037",
+       "url": "http://www.accessdata.fda.gov/drugsatfda_docs/label/2011/201917lbl.pdf",
+       "date": "20110523",
+       "type": "Label"
+      },
+      {
+       "id": "23057",
+       "url": "http://www.fda.gov/NewsEvents/Newsroom/PressAnnouncements/ucm256299.htm",
+       "date": "20110523",
+       "type": "FDA Press Release"
+      },
+      {
+       "id": "23481",
+       "url": "http://www.fda.gov/downloads/Drugs/DrugSafety/UCM256383.pdf",
+       "date": "20110523",
+       "type": "Medication Guide"
+      },
+      {
+       "id": "23955",
+       "url": "http://www.fda.gov/Drugs/DrugSafety/PostmarketDrugSafetyInformationforPatientsandProviders/ucm332743.htm",
+       "date": "20121227",
+       "type": "Other Important Information from FDA"
+      },
+      {
+       "id": "24403",
+       "url": "http://www.accessdata.fda.gov/drugsatfda_docs/nda/2011/201917Orig1s000SumR.pdf",
+       "date": "20110708",
+       "type": "Summary Review"
+      },
+      {
+       "id": "32143",
+       "url": "http://www.accessdata.fda.gov/drugsatfda_docs/appletter/2011/201917Orig1s000ltr.pdf",
+       "date": "20110523",
+       "type": "Letter"
+      }
+     ]
+    }
+   ],
+   "application_number": "NDA201917",
+   "sponsor_name": "VERTEX PHARMS",
+   "products": [
+    {
+     "product_number": "001",
+     "reference_drug": "No",
+     "brand_name": "INCIVEK",
+     "active_ingredients": [
+      {
+       "name": "TELAPREVIR",
+       "strength": "375MG"
+      }
+     ],
+     "reference_standard": "No",
+     "dosage_form": "TABLET",
+     "route": "ORAL",
+     "marketing_status": "Discontinued"
+    }
+   ]
+  },
+  {
+   "submissions": [
+    {
+     "submission_type": "ORIG",
+     "submission_number": "1",
+     "submission_status": "AP",
+     "submission_status_date": "20180212",
+     "review_priority": "PRIORITY",
+     "submission_class_code": "TYPE 1/4",
+     "submission_class_code_description": "Type 1 - New Molecular Entity and Type 4 - New Combination",
+     "submission_property_type": [
+      {
+       "code": "Orphan"
+      }
+     ],
+     "application_docs": [
+      {
+       "id": "52601",
+       "url": "https://www.accessdata.fda.gov/drugsatfda_docs/label/2018/210491lbl.pdf",
+       "date": "20180213",
+       "type": "Label"
+      },
+      {
+       "id": "52602",
+       "url": "http://www.accessdata.fda.gov/drugsatfda_docs/appletter/2018/210491Orig1s000ltr.pdf",
+       "date": "20180213",
+       "type": "Letter"
+      },
+      {
+       "id": "52945",
+       "url": "http://www.accessdata.fda.gov/drugsatfda_docs/nda/2018/210491Orig1s000TOC.html",
+       "date": "20180313",
+       "type": "Review"
+      }
+     ]
+    }
+   ],
+   "application_number": "NDA210491",
+   "sponsor_name": "VERTEX PHARMS INC",
+   "products": [
+    {
+     "product_number": "001",
+     "reference_drug": "Yes",
+     "brand_name": "SYMDEKO (COPACKAGED)",
+     "active_ingredients": [
+      {
+       "name": "IVACAFTOR",
+       "strength": "150MG"
+      },
+      {
+       "name": "IVACAFTOR, TEZACAFTOR",
+       "strength": "150MG, 100MG"
+      }
+     ],
+     "reference_standard": "Yes",
+     "dosage_form": "TABLET",
+     "route": "ORAL",
+     "marketing_status": "Prescription"
+    }
+   ]
+  },
+  {
+   "submissions": [
+    {
+     "submission_type": "ORIG",
+     "submission_number": "1",
+     "submission_status": "AP",
+     "submission_status_date": "20191021",
+     "review_priority": "PRIORITY",
+     "submission_class_code": "TYPE 1/4",
+     "submission_class_code_description": "Type 1 - New Molecular Entity and Type 4 - New Combination",
+     "submission_property_type": [
+      {
+       "code": "Orphan"
+      }
+     ],
+     "application_docs": [
+      {
+       "id": "60624",
+       "url": "http://www.accessdata.fda.gov/drugsatfda_docs/appletter/2019/212273Orig1s000ltr.pdf",
+       "date": "20191022",
+       "type": "Letter"
+      },
+      {
+       "id": "60631",
+       "url": "http://www.accessdata.fda.gov/drugsatfda_docs/label/2019/212273s000lbl.pdf",
+       "date": "20191022",
+       "type": "Label"
+      },
+      {
+       "id": "61040",
+       "url": "http://www.accessdata.fda.gov/drugsatfda_docs/nda/2019/212273Orig1s000TOC.html",
+       "date": "20191125",
+       "type": "Review"
+      }
+     ]
+    }
+   ],
+   "application_number": "NDA212273",
+   "sponsor_name": "VERTEX PHARMS INC",
+   "products": [
+    {
+     "product_number": "001",
+     "reference_drug": "Yes",
+     "brand_name": "TRIKAFTA (COPACKAGED)",
+     "active_ingredients": [
+      {
+       "name": "ELEXACAFTOR, IVACAFTOR, TEZACAFTOR",
+       "strength": "100MG,75MG,50MG"
+      },
+      {
+       "name": "IVACAFTOR",
+       "strength": "150MG"
+      }
+     ],
+     "reference_standard": "Yes",
+     "dosage_form": "TABLET",
+     "route": "ORAL",
+     "marketing_status": "Prescription"
+    }
+   ]
+  },
+  {
+   "submissions": [
+    {
+     "submission_type": "ORIG",
+     "submission_number": "1",
+     "submission_status": "AP",
+     "submission_status_date": "20250130",
+     "review_priority": "PRIORITY",
+     "submission_class_code": "TYPE 1",
+     "submission_class_code_description": "Type 1 - New Molecular Entity",
+     "application_docs": [
+      {
+       "id": "80891",
+       "url": "https://www.accessdata.fda.gov/drugsatfda_docs/label/2025/219209Orig1s000lbl.pdf",
+       "date": "20250207",
+       "type": "Label"
+      },
+      {
+       "id": "80893",
+       "url": "https://www.accessdata.fda.gov/drugsatfda_docs/appletter/2025/219209Orig1s000ltr.pdf",
+       "date": "20250207",
+       "type": "Letter"
+      },
+      {
+       "id": "81311",
+       "url": "https://www.accessdata.fda.gov/drugsatfda_docs/nda/2025/219209Orig1s000TOC.html",
+       "date": "20250224",
+       "type": "Review"
+      }
+     ]
+    }
+   ],
+   "application_number": "NDA219209",
+   "sponsor_name": "VERTEX PHARMS INC",
+   "products": [
+    {
+     "product_number": "001",
+     "reference_drug": "Yes",
+     "brand_name": "JOURNAVX",
+     "active_ingredients": [
+      {
+       "name": "SUZETRIGINE",
+       "strength": "50MG"
+      }
+     ],
+     "reference_standard": "Yes",
+     "dosage_form": "TABLET",
+     "route": "ORAL",
+     "marketing_status": "Prescription"
+    }
+   ]
+  },
+  {
+   "submissions": [
+    {
+     "submission_type": "ORIG",
+     "submission_number": "1",
+     "submission_status": "AP",
+     "submission_status_date": "20241220",
+     "review_priority": "PRIORITY",
+     "submission_class_code": "TYPE 1",
+     "submission_class_code_description": "Type 1 - New Molecular Entity",
+     "submission_property_type": [
+      {
+       "code": "Orphan"
+      }
+     ],
+     "application_docs": [
+      {
+       "id": "80692",
+       "url": "http://www.accessdata.fda.gov/drugsatfda_docs/label/2024/218730s000lbl.pdf",
+       "date": "20241220",
+       "type": "Label"
+      },
+      {
+       "id": "80714",
+       "url": "https://www.accessdata.fda.gov/drugsatfda_docs/appletter/2024/218730Orig1s000ltr.pdf",
+       "date": "20241226",
+       "type": "Letter"
+      },
+      {
+       "id": "81117",
+       "url": "https://www.accessdata.fda.gov/drugsatfda_docs/nda/2025/218730Orig1s000TOC.html",
+       "date": "20250207",
+       "type": "Review"
+      }
+     ]
+    }
+   ],
+   "application_number": "NDA218730",
+   "sponsor_name": "VERTEX PHARMS INC",
+   "products": [
+    {
+     "product_number": "002",
+     "reference_drug": "Yes",
+     "brand_name": "ALYFTREK",
+     "active_ingredients": [
+      {
+       "name": "DEUTIVACAFTOR",
+       "strength": "125MG"
+      },
+      {
+       "name": "TEZACAFTOR",
+       "strength": "50MG"
+      },
+      {
+       "name": "VANZACAFTOR CALCIUM",
+       "strength": "EQ 10MG BASE"
+      }
+     ],
+     "reference_standard": "Yes",
+     "dosage_form": "TABLET",
+     "route": "ORAL",
+     "marketing_status": "Prescription"
+    }
+   ]
+  }
+ ]
+}

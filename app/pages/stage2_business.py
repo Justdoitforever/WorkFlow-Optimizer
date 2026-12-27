@@ -100,6 +100,7 @@ SOURCE_LABEL = {
     "DEF 14A": "Proxy statement",
     "8-K": "8-K",
     "xbrl": "XBRL",
+    "public_data": "Public data",
 }
 CLAIM_SHORT = {
     ClaimType.REPORTED_FACT.value: "Fact",

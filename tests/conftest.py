@@ -156,3 +156,10 @@ def _no_cached_call_scan(monkeypatch):
     """The Stage 2 agent never reads this computer's cached earnings-call competitor scans, and opening a
     run starts no scan (erw.services.competitor_scan). Tests of the scan pass ``cache_base`` and call it."""
     monkeypatch.setenv("ERW_CALL_SCAN", "0")
+
+
+@pytest.fixture(autouse=True)
+def _no_public_data(monkeypatch):
+    """The Stage 2 public-data agent (erw.agents.stage2_data: FRED, BLS, ClinicalTrials.gov, ...) is off in
+    a run's agent pass; its own tests build it with a stub HTTP client and call ``run``."""
+    monkeypatch.setenv("ERW_PUBLIC_DATA", "0")

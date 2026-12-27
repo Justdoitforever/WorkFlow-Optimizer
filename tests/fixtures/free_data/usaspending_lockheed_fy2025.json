@@ -1,0 +1,82 @@
+{
+ "category": "recipient",
+ "spending_level": "transactions",
+ "limit": 100,
+ "page_metadata": {
+  "page": 1,
+  "next": null,
+  "previous": null,
+  "hasNext": false,
+  "hasPrevious": false
+ },
+ "results": [
+  {
+   "amount": 34100563243.68,
+   "recipient_id": "6cf5fb1b-4988-d087-5dc1-70939d8fc6c4-C",
+   "name": "LOCKHEED MARTIN CORPORATION",
+   "code": "008016958",
+   "uei": "G4KDGE4JFFK7",
+   "total_outlays": null
+  },
+  {
+   "amount": 10431043926.37,
+   "recipient_id": "779b3e3e-364f-7cbc-28a4-a2b4484b86f4-C",
+   "name": "LOCKHEED MARTIN CORPORATION",
+   "code": "794571448",
+   "uei": "XFJMYSYFJEK4",
+   "total_outlays": null
+  },
+  {
+   "amount": 6056139555.96,
+   "recipient_id": "695d5739-ecc3-8484-ba2b-f9c8b4652a4a-C",
+   "name": "LOCKHEED MARTIN CORPORATION",
+   "code": "196189385",
+   "uei": "H7PNSVNN5827",
+   "total_outlays": null
+  },
+  {
+   "amount": 4831564732.05,
+   "recipient_id": "d64537c9-5482-dd40-cdd4-5cf07b66329d-C",
+   "name": "SIKORSKY AIRCRAFT CORPORATION",
+   "code": "835551474",
+   "uei": "UTJWTSLMFNG4",
+   "total_outlays": null
+  },
+  {
+   "amount": 3124203944.59,
+   "recipient_id": "6e7a895c-aa57-8600-2a8a-4e237f6213f6-C",
+   "name": "LOCKHEED MARTIN CORP",
+   "code": "926784042",
+   "uei": "FYHNA5WC8XD7",
+   "total_outlays": null
+  },
+  {
+   "amount": 2583600546.47,
+   "recipient_id": "4051d253-67f0-30bd-2c7f-5eb539533924-C",
+   "name": "LOCKHEED MARTIN CORP",
+   "code": "003268869",
+   "uei": "SJDEB3MKJEW5",
+   "total_outlays": null
+  },
+  {
+   "amount": 2538798064.36,
+   "recipient_id": "d7df489c-5a15-3e1b-e7fa-0e93eb94a166-C",
+   "name": "LOCKHEED MARTIN CORPORATION",
+   "code": "848028494",
+   "uei": "CWM4UN76ZQW8",
+   "total_outlays": null
+  },
+  {
+   "amount": 2015030515.7,
+   "recipient_id": "8a7abf83-bb31-a229-bb3a-31eb356988eb-C",
+   "name": "LOCKHEED MARTIN CORPORATION",
+   "code": "080821870",
+   "uei": "KMEVRAKJVBD3",
+   "total_outlays": null
+  }
+ ],
+ "messages": [
+  "For searches, time period start and end dates are currently limited to an earliest date of 2007-10-01.  For data going back to 2000-10-01, use either the Custom Award Download feature on the website or one of our download or bulk_download API endpoints as listed on https://api.usaspending.gov/docs/endpoints. ",
+  "'subawards' will be deprecated in the future. Set \u2018spending_level\u2019 to \u2018subawards\u2019 instead. See documentation for more information. "
+ ]
+}
