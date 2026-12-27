@@ -142,3 +142,23 @@ def test_without_broker_reports_the_debates_say_none_are_uploaded(crwd: dict[str
     body = " ".join(s.body for s in d.sections)
     assert "No debate could be drafted: no broker reports are uploaded for this company" in body
     assert "the uploaded broker reports have no sentences" not in body
+
+
+def test_cash_and_investments_is_checked_as_cash_plus_securities(crwd: dict[str, Any]) -> None:
+    # the drafted risk mitigant says "cash and investments of $X" (cash plus marketable securities); it
+    # was checked against cash alone and reported as a mismatch (Salesforce: $9,565m vs cash $7,327m)
+    inh = {**crwd, StageId.HISTORY.key: {"facts": list(crwd[StageId.HISTORY.key]["facts"])}}
+    facts = inh[StageId.HISTORY.key]["facts"]
+    last = max((f for f in facts if f["line_item"] == "cash"), key=lambda f: f["period"])
+    facts.append({**last, "line_item": "securities", "value": 1234.0})
+    refs = rn.references(inh)
+    y = max(refs.hist_years)
+    cash = refs.values("cash", y)[0].value
+    assert refs.series["securities"][""][y] == 1234.0
+    for amount, ok in ((cash + 1234.0, True), (cash, False)):
+        text = (
+            f"Cash and investments of ${amount:,.0f}m at the FY{y % 100:02d} year end give time to respond."
+        )
+        found = [f for f in rn.scan(text, refs) if f.text.startswith("$")]
+        assert [f.metric for f in found] == ["cash_investments"]
+        assert (found[0].status != rn.MISMATCH) is ok

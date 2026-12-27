@@ -105,7 +105,14 @@ VOCAB: tuple[Metric, ...] = (
         MONEY,
         r"cash and (?:cash )?equivalents",
         r"cash (?:balance|position)",
-        r"cash and investments",
+    ),
+    # cash plus marketable securities, as the drafted risk mitigants and the balance-sheet note say it
+    _m(
+        "cash_investments",
+        "Cash and investments",
+        MONEY,
+        r"cash(?:,)? (?:and|&) (?:short-term |marketable )?(?:investments|securities)",
+        r"cash and (?:cash )?equivalents and (?:short-term |marketable )?(?:investments|securities)",
     ),
     _m("debt", "Total debt", MONEY, r"(?:total|gross) debt"),
     _m("net_debt", "Net debt", MONEY, r"net (?:debt|cash)"),
@@ -463,6 +470,11 @@ def references(inherited: dict[str, Any], view: dict[str, Any] | None = None) ->
                 refs.fc_years.add(y)
                 for key, v in row.items():
                     refs.put(SAME.get(str(key), str(key)), case, y, v)
+    # cash and investments: cash plus marketable securities, in every case and year that has cash
+    for case, by_year in list(refs.series.get("cash", {}).items()):
+        for y, cash in list(by_year.items()):
+            held = refs.series.get("securities", {}).get(case, {}).get(y)
+            refs.put("cash_investments", case, y, cash + (held or 0.0))
     # the SaaS template's lines per case (erw.engine.saas_model): ARR, NRR, billings, cRPO, FCF less SBC,
     # Rule of 40; the base year is the reported one
     for case, st in (forecast.get("statements") or {}).items():

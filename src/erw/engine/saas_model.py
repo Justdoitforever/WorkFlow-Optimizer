@@ -1603,6 +1603,10 @@ def default_cases(
                     f"ARR growth {g0:.1%} {fade_txt}, less the retention part",
                     "New-logo ARR as a share of the opening ARR (ARR growth less NRR - 1).",
                 )
+                justify["arr_nrr"] = (
+                    f"{vals_by['arr_nrr'][1]}. Retention fades with growth by design, so later years sit "
+                    "below the company's own reported range"
+                )
                 if "arr_grr" in req:
                     v, m = _flat_rate("arr_grr", rates, 0.95, 0.5, 1.0, "last")
                     vals_by["arr_grr"] = (
@@ -1630,6 +1634,10 @@ def default_cases(
                 f"Last NRR {nrr0:.0%}; existing customers keep their {share:.0%} share of growth as it "
                 f"fades: {fade_txt}",
                 "Net revenue retention applied to last year's revenue.",
+            )
+            justify["rev_nrr"] = (
+                f"{vals_by['rev_nrr'][1]}. Retention fades with growth by design, so later years sit below "
+                "the company's own reported range"
             )
             vals_by["new_customer_pct"] = (
                 [round(g - share * g, 4) for g in path],

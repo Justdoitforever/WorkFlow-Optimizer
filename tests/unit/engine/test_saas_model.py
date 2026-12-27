@@ -124,6 +124,22 @@ def test_snowflake_uses_net_revenue_retention_and_ignores_subset_customer_counts
     assert "ARR" in _not_reported(out) and not _saas(out)["arr"]
 
 
+def test_a_retention_fade_below_the_own_range_says_why_and_never_blocks_approval(
+    models: dict[str, Any],
+) -> None:
+    # NRR fades with growth by design, so later years fall below the company's own reported range; the
+    # outlier check flagged it with no reason and Stage 4 could not be approved (Snowflake, CrowdStrike)
+    seen = 0
+    for ticker in ("snow", "crwd"):
+        for a in models[ticker]["assumptions"]:
+            if a["driver"] in ("rev_nrr", "arr_nrr"):
+                seen += 1
+                assert "Retention fades with growth by design" in a["outlier_justification"], ticker
+                if a["is_outlier"]:
+                    assert a["outlier_justification"].startswith("Last NRR"), (ticker, a["case"])
+    assert seen >= 6  # three cases for each company
+
+
 def test_salesforce_without_arr_builds_revenue_from_current_rpo(models: dict[str, Any]) -> None:
     out = models["crm"]
     s = out["schedules"]["base"]["saas"]

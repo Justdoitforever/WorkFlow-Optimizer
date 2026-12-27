@@ -379,6 +379,28 @@ def test_exhibit_title_with_another_headline_value_is_flagged() -> None:
     assert rc._other_headline("Probability-weighted value $65.27", {"price_target": 65.3}, refs) == ""  # noqa: SLF001
 
 
+def test_an_exhibit_title_that_leads_with_the_target_may_name_the_cross_check() -> None:
+    # the valuation exhibit's own title: the target first, the probability-weighted DCF value after it
+    # as the labelled cross-check (it was flagged in every SaaS rehearsal run whose target is not the DCF)
+    refs = rn.references(inherited(), {"price_target": 50.0})
+    view = {"price_target": 50.0}
+    title = "Price target $50.00, +25% vs the $40.00 price; probability-weighted DCF value $65.27"
+    assert rc._other_headline(title, view, refs) == ""  # noqa: SLF001
+    # a title that leads with the other value is still flagged
+    assert "$65.27" in rc._other_headline("Probability-weighted DCF value $65.27; target $50.00", view, refs)  # noqa: SLF001
+
+
+def test_the_rating_bands_sentence_is_not_read_as_the_rating() -> None:
+    # the drafted bands name every rating; with a Sell they were warned as "the text reads Buy"
+    body = (
+        "Our rating bands: Buy at a target 15% or more above the price, Hold from 10% below to 15% above, "
+        "Sell lower. We rate the shares Buy."
+    )
+    view = {"rating_or_conviction": "Sell", "sections": [{"id": "s1", "title": "Valuation", "body": body}]}
+    found = [i.found for i in rc.run(view, inherited()).items if i.id == "consistency.rating"]
+    assert found == ["rate the shares Buy"]  # the bands pass; a real "we rate ... Buy" is still caught
+
+
 def test_share_price_in_an_exhibit_title_is_not_another_headline() -> None:
     refs = rn.references(inherited(), {"price_target": 65.0})
     title = "$64.99 vs a $40.00 share price (+62%)"

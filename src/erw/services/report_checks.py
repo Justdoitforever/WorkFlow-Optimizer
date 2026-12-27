@@ -314,6 +314,8 @@ def consistency_items(view: dict[str, Any], inherited: dict[str, Any], refs: rn.
     if mine in words:
         for target_id, where, text, _ in texts(view):
             for m in _RATING_CUE.finditer(text):
+                if re.match(r"rating bands?\b", m.group(0), re.I):
+                    continue  # the bands themselves name every rating ("Buy at ..., Hold ..., Sell lower")
                 said = [w for w in words if re.search(rf"\b{re.escape(w)}\b", m.group(0), re.I)]
                 if said and mine not in said:
                     out.append(
@@ -728,13 +730,18 @@ def _other_headline(title: str, view: dict[str, Any], refs: rn.Refs | None) -> s
             continue
         if any(_close(f.expected_value, p, 0.001, 0.01) for p in prices):
             continue  # the share price itself, quoted beside a value
-        if f.metric == "value_per_share" and not _close(f.expected_value, target):
-            if re.search(r"\b(?:bull|bear|base|upside|downside|case|range|low|high)\b", title, re.I):
-                continue  # a scenario or a range is meant to differ from the target
-            return (
-                f"Its title leads with {f.text} ({f.source.replace('Stage 5 valuation ', '').strip('()')}), "
-                f"but the report's price target is {_money(target)}: retitle it or say which is the target"
-            )
+        if f.metric not in ("value_per_share", "price_target"):
+            continue
+        if _close(f.expected_value, target):
+            return ""  # it leads with the target; a value named after it (a cross-check) is labelled
+        if f.metric == "price_target":
+            continue  # a target that differs from the field is the number check's error, not this one
+        if re.search(r"\b(?:bull|bear|base|upside|downside|case|range|low|high)\b", title, re.I):
+            continue  # a scenario or a range is meant to differ from the target
+        return (
+            f"Its title leads with {f.text} ({f.source.replace('Stage 5 valuation ', '').strip('()')}), "
+            f"but the report's price target is {_money(target)}: retitle it or say which is the target"
+        )
     return ""
 
 
