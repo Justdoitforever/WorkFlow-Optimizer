@@ -187,7 +187,7 @@ def test_fixture_files_are_json():
 
 
 def test_balance_check_adds_back_non_controlling_interests() -> None:
-    # CrowdStrike, 2024-07-31 10-Q: assets - liabilities - parent equity = its $37.7M non-controlling interest,
+    # CrowdStrike, 2024-07-31 10-Q: assets - liabilities - parent equity = its $37.7M minority interest,
     # 0.52% of assets: over the 0.5% tolerance unless the interest is added back
     from erw.ingest.xbrl import ReportedFact
 

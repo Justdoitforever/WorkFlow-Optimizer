@@ -329,7 +329,7 @@ BETWEEN_LIABILITIES_AND_EQUITY = (
 
 
 def between_liabilities_and_equity(companyfacts: dict[str, Any] | None) -> dict[str, float]:
-    """Balance date -> non-controlling interests plus temporary equity, as last filed (0 when not reported)."""
+    """Balance date -> non-controlling interests plus temporary equity, as last filed (absent: none)."""
     gaap = (companyfacts or {}).get("facts", {}).get("us-gaap", {})
     out: dict[str, float] = {}
     for concept in BETWEEN_LIABILITIES_AND_EQUITY:

@@ -1493,8 +1493,9 @@ def default_cases(
     from the last reported year to long-run growth (3%): by the final year, or over ten years for a
     high-growth company (``_growth_fade``), keeping the company's own split
     between retention and new business; the cases move the lever by the spread of its own history (fading
-    to half by the last year) and sales and marketing by the general model's margin shift. Sales and marketing
-    % revenue falls with scale toward a mature software level (``sm_leverage``) where the company is above it."""
+    to half by the last year) and sales and marketing by the general model's margin shift. Sales and
+    marketing % revenue falls with scale toward a mature software level (``sm_leverage``) where the company
+    is above it."""
     s = base["saas"]
     periods: list[str] = list(base["periods"])
     n = len(periods)
@@ -1569,8 +1570,8 @@ def default_cases(
             share = _clip((nrr0 - 1) / g0, 0.0, 1.0) if g0 > 0 else 0.5
             vals_by["rev_nrr"] = (
                 [round(1 + share * g + sh, 4) for g, sh in zip(path, shift, strict=True)],
-                f"Last NRR {nrr0:.0%}; existing customers keep their {share:.0%} share of growth as it fades: "
-                f"{fade_txt}",
+                f"Last NRR {nrr0:.0%}; existing customers keep their {share:.0%} share of growth as it "
+                f"fades: {fade_txt}",
                 "Net revenue retention applied to last year's revenue.",
             )
             vals_by["new_customer_pct"] = (
