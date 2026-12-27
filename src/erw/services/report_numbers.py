@@ -424,13 +424,16 @@ def references(inherited: dict[str, Any], view: dict[str, Any] | None = None) ->
                     refs.hist_years.add(y)
     for line_id, ln in hist.lines.items():
         company[line_id] = str(ln.get("label") or "")
+    from erw.engine.saas_model import cap_software_by_year  # late: the checker stays light to import
+
+    cap_software = cap_software_by_year(forecast)  # the SaaS template's FCF deducts it: one definition
     for y in refs.hist_years:
         cfo, capex = (
             refs.series.get("cfo", {}).get("", {}).get(y),
             refs.series.get("capex", {}).get("", {}).get(y),
         )
         if cfo is not None and capex is not None and y not in refs.series.get("fcf", {}).get("", {}):
-            refs.put("fcf", "", y, cfo - abs(capex))
+            refs.put("fcf", "", y, cfo - abs(capex) - cap_software.get(y, 0.0))
         debt = refs.series.get("debt", {}).get("", {}).get(y)
         cash = refs.series.get("cash", {}).get("", {}).get(y)
         if debt is not None and cash is not None:

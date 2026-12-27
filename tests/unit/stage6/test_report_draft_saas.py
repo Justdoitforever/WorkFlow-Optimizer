@@ -162,3 +162,27 @@ def test_cash_and_investments_is_checked_as_cash_plus_securities(crwd: dict[str,
         found = [f for f in rn.scan(text, refs) if f.text.startswith("$")]
         assert [f.metric for f in found] == ["cash_investments"]
         assert (found[0].status != rn.MISMATCH) is ok
+
+
+def test_the_reported_year_fcf_is_the_models_when_software_is_capitalised(crwd: dict[str, Any]) -> None:
+    # CrowdStrike capitalises software: the template's free cash flow deducts it (cash from operations -
+    # capex - capitalised software), and the FCF/SBC exhibit and the drafted sentence used to leave it in
+    # ($1,310m and $214m against the model's $1,241m and $145m), which the number check blocked
+    from erw.exhibits import saas as sx
+
+    cash = crwd[StageId.FORECAST.key]["statements"]["base"]["saas"]["cash"]
+    assert crwd[StageId.FORECAST.key]["schedules"]["base"]["saas"].get("cap_software")  # the case it covers
+    src, _d = _draft(crwd)
+    fs = sx.fcf_sbc(src.data)
+    i = fs["n_hist"] - 1
+    assert fs["pre"][i] == pytest.approx(cash["fcf"][0], abs=0.6)
+    assert fs["after"][i] == pytest.approx(cash["fcf_less_sbc"][0], abs=0.6)
+    # the drafted sentence (report_draft/saas.py) built from those figures passes the number check
+    pre, after = fs["pre"][i], fs["after"][i]
+    text = (
+        f"In {fs['periods'][i]} free cash flow was ${pre:,.0f}m and free cash flow after SBC ${after:,.0f}m, "
+        f"less stock-based compensation of ${pre - after:,.0f}m."
+    )
+    found = [f for f in rn.scan(text, rn.references(crwd)) if f.text.startswith("$")]
+    assert [f.metric for f in found] == ["fcf", "fcf_less_sbc", "sbc"]
+    assert all(f.status != rn.MISMATCH for f in found), [(f.text, f.expected_value) for f in found]

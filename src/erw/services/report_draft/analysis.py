@@ -151,10 +151,7 @@ def fin(src: Sources) -> Fin:
     hist["gross_margin"] = [_div(g, r) for g, r in zip(hist["gross_profit"], rev, strict=False)]
     hist["op_margin"] = [_div(o, r) for o, r in zip(hist["operating_income"], rev, strict=False)]
     hist["net_margin"] = [_div(n, r) for n, r in zip(hist["net_income"], rev, strict=False)]
-    hist["fcf"] = [
-        c - abs(x) if c is not None and x is not None else None
-        for c, x in zip(hist["cfo"], hist["capex"], strict=False)
-    ]
+    hist["fcf"] = [_num(v) for v in d.reported_fcf()]  # less capitalised software where the model deducts it
     eq = hist["equity"]
     roe: list[float | None] = [None]
     roe += [

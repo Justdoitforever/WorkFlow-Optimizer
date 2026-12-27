@@ -108,6 +108,20 @@ def _fy(end: str) -> str:
     return f"FY{end[:4]}"
 
 
+def cap_software_by_year(forecast: dict[str, Any] | None) -> dict[int, float]:
+    """The capitalised software the SaaS template deducts from free cash flow, by fiscal year ({2026: 68.7}),
+    from an approved Stage 4 payload; {} for any other model. Free cash flow in the reported years is then
+    cash from operations - capex - capitalised software, the template's (and the company's) definition."""
+    facts = (((forecast or {}).get("schedules") or {}).get("base") or {}).get("saas")
+    hist = ((facts.get("cap_software") or {}).get("history") or {}) if isinstance(facts, dict) else {}
+    out: dict[int, float] = {}
+    for label, v in hist.items():
+        m = re.match(r"FY(\d{4})$", str(label))
+        if m and isinstance(v, (int, float)) and not isinstance(v, bool):
+            out[int(m.group(1))] = abs(float(v))
+    return out
+
+
 # ------------------------------------------------------------------ the company's facts
 def _concept(item: str) -> str:
     """'co.income.us-gaap.sellingandmarketingexpense' -> 'sellingandmarketingexpense'."""
@@ -1884,6 +1898,7 @@ __all__ = [
     "SPECS",
     "TEMPLATE",
     "apply_current_year",
+    "cap_software_by_year",
     "base_fields",
     "calibrate_current_year",
     "build",

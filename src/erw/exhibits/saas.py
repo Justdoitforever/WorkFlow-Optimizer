@@ -639,12 +639,12 @@ def _mb_build(d: ReportData, o: dict[str, Any]) -> Any:
 
 # ------------------------------------------------------------------ FCF and FCF - SBC
 def fcf_sbc(d: ReportData) -> dict[str, Any]:
-    """{periods, pre, after, n_hist}: FCF before SBC and FCF less SBC, reported (operating cash flow - capex,
-    less SBC) then our base case (unlevered FCF, with SBC added back for the 'before' bar)."""
-    cfo, capex, sbc = d.annual("cfo"), d.annual("capex"), d.annual("sbc")
-    pre_h = [
-        c - abs(x) if c is not None and x is not None else None for c, x in zip(cfo, capex, strict=False)
-    ]
+    """{periods, pre, after, n_hist}: FCF before SBC and FCF less SBC, reported (operating cash flow - capex
+    - capitalised software, less SBC) then our base case (unlevered FCF, with SBC added back for the 'before'
+    bar). Capitalised software is deducted in the reported years as the SaaS template does, so the reported
+    year's figures are the model's (one definition of free cash flow, as the company's own)."""
+    sbc = d.annual("sbc")
+    pre_h = d.reported_fcf()
     aft_h = [p - s if p is not None and s is not None else None for p, s in zip(pre_h, sbc, strict=False)]
     keep = [i for i, (a, b) in enumerate(zip(pre_h, aft_h, strict=False)) if a is not None and b is not None]
     labels = [d.hist_labels[i] for i in keep]

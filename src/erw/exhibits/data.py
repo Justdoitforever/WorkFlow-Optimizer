@@ -105,6 +105,22 @@ class ReportData:
     def annual(self, item: str) -> list[float | None]:
         return [self.hist.flow(item, e) for e in self.fy_ends]
 
+    def reported_fcf(self) -> list[float | None]:
+        """Free cash flow in the reported years: cash from operations - capex, less the capitalised software
+        the SaaS template deducts (so a software company's reported FCF is the model's, one definition)."""
+        from erw.engine.saas_model import cap_software_by_year  # late: keeps the exhibits import light
+
+        cap = cap_software_by_year(self.forecast)
+        return [
+            c - abs(x) - cap.get(int(str(e)[:4]), 0.0) if c is not None and x is not None else None
+            for c, x, e in zip(self.annual("cfo"), self.annual("capex"), self.fy_ends, strict=False)
+        ]
+
+    def capitalises_software(self) -> bool:
+        from erw.engine.saas_model import cap_software_by_year
+
+        return bool(cap_software_by_year(self.forecast))
+
     def year_end(self, item: str) -> list[float | None]:
         return [self.hist.stock(item, e) for e in self.fy_ends]
 

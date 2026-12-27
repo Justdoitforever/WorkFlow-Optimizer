@@ -302,8 +302,8 @@ def _fcf_applies(d: ReportData) -> str | None:
 
 
 def _fcf_build(d: ReportData, o: dict[str, Any]) -> Built:
-    cfo, capex, ni = d.annual("cfo"), d.annual("capex"), d.annual("net_income")
-    fcf = [c - abs(x) if c is not None and x is not None else None for c, x in zip(cfo, capex, strict=False)]
+    ni = d.annual("net_income")
+    fcf = d.reported_fcf()
     conv = ratio(fcf, ni)
     labels = d.hist_labels
     div, unit = S.money_axis(_ok(fcf))
@@ -607,12 +607,8 @@ def _kfin_build(d: ReportData, o: dict[str, Any]) -> Built:
         )
         rows += _bank_rows(d, nh, len(labels) - nh)
     elif d.has("cfo") and d.has("capex"):
-        fcf_h = [
-            (d.annual("cfo")[i] or 0) - abs(d.annual("capex")[i] or 0)
-            if d.annual("cfo")[i] is not None
-            else None
-            for i in hist_idx
-        ]
+        rep = d.reported_fcf()
+        fcf_h = [rep[i] for i in hist_idx]
         fcf_f = d.fc_line("unlevered_fcf")[:3]
         fcf = fcf_h + (fcf_f or [None] * (len(labels) - nh))
         rows.append((f"Free cash flow ({unit})", [f"{v / div:,.1f}" if v is not None else "-" for v in fcf]))
@@ -624,7 +620,9 @@ def _kfin_build(d: ReportData, o: dict[str, Any]) -> Built:
         if len(growth) > nh and growth[nh] is not None:
             text += f", {pct(growth[nh], 1, sign=True)} forecast for {labels[nh]}"
     note = (
-        "Free cash flow: reported operating cash flow less capex; estimates are unlevered FCF."
+        "Free cash flow: reported operating cash flow less capex"
+        + (" and capitalised software" if d.capitalises_software() else "")
+        + "; estimates are unlevered FCF."
         if any(r[0].startswith("Free cash flow") for r in rows)
         else ""
     )
