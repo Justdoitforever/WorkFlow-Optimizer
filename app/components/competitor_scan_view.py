@@ -1,0 +1,115 @@
+"""Competitors management names on five years of earnings calls (erw.services.competitor_scan), under
+Stage 2: the years covered and the gaps, then each competitor with who named it, how often, when, and
+the latest quote. Read from the cache: no network, no model. Nothing here writes to a stage: the names
+reach the peer set as proposals when the analyst presses "Suggest from sources"."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import dash_bootstrap_components as dbc
+from dash import html
+
+MAX_ROWS = 12
+TREND = {"new": ("New", "info"), "dropped": ("No longer named", "secondary")}
+
+
+def _years(entry: dict[str, Any], first: int, last: int) -> html.Span:
+    """Calls per year, oldest first: "·" for a year it was not named."""
+    by = entry.get("by_year") or {}
+    cells = []
+    for y in range(first, last + 1):
+        n = int(by.get(str(y)) or 0)
+        cells.append(
+            html.Span(str(n) if n else "·", title=f"{y}: named on {n} call document(s)", className="me-2")
+        )
+    return html.Span(cells, className="erw-mono")
+
+
+def _row(entry: dict[str, Any], first: int, last: int) -> html.Tr:
+    q = (entry.get("quotes") or [{}])[0]
+    who = "management" if entry.get("management_calls") else "analysts only"
+    trend = TREND.get(str(entry.get("trend") or ""))
+    name: list[Any] = [html.Strong(entry.get("name") or "")]
+    name.append(
+        html.Span(f" {entry['ticker']}", className="erw-muted")
+        if entry.get("ticker")
+        else dbc.Badge(
+            "Private or not SEC-listed: no multiples", color="light", text_color="dark", className="ms-1"
+        )
+    )
+    if trend:
+        name.append(dbc.Badge(trend[0], color=trend[1], className="ms-1"))
+    speaker = q.get("speaker") or ""
+    quote = html.Div(
+        [
+            html.Span(f"{q.get('date', '')} · {speaker + ' · ' if speaker else ''}", className="erw-muted"),
+            f"“{q.get('quote', '')}”",
+        ],
+        className="small",
+    )
+    return html.Tr(
+        [
+            html.Td(name),
+            html.Td(f"{entry.get('calls', 0)} ({who})"),
+            html.Td(_years(entry, first, last)),
+            html.Td(quote),
+        ]
+    )
+
+
+def card(shown: dict[str, Any] | None) -> Any:
+    """The card; "" when the company has never been scanned and no scan is running."""
+    if not shown:
+        return ""
+    res, st = shown.get("result"), shown.get("state") or {}
+    title = html.Div(
+        [html.I(className="bi bi-people"), "Competitors named on earnings calls, last five years"],
+        className="erw-card-title mt-3",
+    )
+    if res is None:
+        msg = st.get("msg") or "The scan has not run yet."
+        return html.Div([title, html.Div(msg, className="erw-muted")])
+    first, last = int(res.get("first_year") or 0), int(res.get("last_year") or 0)
+    body: list[Any] = [
+        title,
+        html.Div((res.get("coverage") or {}).get("summary") or "", className="small"),
+    ]
+    rows = (res.get("competitors") or [])[:MAX_ROWS]
+    if rows:
+        head = html.Thead(
+            html.Tr(
+                [
+                    html.Th("Competitor"),
+                    html.Th("Calls"),
+                    html.Th(f"By year, {first} to {last}"),
+                    html.Th("Strongest quote"),
+                ]
+            )
+        )
+        body.append(
+            dbc.Table([head, html.Tbody([_row(e, first, last) for e in rows])], size="sm", className="mt-2")
+        )
+        body.append(
+            html.Div(
+                "Management's mentions rank first, then by how often and how recently each is named; "
+                "an analyst's "
+                "question counts for less. Press Suggest from sources (peer set) to propose them as peers.",
+                className="erw-muted small",
+            )
+        )
+    for note in res.get("notes") or []:
+        body.append(html.Div(note, className="erw-muted small"))
+    if st.get("status") == "working":
+        body.append(
+            html.Div(
+                [dbc.Spinner(size="sm", spinner_class_name="me-2"), st.get("msg", "")], className="small"
+            )
+        )
+    elif st.get("status") == "failed":
+        body.append(html.Div(st.get("msg", ""), className="erw-text-negative small"))
+    body.append(html.Div(f"Scanned {str(res.get('scanned_at') or '')[:10]}.", className="erw-muted small"))
+    return html.Div(body)
+
+
+__all__ = ["card"]

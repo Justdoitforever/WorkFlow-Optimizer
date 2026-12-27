@@ -579,8 +579,23 @@ def industry(c: Ctx) -> Writer:
         mgmt = [nm(p) for p in peers if str(p.get("tier")) == "management"]
         brokers = [p for p in peers if str(p.get("tier")) in ("analyst", "document")]
         rest = [nm(p) for p in peers if str(p.get("tier")) not in ("management", "analyst", "document")]
-        if mgmt:
-            w.say(f"In its 10-K, management names {join_names(mgmt)} among its competitors", FACT, c.r(2))
+        in_10k, on_calls = _management_named(peers)
+        if in_10k:
+            w.say(
+                f"In its 10-K, management names {join_names([nm(p) for p in in_10k])} among its competitors",
+                FACT,
+                c.r(2),
+            )
+        if on_calls:
+            latest = max(on_calls, key=lambda x: x[1].get("published") or "")
+            q = latest[1]
+            said = short_quote(str(q.get("quote") or ""), 30)
+            w.say(
+                f"On its earnings calls, management names {join_names([nm(p) for p, _ in on_calls])} as "
+                f"competitors; most recently, on {q.get('published')}: “{said}”",
+                FACT,
+                c.r(2),
+            )
         if brokers:
             who = sorted({str(n).split(" (")[0] for p in brokers for n in p.get("named_by") or []})
             w.say(
@@ -675,6 +690,30 @@ def _market_size(src: Sources) -> tuple[str, str, str] | None:
                         f"{rec.get('doc_id')} p.{no}",
                     )
     return None
+
+
+_CALL_SOURCES = ("earnings_call", "8-K", "company_presentation", "conference_transcript")
+
+
+def _management_named(
+    peers: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[tuple[dict[str, Any], dict[str, Any]]]]:
+    """Management-named peers split by where management names them: the 10-K, or its calls (with the
+    newest call quote). A peer named in both is in both."""
+    in_10k, on_calls = [], []
+    for p in peers:
+        if str(p.get("tier")) != "management":
+            continue
+        srcs = [x for x in p.get("sources") or [] if isinstance(x, dict)]
+        if any(str(x.get("source_type")) in ("10-K", "10-Q", "20-F", "40-F") for x in srcs):
+            in_10k.append(p)
+        calls = [x for x in srcs if str(x.get("source_type")) in _CALL_SOURCES and x.get("quote")]
+        calls = [x for x in calls if "analyst question" not in str(x.get("locator") or "").lower()]
+        if calls:
+            on_calls.append((p, max(calls, key=lambda x: str(x.get("published") or ""))))
+        elif not any(str(x.get("source_type")) in ("10-K", "10-Q", "20-F", "40-F") for x in srcs):
+            in_10k.append(p)  # hand-labelled or older peers with no source to tell: as before
+    return in_10k, on_calls
 
 
 def _competition(src: Sources) -> str:

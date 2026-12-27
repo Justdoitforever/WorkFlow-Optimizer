@@ -300,6 +300,35 @@ def add_comp_tables(
                     hit.sources.append((weight, doc_peer_source(doc, page, quote, "valuation_comp")))
 
 
+def add_call_scan(hits: dict[str, Named], scan: dict[str, Any], c: Corpus, own: AbstractSet[str]) -> set[str]:
+    """Competitors named on five years of earnings calls (:mod:`erw.services.competitor_scan`): each
+    quote is a management source (an analyst's question counts as an analyst source), with the call date
+    and the speaker. Returns the keys the scan names."""
+    from erw.services import competitor_scan as cs
+
+    keys: set[str] = set()
+    for e in scan.get("competitors") or []:
+        ticker = str(e.get("ticker") or "").upper()
+        if (c.cik and e.get("cik") == c.cik) or (ticker and ticker in own):
+            continue
+        comp = pm.Company(ticker, str(e.get("name") or ""), str(e.get("cik") or ""), "scan")
+        hit = hits.setdefault(comp.key, Named(comp, seen=len(hits)))
+        hit.relations.add("competitor")
+        keys.add(comp.key)
+        for q in e.get("quotes") or []:
+            w = float(q.get("weight") or 0.5) * cs.STAGE2_WEIGHT
+            label = cs.call_label(q)
+            if q.get("who") == "analyst":
+                if w >= hit.analysts.get(label, (0.0, ""))[0]:
+                    hit.analysts[label] = (w, str(q.get("date") or ""))
+            else:
+                hit.management[label] = max(hit.management.get(label, 0.0), w)
+            ref = cs.source_ref(q)
+            if not any(s.quote == ref.quote for _w, s in hit.sources):
+                hit.sources.append((w, ref))
+    return keys
+
+
 def _peer_key(p: dict[str, Any]) -> str:
     ticker = str(p.get("ticker") or "").strip().upper()
     return ticker or "name:" + str(p.get("name") or "").strip().lower()
@@ -347,8 +376,12 @@ def suggest_peers(
     existing: list[dict[str, Any]] | None = None,
     notes: list[str] | None = None,
     more_packs: tuple[Pack, ...] = (),
+    call_scan: dict[str, Any] | None = None,
 ) -> list[Proposal]:
     """Peer suggestions in priority order: named by management, named by analysts, then the pack.
+
+    ``call_scan`` is the cached five-year earnings-call competitor scan for the company, when there is
+    one: the competitors management names on its calls join the management tier with their quotes.
 
     ``existing`` is the peer set already in the stage output. A peer there is not suggested again,
     unless it came from the pack only and a source now names it: then the suggestion carries that
@@ -372,6 +405,12 @@ def suggest_peers(
             own_terms=pm.own_vocabulary(c.parts.get("business", "")),
         )
         add_comp_tables(hits, c, book, common, own)
+    scanned: dict[str, dict[str, Any]] = {}
+    if call_scan:
+        add_call_scan(hits, call_scan, c, own)
+        for e in call_scan.get("competitors") or []:
+            comp = pm.Company(str(e.get("ticker") or "").upper(), str(e.get("name") or ""))
+            scanned[comp.key] = e
     order = pm.ranked(hits)
     out: list[Proposal] = []
     for h in order:
@@ -379,11 +418,16 @@ def suggest_peers(
         if (key in have_keys and key not in pack_only) or len(out) >= MAX_PEERS:
             continue
         sources = h.refs()
+        why = pm.reason(h)
+        if key in scanned:
+            from erw.services.competitor_scan import reason_tail
+
+            why = f"{why} {reason_tail(scanned[key])}"
         peer = Peer(
             ticker=h.company.ticker,
             name=h.company.name,
             origin="suggested",
-            reason=pm.reason(h),
+            reason=why,
             sources=sources,
             tier=h.tier,
             named_by=pm.named_by(h),
@@ -433,6 +477,10 @@ def suggest_peers(
                 "Suggest from sources again once the list can be read."
             )
         notes += peer_notes(c, order, generic, existing)
+        if call_scan is not None:
+            from erw.services.competitor_scan import stage2_notes
+
+            notes += stage2_notes(call_scan)
         named = sum(1 for p in out if p.proposed_value.get("tier") != "pack")
         if len(order) > named + sum(1 for h in order if h.company.key in have_keys):
             notes.append(f"The sources name {len(order)} companies; the first {MAX_PEERS} are suggested.")
@@ -729,6 +777,16 @@ class ResearchAgent:
             "external_factors": _names(payload, "external_factors", "factor"),
             "internal_factors": _names(payload, "internal_factors", "factor"),
         }
+        call_scan: dict[str, Any] | None = None
+        try:  # the five-year earnings-call competitor scan, when it has run (no network here)
+            from erw.services import competitor_scan
+
+            ticker = next((t for t in c.tickers if t), "") if competitor_scan.enabled() else ""
+            call_scan = competitor_scan.cached(ticker) if ticker else None
+            if call_scan is None and ticker:
+                notes += competitor_scan.stage2_notes(None, competitor_scan.state(ticker))
+        except Exception:  # noqa: BLE001 - the scan is optional
+            call_scan = None
         fit = (payload.get("industry_fit") or {}).get("modules") or []
         fit_packs = [pack_by_id(str(m.get("module_id") or "")) for m in fit if isinstance(m, dict)]
         more = tuple(dict.fromkeys(p for p in fit_packs if p.pack_id != pack.pack_id and p.sample_peers))
@@ -740,6 +798,7 @@ class ResearchAgent:
             existing=payload.get("peers") or [],
             notes=notes,
             more_packs=more,
+            call_scan=call_scan,
         )
         props += suggest_items(c, pack, have)
         props += suggest_from_research(c, pack, have, notes)

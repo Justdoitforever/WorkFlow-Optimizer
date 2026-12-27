@@ -273,6 +273,12 @@ def _kind(s: str, doc_type: str) -> tuple[str, str]:
     return FACT, ""
 
 
+def kind(s: str, doc_type: str = "") -> tuple[str, str]:
+    """(kind, why) for one sentence: fact | guidance | forecast | opinion | question | table_row |
+    boilerplate, and the reason when it is not prose. Says nothing about which company it is about."""
+    return _kind(s, doc_type)
+
+
 def prose(s: str, doc_type: str = "") -> bool:
     """A statement a reader may cite (a fact, guidance, forecast or opinion): not a question, a table's
     numbers, page furniture, disclosure or survey wording, or a biography. Says nothing about which

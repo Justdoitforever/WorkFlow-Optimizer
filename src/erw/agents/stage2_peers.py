@@ -240,7 +240,12 @@ def related_party(sentence: str, cand: str, span: int = 60) -> bool:
     if i < 0:
         return False
     before = sentence[max(0, i - span) : i]
-    return bool(PARTNER.search(before)) and not _RIVAL.search(before)
+    partners = list(PARTNER.finditer(before))
+    if not partners:
+        return False
+    # a remark about competition earlier in the clause ("we compete for talent, and we partner with X")
+    # does not make the partner a rival; one between the partner wording and the name does
+    return not any(r.start() > partners[-1].start() for r in _RIVAL.finditer(before))
 
 
 # ------------------------------------------------------------------ SEC's list of listed companies
@@ -626,6 +631,80 @@ def trim_quote(text: str, name: str, lead: int = 220, size: int = 480) -> str:
 TICKER_USE = r"\(\s*(?:[A-Za-z]+:\s*)?{t}\s*\)|\b{t}\s+(?:US|UW|UN|UQ)\b|\b(?:NYSE|NASDAQ|Nasdaq)\s*:\s*{t}\b"
 
 
+@dataclass
+class Resolver:
+    """Turns a passage's mentions into companies, with every guard the peer set needs: never the run
+    company itself, never a supplier, customer, partner or acquisition, never the note's own broker, a
+    bare ticker only where the text uses it as one, and an unlisted name only when it is plainly listed
+    as a competitor and SEC's list (authoritative) does not hold it. Shared by :func:`collect` and the
+    earnings-call competitor scan (:mod:`erw.services.competitor_scan`)."""
+
+    book: TickerBook | SearchBook
+    own_cik: str = ""
+    own_tickers: AbstractSet[str] = frozenset()
+    own_names: AbstractSet[str] = frozenset()
+    common: AbstractSet[str] = frozenset()
+    own_terms: AbstractSet[str] = frozenset()
+    cache: dict[tuple[str, bool], Company | None] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        names = sorted(set(self.own_names) | set(self.own_tickers))
+        self.company_re = (
+            re.compile("|".join(rf"\b{re.escape(n)}\b" for n in names if n), re.I) if names else None
+        )
+
+    def is_self(self, name: str, comp: Company | None) -> bool:
+        if comp and (comp.cik and comp.cik == self.own_cik or comp.ticker in self.own_tickers):
+            return True
+        low = name.lower()
+        return any(low == n or low.split()[0] == n for n in self.own_names)
+
+    def companies(
+        self, p: Passage, found: list[Mention] | None = None, unlisted_ok: bool = True
+    ) -> list[tuple[Mention, Company]]:
+        """The companies ``p`` names (``found``: its mentions, :func:`mentions` when not given)."""
+        if p.needs_company and not (self.company_re and self.company_re.search(p.text)):
+            return []
+        found = mentions(p) if found is None else found
+        if not found:
+            return []
+        resolved: dict[str, Company | None] = {}
+        for m in found:
+            ticker_ok = m.enumerated or bool(
+                re.search(TICKER_USE.format(t=re.escape(m.name)), p.text) if m.name.isupper() else None
+            )
+            key = (m.name, ticker_ok)
+            if key not in self.cache:
+                self.cache[key] = self.book.find(m.name, self.common, ticker_ok)
+            comp = self.cache[key]
+            if comp and comp.how in ("first_word", "search") and m.name.lower() in self.own_terms:
+                comp = None  # the company's own product that happens to share a listed company's name
+            resolved[m.name] = comp
+        out: list[tuple[Mention, Company]] = []
+        for m in found:
+            comp = resolved[m.name]
+            if self.is_self(m.name, comp) or related_party(p.text, m.name):
+                continue
+            if any(m.name.lower().startswith(x) for x in p.ignore):
+                continue
+            if comp is None:
+                listed_sibling = any(
+                    (c := resolved.get(s)) is not None and c.ticker and not self.is_self(s, c)
+                    for s in m.siblings
+                )
+                if not unlisted_ok or m.relation != "competitor" or not (m.enumerated or listed_sibling):
+                    continue
+                if not getattr(self.book, "authoritative", True):
+                    continue  # without SEC's list "not found" does not mean "not listed"
+                if not plausible_unlisted(m.name, self.common, self.own_terms):
+                    continue
+                comp = Company("", m.name, "", "unlisted")
+            if not comp.ticker and m.relation != "competitor":
+                continue
+            out.append((m, comp))
+        return out
+
+
 def collect(
     passages: Iterable[Passage],
     book: TickerBook | SearchBook | None,
@@ -640,56 +719,9 @@ def collect(
     if book is None:
         return {}
     hits: dict[str, Named] = {}
-    cache: dict[tuple[str, bool], Company | None] = {}
-    company_re = (
-        re.compile("|".join(rf"\b{re.escape(n)}\b" for n in sorted(own_names | own_tickers) if n), re.I)
-        if own_names or own_tickers
-        else None
-    )
-
-    def is_self(name: str, comp: Company | None) -> bool:
-        if comp and (comp.cik and comp.cik == own_cik or comp.ticker in own_tickers):
-            return True
-        low = name.lower()
-        return any(low == n or low.split()[0] == n for n in own_names)
-
+    resolver = Resolver(book, own_cik, own_tickers, own_names, common, own_terms)
     for p in passages:
-        if p.needs_company and not (company_re and company_re.search(p.text)):
-            continue
-        found = mentions(p)
-        if not found:
-            continue
-        resolved: dict[str, Company | None] = {}
-        for m in found:
-            ticker_ok = m.enumerated or bool(
-                re.search(TICKER_USE.format(t=re.escape(m.name)), p.text) if m.name.isupper() else None
-            )
-            key = (m.name, ticker_ok)
-            if key not in cache:
-                cache[key] = book.find(m.name, common, ticker_ok)
-            comp = cache[key]
-            if comp and comp.how in ("first_word", "search") and m.name.lower() in own_terms:
-                comp = None  # the company's own product that happens to share a listed company's name
-            resolved[m.name] = comp
-        for m in found:
-            comp = resolved[m.name]
-            if is_self(m.name, comp) or related_party(p.text, m.name):
-                continue
-            if any(m.name.lower().startswith(x) for x in p.ignore):
-                continue
-            if comp is None:
-                listed_sibling = any(
-                    (c := resolved.get(s)) is not None and c.ticker and not is_self(s, c) for s in m.siblings
-                )
-                if m.relation != "competitor" or not (m.enumerated or listed_sibling):
-                    continue
-                if not getattr(book, "authoritative", True):
-                    continue  # without SEC's list "not found" does not mean "not listed"
-                if not plausible_unlisted(m.name, common, own_terms):
-                    continue
-                comp = Company("", m.name, "", "unlisted")
-            if not comp.ticker and m.relation != "competitor":
-                continue
+        for m, comp in resolver.companies(p):
             hit = hits.setdefault(comp.key, Named(comp, seen=len(hits)))
             hit.relations.add(m.relation)
             weight = p.weight * (1.0 if m.enumerated or p.section else 0.7)
@@ -849,6 +881,7 @@ __all__ = [
     "Mention",
     "Named",
     "Passage",
+    "Resolver",
     "SearchBook",
     "TickerBook",
     "book_for",

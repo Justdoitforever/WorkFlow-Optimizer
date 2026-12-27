@@ -21,11 +21,12 @@ import dash_bootstrap_components as dbc
 from dash import MATCH, Input, Output, State, callback_context, dcc, html, no_update
 from dash.exceptions import PreventUpdate
 
+from app.components import competitor_scan_view
 from app.components import sentiment_view as sv
 from app.components.stage_panel import gate_view, pid, proposals_view
 from app.services import session_factory, workflow
 from erw.domain.models import StageId
-from erw.services import WorkflowError, call_auto
+from erw.services import WorkflowError, call_auto, competitor_scan
 
 STAGES_SHOWN = (StageId.BUSINESS, StageId.HISTORY, StageId.FORECAST, StageId.VIEW)
 POLL_MS = 3000
@@ -360,11 +361,19 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             st = call_auto.ensure(run_id, session_factory())
         except Exception as exc:  # noqa: BLE001 - the page works without it
             return f"Earnings call analysis could not start: {exc}", True, no_update
+        try:  # the five-year competitor scan runs beside it (EDGAR and uploads only, no model)
+            sc = competitor_scan.ensure(run_id, session_factory())
+        except Exception:  # noqa: BLE001 - the page works without it
+            sc = {"status": "none", "version": 0}
+        scanning = sc.get("status") == "working"
         working = st.get("status") == "working"
-        mark = {"run": run_id, "version": st.get("version", 0)}
+        mark = {"run": run_id, "version": st.get("version", 0), "scan": sc.get("version", 0)}
         # the cards are redrawn only when a job has finished (or another run is opened), not on every poll
-        data = mark if not working and mark != sent else no_update
-        return status_text(st), not working, data
+        data = mark if not (working or scanning) and mark != sent else no_update
+        text = status_text(st)
+        if scanning:
+            text = [html.Div(text), html.Div(status_text(sc), className="small")]
+        return text, not (working or scanning), data
 
     @app.callback(
         Output(pid("call-tone", MATCH), "children"),
@@ -381,7 +390,11 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         if shown_run != run_id or not enabled():
             raise PreventUpdate
         try:
-            return strip_view(stage, call_auto.view(session_factory(), run_id))
+            tone = strip_view(stage, call_auto.view(session_factory(), run_id))
+            if stage != StageId.BUSINESS:
+                return tone
+            rivals = competitor_scan_view.card(competitor_scan.view_for_run(run_id, session_factory()))
+            return [*(tone if isinstance(tone, list) else [tone]), rivals]
         except Exception as exc:  # noqa: BLE001 - never break the stage page
             return html.Div(f"Earnings call tone could not be shown: {exc}", className="erw-muted")
 

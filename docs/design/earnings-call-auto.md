@@ -68,3 +68,35 @@ opening) is skipped; exhibits over 1.5 MB (financial supplements) and slide text
 FinBERT scores the tone of each sentence's wording. It does not check facts, does not know whether a
 result beat expectations, and can read cautious phrasing as negative. A press release is written to
 sound positive, so its tone is best read against the same company's earlier releases, not as a level.
+
+## Competitors named on calls, five years back
+
+Code: `erw/ingest/call_history.py` (EDGAR, five years), `erw/services/competitor_scan.py` (gather, extract,
+score, cache, background job), `app/components/competitor_scan_view.py` (card under Stage 2).
+
+- **Sources**: every transcript the analyst uploaded (earnings calls, conference and investor-day
+  transcripts, company presentations), then SEC EDGAR back five years: results 8-Ks (Item 2.02), and
+  Item 7.01 8-Ks and Form 425s that carry a transcript or prepared remarks. EDGAR's `submissions` file
+  lists about 1,000 filings, so its older pages are read too (JPM's runs out in under a year). No
+  transcript website and no paid API is used; years with no call text are stated as gaps.
+- **What counts**: a company named after a competition cue ("compete with", "versus", "share from",
+  "displacing", "win rates against", "takeouts of", "replacing") or in a sentence about competition,
+  resolved with the peer reader's guards (`stage2_peers.Resolver`). Table rows and boilerplate are left
+  out (`doc_screen.kind`). People who speak or are quoted are never companies; a name the call uses three
+  times or more outside talk of competition (the company's own product) counts only after an explicit cue;
+  a cue word inside a title ("Marvel Rivals") is not a cue. "Q -" / "A -" speaker labels are read as
+  analyst and management.
+- **Score**: per call, the strongest mention (management 1.0, the company's written text 0.8, an analyst's
+  question 0.35; implicit context 0.6), halving every two years of age, summed over calls. Management-named
+  first. Trend: "new" (first named in the last two years of a longer window), "dropped" (not in the last two).
+- **Where it goes**: Stage 2's Suggest from sources reads the cached scan: management-named competitors join
+  the management tier with quote, call date and speaker; private ones have no ticker (no multiples). Stage
+  5 comps take Stage 2's peers as before; Stage 6's competition paragraph says which competitors management
+  names on its calls, with the latest quote and date.
+- **Switches**: `ERW_CALL_SCAN=0` turns off the background scan and the agent's reading of the cache
+  (`tests/conftest.py` sets it). Rebuilt when older than 7 days or when a transcript is added.
+- **Measured (2026-12-27, real EDGAR)**: ADBE, CRWD, JPM and COST furnish press releases, not calls, for
+  most years (NVDA furnishes CFO commentary). With the two uploaded ADBE transcripts and two EDGAR Form 425
+  transcripts (Adobe 2022, CrowdStrike 2026), management names no competitor company: Adobe calls Microsoft
+  and Google partners, CrowdStrike says "a competitor" and is acquiring Zscaler. Coverage of five years of
+  calls needs the transcripts uploaded, or a paid transcript source the owner approves.

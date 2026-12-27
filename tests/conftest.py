@@ -149,3 +149,10 @@ def _no_peer_downloads(monkeypatch):
     """Tests never load peers' financials from SEC EDGAR in the background (erw.services.peer_data);
     tests of the loader turn it on with a stubbed client."""
     monkeypatch.setenv("ERW_PEER_FETCH", "0")
+
+
+@pytest.fixture(autouse=True)
+def _no_cached_call_scan(monkeypatch):
+    """The Stage 2 agent never reads this computer's cached earnings-call competitor scans, and opening a
+    run starts no scan (erw.services.competitor_scan). Tests of the scan pass ``cache_base`` and call it."""
+    monkeypatch.setenv("ERW_CALL_SCAN", "0")
