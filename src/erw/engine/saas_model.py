@@ -984,27 +984,36 @@ def apply_current_year(
     for r in rows:
         by.setdefault(r["case"], {})[r["driver"]] = dict(r.get("values") or {})
     out = [dict(r) for r in rows]
+    got_by: dict[str, tuple[str, float]] = {}
     for case, est in estimates.items():
         total = _f(est.get("total"))
         if total is None or case not in by:
             continue
         got = calibrate_current_year(base, by[case], total)
-        if got is None:
-            continue
-        key, value = got
+        if got is not None:
+            got_by[case] = got
+    for case, (key, value) in got_by.items():
+        est = estimates[case]
+        # later years of a ratio (ARR conversion, cRPO coverage) take the level the year to date shows for the
+        # base case, in every case: how much ARR turns into revenue is the company's, not the scenario's (a
+        # downside with less ARR would otherwise keep converting more of it), and growth holds in year 2
+        base_got = got_by.get("base")
+        later = base_got[1] if base_got is not None and base_got[0] == key else value
         for r in out:
             if r["case"] == case and r["driver"] == key:
                 vals = dict(r["values"])
                 old = vals.get(periods[0])
                 vals[periods[0]] = value
                 if key in RATIO_DRIVERS and old is not None:
-                    # a ratio (ARR conversion, cRPO coverage) keeps the level the year to date shows in the
-                    # later years still at the flat default, so growth does not dip in the second year
                     for p in periods[1:]:
                         if vals.get(p) is not None and abs(float(vals[p]) - float(old)) < 1e-9:
-                            vals[p] = value
+                            vals[p] = later
                 r["values"] = vals
                 r["method"] = f"{driver_tree.CURRENT_METHOD}: {est.get('method') or ''}".strip()
+                if not str(r.get("outlier_justification") or "").strip():
+                    r["outlier_justification"] = (
+                        f"{periods[0]} is set by the quarters reported so far ({est.get('method') or ''})."
+                    )
     return out
 
 
@@ -1538,6 +1547,7 @@ def default_cases(
             "downside": f"Downside: {lv_label} {note}; sales and marketing {-m_shift:+.0%} of revenue.",
         }[case]
         vals_by: dict[str, tuple[list[float], str, str]] = {}
+        justify: dict[str, str] = {}
         # ---- the revenue build
         g_hist = rates.get("arr_growth") if mode == "arr" else rates.get("line_growth")
         g0 = (
@@ -1694,6 +1704,9 @@ def default_cases(
                 if lev is not None:
                     path_sm, m, why = lev
                     vals_by[drv] = ([round(max(x - m_shift, 0.0), 4) for x in path_sm], m, why)
+                    # a path below the company's own range by design: the reason goes with it, so the
+                    # outlier check shows it instead of blocking approval on a default the template chose
+                    justify[drv] = f"{m}. {why}"
                     continue
                 v, m = _flat_rate(drv, rates, fb, lo, hi, key)
                 if drv == "sm_pct":
@@ -1725,7 +1738,7 @@ def default_cases(
                         "method": method,
                         "evidence_ids": [],
                         "is_outlier": False,
-                        "outlier_justification": "",
+                        "outlier_justification": justify.get(drv, ""),
                     }
                 )
                 continue

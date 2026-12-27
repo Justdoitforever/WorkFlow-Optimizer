@@ -443,6 +443,20 @@ def test_the_current_year_sets_the_first_year_from_the_reported_quarters(models:
     assert all(v == pytest.approx(conv[0]) for v in conv)  # the ratio holds: no second-year dip in growth
     growth = new["statements"]["base"]["saas"]["cash"]["revenue_growth"]
     assert growth[2] > growth[3] - 0.01
+    # later years of every case convert ARR at the base case's level: less ARR, less revenue
+    for case in ("upside", "downside"):
+        r = next(a for a in new["assumptions"] if a["driver"] == "arr_conversion" and a["case"] == case)
+        later = list(r["values"].values())[1:]
+        assert all(v == pytest.approx(conv[0]) for v in later), case
+        assert r["outlier_justification"].startswith("FY2027E is set by the quarters reported so far")
+    rev = {c: new["statements"][c]["income_statement"]["revenue"] for c in ("upside", "base", "downside")}
+    assert rev["upside"][-1] > rev["base"][-1] > rev["downside"][-1]
+    # a default the template chose for a stated reason is never left as an unexplained outlier
+    for a in new["assumptions"]:
+        if a["is_outlier"] and a["driver"] in ("arr_conversion", "sm_pct"):
+            assert a["outlier_justification"].strip(), (a["case"], a["driver"])
+    up_sm = next(a for a in new["assumptions"] if a["driver"] == "sm_pct" and a["case"] == "upside")
+    assert up_sm["is_outlier"] and up_sm["outlier_justification"].startswith("Operating leverage")
     assert new["schedules"]["quarters"]["base"]["rows"][0]["revenue"] == pytest.approx(q4, rel=1e-4)
     # off: the annual drivers set the year again
     out2 = copy.deepcopy(new)
