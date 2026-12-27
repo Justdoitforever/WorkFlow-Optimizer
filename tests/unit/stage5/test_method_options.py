@@ -177,6 +177,7 @@ def test_the_adviser_is_named_without_a_leading_clause() -> None:
         "Qatalyst Partners"
     )
     assert fo._advisor("The following table summarizes the analyses performed.") == ""
+    assert fo._advisor("Kroll noted that while it considered the transactions, none was comparable.") == ""
 
 
 def _hit(adsh: str, file: str, cik: str, name: str, form: str = "DEFM14A", ftype: str = "") -> dict[str, Any]:

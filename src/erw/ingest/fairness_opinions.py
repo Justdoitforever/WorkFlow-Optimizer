@@ -266,6 +266,8 @@ def _advisor(sentence: str) -> str:
     if not adv:
         return ""
     name = adv.group(1).rsplit(",", 1)[-1].strip(" ,")
+    if any(w[0].islower() and w not in ("and", "of", "de", "van", "von") for w in name.split()):
+        return ""  # a clause ("Kroll noted that while it"), not a name
     return "" if re.match(r"(?i)(the|in|for|based|this|each|as|using|we|it)\b", name) else name
 
 
@@ -337,9 +339,11 @@ def read_filing(client: SecClient, hit: dict[str, Any]) -> dict[str, Any]:
         res: dict[str, Any] = {"skipped": "a SPAC merger: a private target valued on its projections"}
     else:
         found = analyses(text)
+        # headings alone (no adviser named, no multiple or rate read) say nothing about how it was valued
+        readable = [x for x in found if x.get("advisor") or x.get("multiples") or x.get("details")]
         res = (
             {"analyses": found}
-            if found
+            if readable
             else {"skipped": "no financial adviser analyses found in the document"}
         )
     del text
@@ -450,3 +454,44 @@ def summary_text(res: dict[str, Any]) -> str:
     return f"In {n} fairness opinion{'s' if n != 1 else ''}: " + "; ".join(
         f"{r['label']} ({r['n']})" for r in rows[:6]
     )
+
+
+def reference_ranges(filings: list[dict[str, Any]]) -> dict[str, Any]:
+    """The middle of the ranges the advisers chose, per analysis and multiple, across the filings read:
+    {"comps" | "precedents": {multiple key: {low, high, n, companies}}, "dcf": {"wacc" | "growth": {...}}}.
+
+    Multiple keys are ``ev_revenue`` / ``ev_ebitda`` / ``ev_fcf`` / ``pe`` + ``_ltm`` (trailing) or ``_ntm``
+    (any forward period: next twelve months or a calendar-year estimate). A reference to start from, not a
+    substitute for choosing transactions that resemble the one at hand."""
+    from statistics import median
+
+    names = {"ev_sales": "ev_revenue", "ev_ebitda": "ev_ebitda", "ev_fcf": "ev_fcf", "pe": "pe"}
+    got: dict[str, dict[str, list[tuple[float, float, str]]]] = {"comps": {}, "precedents": {}, "dcf": {}}
+    for f in filings:
+        for a in f.get("analyses") or []:
+            group = {"trading_comps": "comps", "precedent_transactions": "precedents"}.get(str(a.get("kind")))
+            if group:
+                for m in a.get("multiples") or []:
+                    rng, name = m.get("range"), names.get(str(m.get("method")))
+                    if not (rng and name):
+                        continue
+                    trailing = re.search(r"LTM|last", str(m.get("period") or ""), re.I)
+                    key = f"{name}_{'ltm' if trailing else 'ntm'}"
+                    got[group].setdefault(key, []).append((rng[0], rng[1], f["company"]))
+            if a.get("kind") == "dcf":
+                d = a.get("details") or {}
+                for src, key in (("discount_rate", "wacc"), ("terminal_growth", "growth")):
+                    if d.get(src):
+                        got["dcf"].setdefault(key, []).append((d[src][0], d[src][1], f["company"]))
+    return {
+        group: {
+            key: {
+                "low": median(r[0] for r in rows),
+                "high": median(r[1] for r in rows),
+                "n": len(rows),
+                "companies": sorted({r[2] for r in rows}),
+            }
+            for key, rows in keys.items()
+        }
+        for group, keys in got.items()
+    }

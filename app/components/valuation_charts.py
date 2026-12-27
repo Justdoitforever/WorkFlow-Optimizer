@@ -48,7 +48,13 @@ def _layout(fig: go.Figure, height: int, x_title: str = "", y_title: str = "") -
     return fig
 
 
-def football_field(rows: list[dict[str, Any]], price: float | None, weighted: float | None) -> go.Figure:
+def football_field(
+    rows: list[dict[str, Any]],
+    price: float | None,
+    weighted: float | None,
+    point_labels: tuple[str, str, str] = ("Base", "Downside", "Upside"),
+    line_labels: tuple[str, str] = ("Price", "Weighted"),
+) -> go.Figure:
     """One row per method: dot = base case, whisker = downside to upside. Price as a reference line.
 
     ``rows``: [{"label", "base", "low", "high"}] (values per share, low/high may be None).
@@ -74,8 +80,8 @@ def football_field(rows: list[dict[str, Any]], price: float | None, weighted: fl
                 "width": 6,
             },
             customdata=custom,
-            hovertemplate="<b>%{y}</b><br>Base $%{x:,.2f}<br>Downside $%{customdata[0]:,.2f} · "
-            "Upside $%{customdata[1]:,.2f}<extra></extra>",
+            hovertemplate=f"<b>%{{y}}</b><br>{point_labels[0]} $%{{x:,.2f}}<br>{point_labels[1]} "
+            f"$%{{customdata[0]:,.2f}} · {point_labels[2]} $%{{customdata[1]:,.2f}}<extra></extra>",
         )
     )
     if price:
@@ -84,7 +90,7 @@ def football_field(rows: list[dict[str, Any]], price: float | None, weighted: fl
             x=price,
             y=1.02,
             yref="paper",
-            text=f"Price ${price:,.2f}",
+            text=f"{line_labels[0]} ${price:,.2f}",
             showarrow=False,
             font={"color": INK, "size": 11},
             yanchor="bottom",
@@ -95,7 +101,7 @@ def football_field(rows: list[dict[str, Any]], price: float | None, weighted: fl
             x=weighted,
             y=1.02,
             yref="paper",
-            text=f"Weighted ${weighted:,.2f}",
+            text=f"{line_labels[1]} ${weighted:,.2f}",
             showarrow=False,
             font={"color": MUTED, "size": 11},
             yanchor="bottom",
