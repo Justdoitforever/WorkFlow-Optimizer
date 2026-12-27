@@ -132,6 +132,24 @@ def runs(session_factory):
 
 
 @pytest.fixture(autouse=True)
+def _own_documents_folder(monkeypatch, tmp_path_factory):
+    """Tests never read or write this computer's uploaded documents (``data/documents``,
+    erw.services.research_docs): each test gets an empty folder of its own, made the first time it is
+    asked for. Otherwise a broker report uploaded here changes what a test sees (Street sources, KPIs),
+    and tests leave files behind. Tests that need documents put them there or pass ``base``."""
+    from erw.services import research_docs
+
+    made: list[Path] = []
+
+    def root() -> Path:
+        if not made:
+            made.append(tmp_path_factory.mktemp("documents"))
+        return made[0]
+
+    monkeypatch.setattr(research_docs, "root", root)
+
+
+@pytest.fixture(autouse=True)
 def _no_price_downloads(monkeypatch):
     """Tests never call out for share prices (erw.ingest.prices_yahoo); tests that need prices pass them."""
     monkeypatch.setenv("ERW_PRICES_YAHOO", "0")
