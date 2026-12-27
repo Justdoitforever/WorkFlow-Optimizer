@@ -1093,6 +1093,15 @@ def results(payload: dict[str, Any], case: str = "base") -> Any:
             if (payload.get("broker_targets") or {}).get("notes")
             else None,
             _section(
+                "Ownership and positioning",
+                "bi-person-lines-fill",
+                [signals_view(payload)],
+                "Insider transactions (SEC Form 4), institutional ownership (SEC Form 13F) and short "
+                "interest (FINRA), each with its date and source. Context: no valuation number uses them.",
+            )
+            if payload.get("market_signals")
+            else None,
+            _section(
                 "Football field",
                 "bi-bar-chart-steps",
                 [
@@ -1351,6 +1360,27 @@ def comps_view(payload: dict[str, Any]) -> Any:
             graph,
         ]
     )
+
+
+def signals_view(payload: dict[str, Any]) -> Any:
+    """The accepted market signals, the newest of each kind, each linked to its source."""
+    from erw.agents.stage5_signals import latest
+
+    rows = []
+    for s in latest(payload):
+        link = html.A("source", href=s["url"], target="_blank", rel="noopener") if s.get("url") else None
+        rows.append(
+            html.Div(
+                [
+                    html.B(f"{s.get('name') or s['key']}: "),
+                    html.Span(str(s["reading"]) + " "),
+                    link,
+                    html.Small(f" {s.get('source') or ''}", className="erw-hint"),
+                ],
+                className="mb-2",
+            )
+        )
+    return html.Div(rows)
 
 
 def broker_targets_view(payload: dict[str, Any]) -> Any:

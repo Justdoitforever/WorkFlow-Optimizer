@@ -1757,6 +1757,7 @@ def valuation(c: Ctx) -> Writer:
                 JUDGMENT,
                 c.r(5),
             )
+    _positioning(c, w, val)
     up = _upside(c)
     sug = suggested_rating(c.framing, up)
     if up is not None and sug:
@@ -1772,6 +1773,21 @@ def valuation(c: Ctx) -> Writer:
             line += f"; the report's rating is {c.rating}, a judgment beyond the bands"
         w.say(line, JUDGMENT, c.r(5))
     return w
+
+
+def _positioning(c: Ctx, w: Writer, val: dict[str, Any]) -> None:
+    """Who is buying and selling the shares: the market signals accepted in Stage 5 (insider transactions,
+    13F ownership, short interest), each a reported fact with its source."""
+    newest: dict[str, dict[str, Any]] = {}
+    for s in val.get("market_signals") or []:
+        if isinstance(s, dict) and s.get("key") and s.get("reading"):
+            newest[str(s["key"])] = s
+    if not newest:
+        return
+    w.lead("Ownership and positioning")
+    for s in newest.values():
+        text = str(s["reading"]).strip().rstrip(".")
+        w.say(text, FACT, c.r(5), urls=[str(s["url"])] if s.get("url") else None)
 
 
 def _f(v: Any) -> float | None:

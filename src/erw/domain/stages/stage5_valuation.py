@@ -52,6 +52,10 @@ class ValuationView(BaseModel):
     # reasonableness check (erw.engine.sanity): the analyst's justification per valuation flag,
     # {flag id: {note, at, value, shown, label, period, benchmark}}. Advisory: never blocks approval.
     sanity_notes: dict[str, Any] = Field(default_factory=dict)
+    # who is buying and selling the shares (erw.agents.stage5_signals): insider transactions (Form 4),
+    # 13F ownership and FINRA short interest, {key, name, reading, as_of, source, url, value, detail}.
+    # Context only: no valuation number depends on them.
+    market_signals: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ValuationStage(StageSpec):
