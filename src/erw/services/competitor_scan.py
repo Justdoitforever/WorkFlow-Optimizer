@@ -54,7 +54,7 @@ from erw.ingest import earnings_release as er
 from erw.nlp import call_analysis as ca
 from erw.services import doc_screen
 
-VERSION = 2
+VERSION = 3
 HALF_LIFE_YEARS = 2.0
 STALE_S = 7 * 86400
 SPEAKER_WEIGHT = {"management": 1.0, "company": 0.8, "analyst": 0.35}
@@ -818,8 +818,10 @@ def run(
     today: date | None = None,
     ir: Any = None,
     av: Any = None,
+    rivals: bool = False,
 ) -> dict[str, Any]:
-    """Gather, scan, cache. Synchronous; :func:`ensure` runs it in the background."""
+    """Gather, scan, cache. Synchronous; :func:`ensure` runs it in the background. With ``rivals``, also
+    the other SEC filers whose own 10-K names the company as a competitor (:func:`named_by_rivals`)."""
     today = today or date.today()
     mats, notes, since = gather(ticker, cik, company, client, run_id, docs_base, years, today, ir, av)
     book = pm.book_for(client) if client is not None else None
@@ -837,8 +839,78 @@ def run(
     )
     result["since"] = since
     result["uploads"] = upload_signature(run_id, docs_base) if run_id else ""
+    if rivals and client is not None:
+        result["named_by_rivals"] = named_by_rivals(
+            client, cik or str(result.get("cik") or ""), company, book
+        )
     _save(result, cache_base)
     return result
+
+
+def named_by_rivals(client: Any, cik: str, company: str, book: Any = None) -> dict[str, Any]:
+    """Other SEC filers whose latest 10-K names the company in a sentence about competition
+    (:func:`erw.ingest.competitor_mentions.named_as_competitor`), with the sentence and the filing. A
+    failed search proposes nobody and says so."""
+    from erw.ingest import competitor_mentions as cm
+
+    out: dict[str, Any] = {"status": "failed", "competitors": [], "note": ""}
+    if not cik or not company:
+        out["note"] = "Other companies' 10-Ks were not searched: the company's SEC name or CIK is not known."
+        return out
+    try:
+        sic = ""
+        try:
+            sic = str(client.submissions(cik).get("sic") or "")
+        except Exception:  # noqa: BLE001 - the SIC code only orders the filings read
+            sic = ""
+        r = cm.named_as_competitor(company, cik, client=client, sic=sic)
+    except Exception as exc:  # noqa: BLE001 - a failed search is not "nobody names it"
+        out["note"] = (
+            f"EDGAR's full-text search could not be read ({type(exc).__name__}: {exc}), so other companies' "
+            "10-Ks were not checked. That is not the same as none naming it."
+        )
+        return out
+    by_cik: dict[str, pm.Company] = {}
+    if isinstance(book, pm.TickerBook):
+        for comp in book.by_ticker.values():
+            by_cik.setdefault(comp.cik, comp)
+    own = str(cik).zfill(10)
+    rows: list[dict[str, Any]] = []
+    for m in r.competitors:
+        if str(m.cik).zfill(10) == own or not m.quotes:
+            continue
+        listed = by_cik.get(str(m.cik).zfill(10))
+        rows.append(
+            {
+                "cik": str(m.cik).zfill(10),
+                "ticker": listed.ticker if listed else "",
+                "name": listed.name if listed else m.company,
+                "filed": m.filed,
+                "form": m.form,
+                "url": m.url,
+                "quotes": list(m.quotes[:3]),
+            }
+        )
+    rows.sort(key=lambda x: str(x["filed"]), reverse=True)
+    names = " or ".join(f"“{n}”" for n in r.names)
+    gaps = len(r.not_read)
+    out.update(
+        status="ok",
+        competitors=rows,
+        searched=r.names,
+        hits=r.hits,
+        other_role=len(r.other_role),
+        not_confirmed=len(r.not_confirmed),
+        not_read=gaps,
+        note=(
+            f"Other companies' 10-Ks (last 15 months, EDGAR full-text search for {names}): "
+            f"{len(rows)} name it as a competitor"
+            + (f", {len(r.other_role)} as a customer, supplier or partner" if r.other_role else "")
+            + (f"; {gaps} filing(s) not read, so the list may be incomplete" if gaps else "")
+            + "."
+        ),
+    )
+    return out
 
 
 def _offline_book() -> pm.TickerBook | None:
@@ -932,7 +1004,16 @@ def ensure(run_id: str | None, session_factory: Any, force: bool = False) -> dic
             from erw.ingest import alpha_vantage
 
             av = alpha_vantage.default_client()
-            res = run(ticker, cik=cik, company=company, client=default_client(), run_id=run_id, ir=ir, av=av)
+            res = run(
+                ticker,
+                cik=cik,
+                company=company,
+                client=default_client(),
+                run_id=run_id,
+                ir=ir,
+                av=av,
+                rivals=True,
+            )
             n = len(res["competitors"])
             _set(ticker, "done", f"Competitor scan: {n} named across {len(res['materials'])} call documents.")
         except Exception as exc:  # noqa: BLE001 - shown on the page; the page keeps working
@@ -1012,7 +1093,8 @@ def stage2_notes(result: dict[str, Any] | None, st: dict[str, Any] | None = None
     n = len(result.get("competitors") or [])
     years = f"{result.get('first_year')} to {result.get('last_year')}"
     head = f"Earnings-call scan {years}: {n} competitor(s) named. {cov}"
-    return [head.strip(), *(result.get("notes") or [])]
+    rivals = (result.get("named_by_rivals") or {}).get("note") or ""
+    return [head.strip(), *(result.get("notes") or []), *([rivals] if rivals else [])]
 
 
 def view(ticker: str, base: Path | None = None) -> dict[str, Any] | None:

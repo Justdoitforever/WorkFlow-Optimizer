@@ -14,6 +14,31 @@ MAX_ROWS = 12
 TREND = {"new": ("New", "info"), "dropped": ("No longer named", "secondary")}
 
 
+def _rivals(block: dict[str, Any]) -> list[Any]:
+    """Other companies whose own 10-K names this one as a competitor, each with its sentence."""
+    if not block:
+        return []
+    out: list[Any] = [html.Div("Named as a competitor by others", className="fw-semibold small mt-2")]
+    rows = block.get("competitors") or []
+    for r in rows[:MAX_ROWS]:
+        who = f"{r.get('name')} ({r.get('ticker')})" if r.get("ticker") else str(r.get("name") or "")
+        quote = str((r.get("quotes") or [""])[0])
+        out.append(
+            html.Div(
+                [
+                    html.A(who, href=r.get("url") or None, target="_blank"),
+                    html.Span(f", 10-K filed {r.get('filed')}: ", className="erw-muted"),
+                    html.Span(f"“{quote[:280]}{'…' if len(quote) > 280 else ''}”"),
+                ],
+                className="small",
+            )
+        )
+    note = str(block.get("note") or "")
+    if note:
+        out.append(html.Div(note, className="erw-muted small"))
+    return out
+
+
 def _years(entry: dict[str, Any], first: int, last: int) -> html.Span:
     """Calls per year, oldest first: "·" for a year it was not named."""
     by = entry.get("by_year") or {}
@@ -98,6 +123,7 @@ def card(shown: dict[str, Any] | None) -> Any:
                 className="erw-muted small",
             )
         )
+    body += _rivals(res.get("named_by_rivals") or {})
     for note in res.get("notes") or []:
         body.append(html.Div(note, className="erw-muted small"))
     if st.get("status") == "working":

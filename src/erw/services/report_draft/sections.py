@@ -617,7 +617,8 @@ def industry(c: Ctx) -> Writer:
             return f"{name} ({p.get('ticker')})" if name and p.get("ticker") else str(name or p.get("ticker"))
 
         mgmt = [nm(p) for p in peers if str(p.get("tier")) == "management"]
-        brokers = [p for p in peers if str(p.get("tier")) in ("analyst", "document")]
+        by_rivals = _named_by_rivals(peers)
+        brokers = [p for p in peers if str(p.get("tier")) in ("analyst", "document") and p not in by_rivals]
         rest = [nm(p) for p in peers if str(p.get("tier")) not in ("management", "analyst", "document")]
         in_10k, on_calls = _management_named(peers)
         if in_10k:
@@ -644,9 +645,18 @@ def industry(c: Ctx) -> Writer:
                 FACT,
                 c.r(2),
             )
-        if rest and (mgmt or brokers):
+        if by_rivals:
+            w.say(
+                f"{join_names([nm(p) for p in by_rivals])} name"
+                + ("s" if len(by_rivals) == 1 else "")
+                + " the company as a competitor in "
+                + ("its own 10-K" if len(by_rivals) == 1 else "their own 10-Ks"),
+                FACT,
+                c.r(2),
+            )
+        if rest and (mgmt or brokers or by_rivals):
             w.say(f"The approved peer set also includes {join_names(rest)}", FACT, c.r(2))
-        if not (mgmt or brokers):
+        if not (mgmt or brokers or by_rivals):
             w.say(f"The approved peer set is {join_names([nm(p) for p in peers])}", FACT, c.r(2))
     reason = str(biz.get("peer_set_reason") or "").strip()
     if reason:
@@ -733,6 +743,27 @@ def _market_size(src: Sources) -> tuple[str, str, str] | None:
 
 
 _CALL_SOURCES = ("earnings_call", "8-K", "company_presentation", "conference_transcript")
+_FILINGS = ("10-K", "10-Q", "20-F", "40-F")
+_RIVAL = "Rival's own 10-K"  # erw.agents.stage2_research.RIVAL_LOCATOR
+
+
+def _rival_src(x: dict[str, Any]) -> bool:
+    """A source that is another company's 10-K naming this one, not this company's own filing."""
+    return str(x.get("locator") or "").startswith(_RIVAL)
+
+
+def _own_filing(x: dict[str, Any]) -> bool:
+    return str(x.get("source_type")) in _FILINGS and not _rival_src(x)
+
+
+def _named_by_rivals(peers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Peers whose only naming source is their own 10-K naming this company."""
+    out = []
+    for p in peers:
+        srcs = [x for x in p.get("sources") or [] if isinstance(x, dict)]
+        if str(p.get("tier")) == "document" and srcs and all(_rival_src(x) for x in srcs):
+            out.append(p)
+    return out
 
 
 def _management_named(
@@ -745,13 +776,13 @@ def _management_named(
         if str(p.get("tier")) != "management":
             continue
         srcs = [x for x in p.get("sources") or [] if isinstance(x, dict)]
-        if any(str(x.get("source_type")) in ("10-K", "10-Q", "20-F", "40-F") for x in srcs):
+        if any(_own_filing(x) for x in srcs):
             in_10k.append(p)
         calls = [x for x in srcs if str(x.get("source_type")) in _CALL_SOURCES and x.get("quote")]
         calls = [x for x in calls if "analyst question" not in str(x.get("locator") or "").lower()]
         if calls:
             on_calls.append((p, max(calls, key=lambda x: str(x.get("published") or ""))))
-        elif not any(str(x.get("source_type")) in ("10-K", "10-Q", "20-F", "40-F") for x in srcs):
+        elif not any(str(x.get("source_type")) in _FILINGS for x in srcs):
             in_10k.append(p)  # hand-labelled or older peers with no source to tell: as before
     return in_10k, on_calls
 

@@ -144,3 +144,15 @@ is off.
   press release or prepared remarks of that day; an IR-site copy of the same call is dropped.
 - **Terms** (read 2026-12-27): the free key is for personal, non-commercial use; nothing against keeping
   responses locally. The key is never written to the cache, notes or links.
+
+## Named as a competitor by others (other filers' 10-Ks)
+
+The background competitor scan also runs `erw.ingest.competitor_mentions.named_as_competitor` (free-data's
+EDGAR full-text search) and keeps the result as `named_by_rivals` in the scan cache. Stage 2's Suggest
+from sources proposes each filer whose own 10-K names the company in a competition sentence: document
+tier (after management and analysts), the sentence read in that filing as the source, locator
+"Rival's own 10-K: …". Stage 6 says "X names the company as a competitor in its own 10-K" and never counts
+it as the company's own 10-K. A failed search proposes nobody and says so; filings over the search's read
+limit are counted ("the list may be incomplete").
+Measured 2026-12-27: ADBE 9 (DocuSign, Braze, Dropbox, Klaviyo, OneSpan, ON24, Getty, Oculus, VisitIQ),
+CRWD 3 (Fortinet, Qualys, SideChannel), COST 1 (BJ's), JPM 0.

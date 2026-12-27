@@ -329,6 +329,66 @@ def add_call_scan(hits: dict[str, Named], scan: dict[str, Any], c: Corpus, own: 
     return keys
 
 
+RIVAL_WEIGHT = 0.9  # a rival's own 10-K naming the company: strong, but not the company's own words
+RIVAL_LOCATOR = "Rival's own 10-K"  # a source's locator starts with this: Stage 6 tells these apart
+
+
+def rival_label(row: dict[str, Any]) -> str:
+    return f"{row.get('name') or 'A filer'}'s own 10-K ({str(row.get('filed') or '')[:10]})"
+
+
+def add_rivals(
+    hits: dict[str, Named], scan: dict[str, Any], c: Corpus, own: AbstractSet[str], company: str
+) -> dict[str, dict[str, Any]]:
+    """Companies whose own latest 10-K names the run's company as a competitor (the competitor scan's
+    ``named_by_rivals``): the sentence read in that filing is the source. Returns key -> row."""
+    found: dict[str, dict[str, Any]] = {}
+    block = scan.get("named_by_rivals") or {}
+    if block.get("status") != "ok":
+        return found
+    for row in block.get("competitors") or []:
+        ticker = str(row.get("ticker") or "").upper()
+        if (c.cik and row.get("cik") == c.cik) or (ticker and ticker in own) or not row.get("quotes"):
+            continue
+        comp = pm.Company(ticker, str(row.get("name") or ""), str(row.get("cik") or ""), "rival-10-K")
+        hit = hits.setdefault(comp.key, Named(comp, seen=len(hits)))
+        hit.relations.add("competitor")
+        hit.documents[rival_label(row)] = RIVAL_WEIGHT
+        quote = str(row["quotes"][0])
+        hit.sources.append(
+            (
+                RIVAL_WEIGHT,
+                SourceRef(
+                    source_type="10-K",
+                    title=f"{comp.name} 10-K, filed {row.get('filed', '')}",
+                    url=str(row.get("url") or ""),
+                    ref=str(row.get("url") or ""),
+                    locator=f"{RIVAL_LOCATOR}: names {company or 'the company'} as a competitor",
+                    quote=quote,
+                    published=str(row.get("filed") or ""),
+                ),
+            )
+        )
+        found[comp.key] = row
+    return found
+
+
+def rival_reason(h: Named, row: dict[str, Any], company: str, why: str) -> str:
+    """The peer's reason when its own 10-K names the run's company: said as that, not as "your documents"."""
+    who = company or "the company"
+    lab = rival_label(row)
+    others = [d for d in h.documents if d != lab]
+    if not h.management and not h.analysts and not others:
+        text = (
+            f"Named as a competitor in {lab}: that filing names {who} as a rival. {who} does not name it "
+            "in the sources read."
+        )
+        if not h.company.ticker:
+            text += " Not SEC-listed under that name: check it before using its multiples."
+        return text
+    return f"{why} Its own 10-K ({str(row.get('filed') or '')[:10]}) also names {who} as a competitor."
+
+
 def _peer_key(p: dict[str, Any]) -> str:
     ticker = str(p.get("ticker") or "").strip().upper()
     return ticker or "name:" + str(p.get("name") or "").strip().lower()
@@ -406,7 +466,9 @@ def suggest_peers(
         )
         add_comp_tables(hits, c, book, common, own)
     scanned: dict[str, dict[str, Any]] = {}
+    rivals: dict[str, dict[str, Any]] = {}
     if call_scan:
+        rivals = add_rivals(hits, call_scan, c, own, str(call_scan.get("company") or ""))
         add_call_scan(hits, call_scan, c, own)
         for e in call_scan.get("competitors") or []:
             comp = pm.Company(str(e.get("ticker") or "").upper(), str(e.get("name") or ""))
@@ -423,6 +485,8 @@ def suggest_peers(
             from erw.services.competitor_scan import reason_tail
 
             why = f"{why} {reason_tail(scanned[key])}"
+        if key in rivals:
+            why = rival_reason(h, rivals[key], str((call_scan or {}).get("company") or ""), why)
         peer = Peer(
             ticker=h.company.ticker,
             name=h.company.name,
