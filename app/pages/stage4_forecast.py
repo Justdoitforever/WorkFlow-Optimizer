@@ -1191,8 +1191,43 @@ def _alias_label(payload: dict[str, Any], case: str, key: str) -> str:
     return f"{label}, first forecast year" if key != "saas_coverage" else label
 
 
+def anchors_view(payload: dict[str, Any]) -> list[Any]:
+    """The accepted reference points for the drivers (public data series from Stage 2, industry benchmarks
+    from SEC XBRL frames), each linked to its source. Empty when none was accepted."""
+    anchors = [a for a in payload.get("driver_anchors") or [] if isinstance(a, dict) and a.get("name")]
+    if not anchors:
+        return []
+    rows = []
+    for a in anchors:
+        name = html.B(f"{a['name']}: ")
+        link = (
+            [" ", html.A("source", href=a["url"], target="_blank", rel="noopener", title=a.get("source", ""))]
+            if a.get("url")
+            else []
+        )
+        rows.append(html.Div([name, str(a.get("reading") or ""), *link], className="erw-stat-sub"))
+    return [
+        html.Div(
+            [
+                html.Div(
+                    [html.I(className="bi bi-rulers me-1"), "Reference points for the drivers"],
+                    className="erw-label",
+                    title="Outside figures to hold your assumptions against. They change no number here.",
+                ),
+                *rows,
+            ],
+            className="erw-stat",
+        )
+    ]
+
+
 def readout(payload: dict[str, Any]) -> list[Any]:
-    """Pointer to where the discount rate and terminal value are set (Stage 5)."""
+    """Pointer to where the discount rate and terminal value are set (Stage 5), then the accepted
+    reference points for the drivers."""
+    return [*_stage5_pointer(), *anchors_view(payload)]
+
+
+def _stage5_pointer() -> list[Any]:
     return [
         html.Div(
             [

@@ -28,6 +28,10 @@ class ForecastView(BaseModel):
     case_weights: dict[str, float] = Field(default_factory=dict)
     guidance_track: list[dict[str, Any]] = Field(default_factory=list)
     model_checks: dict[str, bool] = Field(default_factory=dict)
+    # Optional outside reference points for the drivers (erw.agents.stage4_anchors): a public data series
+    # approved in Stage 2, or an industry benchmark from SEC XBRL frames. They change no number in the
+    # model: {key, kind, driver, name, reading, value, as_of, source, url}.
+    driver_anchors: list[dict[str, Any]] = Field(default_factory=list)
     # Legacy: discount-rate and terminal inputs were once set at Stage 4. They are Stage 5's now (the
     # forecast is the cash flows; the discount rate prices them). Older forecasts may still carry them
     # here ({value, source, claim_type} per key); Stage 5 layers them under its own inputs.
