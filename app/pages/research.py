@@ -9,7 +9,15 @@ import dash_bootstrap_components as dbc
 from dash import MATCH, Input, Output, State, ctx, dcc, html, no_update
 from dash.exceptions import PreventUpdate
 
-from app.components import agent_panel, call_auto_view, delta, next_step, run_box
+from app.components import (
+    agent_panel,
+    call_auto_view,
+    delta,
+    next_step,
+    run_all_panel,
+    run_box,
+    update_notice,
+)
 from app.components.stage_panel import (
     ACTIONS,
     STATUS_LABEL,
@@ -180,6 +188,7 @@ def layout() -> html.Div:
                 ],
                 className="erw-card",
             ),
+            run_all_panel.card(),
             dcc.Tabs(
                 id="research-stage-tabs",
                 value="1",
@@ -409,6 +418,8 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     stage2_business.register_callbacks(app)
     stage2_sentiment.register_callbacks(app)
     call_auto_view.register_callbacks(app)
+    run_all_panel.register_callbacks(app)
+    update_notice.register_callbacks(app, _find_options)
 
     @app.callback(
         Output("research-find", "options"),
@@ -513,6 +524,8 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
                 duration=6000 if tick.get("ok") else None,
             )
             decision = decided_only(kind, tick)
+            if tick.get("act") != "run-all":
+                run_all_panel.bump()  # the Run all card's lists follow the decision
             listed = decision is not None and bool(tick.get("listed"))
             return send(_render(stage, run_id, alert, filters, decision, listed), listed)
         action = kind if kind in STAGE_ACTIONS else None
@@ -542,6 +555,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             alert = dbc.Alert(msg, color="success", duration=6000)
         except WorkflowError as exc:
             alert, failed = dbc.Alert(str(exc), color="danger"), True
+        run_all_panel.bump()  # the Run all card's lists follow what was done here
         return send(_render(stage, run_id, alert, filters, decided_only(action, None, failed)))
 
 

@@ -441,12 +441,74 @@ TEMPLATES: dict[str, ReportTemplate] = {t.framing.value: t for t in (BUY_SIDE, S
 LAYOUTS: dict[str, ReportTemplate] = {t.layout: t for t in (CFA_RESEARCH_CHALLENGE,)}
 
 
+UPDATE_LAYOUT = "earnings_update"
+
+
+def update_note(base: ReportTemplate) -> ReportTemplate:
+    """The earnings update note for a framing: a short "first take" after results. It keeps the
+    framing's rating scale, target label and disclosures, and replaces the sections with the update's
+    own (drafted by erw.services.report_draft.update). The same for any company and industry."""
+    disclosures = next((s for s in base.sections if s.topic == "disclosures"), None)
+    target = next((f for f in base.fields if f.key == "price_target"), None)
+    sections = [
+        SectionSpec(
+            "Results versus our estimate and consensus",
+            "The reported lines of the new quarter or year: the change on a year earlier, and the beat or "
+            "miss against our earlier estimate and the Street's, each with its accounting basis.",
+            required=True,
+            topic="update_results",
+        ),
+        SectionSpec(
+            "Guidance changes",
+            "What management raised, lowered, narrowed, added or left unchanged, from the release and the "
+            "call, against the guidance in our earlier model.",
+            topic="update_guidance",
+        ),
+        SectionSpec(
+            "Estimate changes",
+            "Our estimates after the results against the earlier approved ones: old, new and % change.",
+            topic="update_estimates",
+        ),
+        SectionSpec(
+            "What changed in the thesis",
+            "Whether the results support or challenge the thesis, and which thesis breakers to recheck.",
+            topic="update_thesis",
+        ),
+        SectionSpec(
+            f"{base.rating_label} and price target",
+            f"Whether the {base.rating_label.lower()} and the target hold after the results, and why.",
+            required=True,
+            topic="update_rating",
+        ),
+        SectionSpec(
+            "Catalysts",
+            "The next dated events that could move the stock toward or away from the target.",
+            topic="catalysts",
+        ),
+    ]
+    if disclosures is not None:
+        sections.append(disclosures)
+    return replace(
+        base,
+        name="Earnings update note",
+        reader=base.reader,
+        purpose="A first take after results: what was reported against expectations, and what it changes.",
+        sections=tuple(sections),
+        fields=tuple(f for f in (target, FieldSpec("catalysts", "Catalysts")) if f is not None),
+        layout=UPDATE_LAYOUT,
+        optional=(),
+    )
+
+
 def template_for(framing: Any, layout: str = "", options: Any = ()) -> ReportTemplate:
     """Template for a brief's framing (``Framing`` or its string value); buy-side if unknown. ``layout``
     (the report's ``layout`` field) picks another layout of the same framing, e.g. the CFA Research
-    Challenge report for a sell-side call; a layout of another framing is ignored."""
+    Challenge report for a sell-side call; a layout of another framing is ignored. The earnings update
+    note (``UPDATE_LAYOUT``) exists for every framing."""
     key = framing.value if isinstance(framing, Framing) else str(framing or "")
     base = TEMPLATES.get(key, BUY_SIDE)
+    if str(layout or "") == UPDATE_LAYOUT:
+        return update_note(base)
     alt = LAYOUTS.get(str(layout or ""))
     t = alt if alt is not None and alt.framing == base.framing else base
     return t.with_options(options)

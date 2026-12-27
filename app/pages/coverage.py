@@ -14,7 +14,7 @@ from typing import Any
 import dash_bootstrap_components as dbc
 from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
-from app.components import call_sentiment_chart
+from app.components import call_sentiment_chart, update_notice
 from app.components.report_view import report_view
 from app.services import session_factory
 from erw.domain.models import StageId
@@ -37,6 +37,7 @@ def layout() -> html.Div:
             dcc.Store(id=f"{P}-selected", data=None),
             dcc.Download(id=f"{P}-download"),
             html.Div(id=f"{P}-dl-msg", className="mb-2"),  # report-check errors in the file just exported
+            update_notice.coverage_bar(),  # new results on SEC EDGAR since each company's approved run
             html.Div(id=f"{P}-body", children=_list_view()),
         ]
     )

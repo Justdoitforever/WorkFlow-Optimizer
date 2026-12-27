@@ -33,7 +33,7 @@ from typing import Any
 
 from erw.domain.stages.stage6_templates import ReportTemplate, substantive
 from erw.engine import basis as bs
-from erw.services.report_draft import analysis, answers, catalysts, esg, risks, sections
+from erw.services.report_draft import analysis, answers, catalysts, esg, risks, sections, update
 from erw.services.report_draft import text as tx
 from erw.services.report_draft.sources import Sources, load
 from erw.services.report_draft.writer import Refs, Writer, link_exhibits, money, pct
@@ -125,6 +125,7 @@ WRITERS: dict[str, Callable[..., Writer]] = {
     "kpis": sections.kpis_monitor,
     "esg": sections.esg,
     "disclosures": sections.disclosures,
+    **update.WRITERS,  # the earnings update note's own sections
 }
 # section topic -> the stage whose justified reasonableness flags it carries as assumption support
 SUPPORT_STAGE = {"estimates": 4, "financials": 4, "valuation": 5}
@@ -189,7 +190,7 @@ def draft(
                 title=spec.title,
                 body=body,
                 claims=claims,
-                opinion=spec.topic in sections.OPINION,
+                opinion=spec.topic in sections.OPINION or spec.topic in update.OPINION,
                 after=[s.title for s in template.sections[:i]],
             )
         )

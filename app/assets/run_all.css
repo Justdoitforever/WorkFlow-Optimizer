@@ -1,0 +1,47 @@
+/* Run all card and the earnings-update notices (app/components/run_all_panel.py, update_notice.py). */
+.erw-runall { display: flex; flex-direction: column; gap: 10px; }
+.erw-runall-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px; }
+.erw-runall-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; }
+.erw-runall-bar .btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.erw-runall-status { font-size: 0.92rem; min-width: 0; }
+.erw-runall-switch { margin: 0; font-size: 0.9rem; white-space: nowrap; }
+.erw-runall-rule, .erw-runall-steps details, .erw-runall-logbox { font-size: 0.88rem; }
+.erw-runall-rule summary, .erw-runall-steps summary, .erw-runall-logbox summary { cursor: pointer; color: var(--erw-muted); }
+.erw-runall-rule p, .erw-runall-rule ol { margin: 6px 0 0 0; max-width: 92ch; }
+.erw-runall-steplist { list-style: none; margin: 6px 0 0 0; padding: 0; }
+.erw-runall-step { padding: 2px 0; }
+.erw-runall-title { font-size: 1rem; font-weight: 600; margin: 4px 0 6px 0; cursor: pointer; }
+.erw-runall-list { list-style: none; margin: 0; padding: 0; max-height: 340px; overflow-y: auto; border: 1px solid var(--erw-border); border-radius: var(--erw-radius); }
+.erw-runall-item { display: grid; grid-template-columns: 62px 148px minmax(0, 1fr) auto; align-items: start; gap: 10px; padding: 8px 10px; border-bottom: 1px solid var(--erw-border); }
+.erw-runall-item:last-child { border-bottom: 0; }
+.erw-runall-stage { font-size: 0.78rem; font-weight: 600; color: var(--erw-muted); white-space: nowrap; margin-right: 8px; }
+.erw-runall-kind { font-size: 0.8rem; font-weight: 600; white-space: nowrap; }
+.erw-runall-kind-approve { color: var(--erw-success); }
+.erw-runall-kind-decide { color: var(--erw-claim-judgment); }
+.erw-runall-kind-check, .erw-runall-kind-review, .erw-runall-kind-input { color: var(--erw-primary); }
+.erw-runall-kind-fix, .erw-runall-kind-flag, .erw-runall-kind-state { color: var(--erw-warning); }
+.erw-runall-kind-wait { color: var(--erw-muted); }
+.erw-runall-what { font-size: 0.9rem; overflow-wrap: anywhere; }
+.erw-runall-why, .erw-runall-fix { font-size: 0.82rem; color: var(--erw-muted); overflow-wrap: anywhere; }
+.erw-runall-fix { color: inherit; }
+.erw-runall-link { display: inline-flex; align-items: center; white-space: nowrap; }
+.erw-runall-none { font-size: 0.92rem; color: var(--erw-success); }
+.erw-runall-log { display: flex; flex-direction: column; gap: 4px; max-height: 260px; overflow-y: auto; margin: 8px 0; }
+.erw-runall-log label { display: flex; align-items: baseline; gap: 8px; margin: 0; }
+.erw-runall-undo { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.erw-update-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; border-radius: var(--erw-radius); background: var(--erw-primary-soft); border: 1px solid var(--erw-border-strong); font-size: 0.9rem; }
+.erw-update-notice.erw-update-problem { background: var(--erw-warning-soft); border-color: var(--erw-warning); }
+.erw-update-notice .btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+@media (max-width: 760px) {
+  .erw-runall-item { grid-template-columns: 1fr auto; }
+  .erw-runall-item .erw-runall-text { grid-column: 1 / -1; }
+}
+.erw-update-notice.erw-update-quiet { background: transparent; border-color: var(--erw-border); color: var(--erw-muted); }
+.erw-update-card { display: flex; flex-direction: column; gap: 8px; }
+.erw-update-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.erw-update-bar .btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.erw-update-list { display: flex; flex-direction: column; gap: 6px; }
+.erw-runall-updates { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.erw-runall-updates .btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.erw-runall-update { flex: 1 1 320px; min-width: 0; }
+.erw-runall-update:empty { display: none; }

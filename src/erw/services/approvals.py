@@ -95,6 +95,27 @@ def set_path(payload: dict[str, Any], path: str, value: Any) -> dict[str, Any]:
     return out
 
 
+def _without_items(payload: dict[str, Any], path: str, value: Any) -> dict[str, Any]:
+    """Copy of ``payload`` with the items ``value`` appended at ``path`` (``facts[]``) taken out again:
+    one occurrence of each, the last one in the list, so an equal item that was there before stays."""
+    out = dict(payload)
+    node = out
+    keys = path.split(".")
+    for key in keys[:-1]:
+        child = dict(node.get(key) or {})
+        node[key] = child
+        node = child
+    name = keys[-1].removesuffix("[]")
+    items = list(node.get(name) or [])
+    for gone in value if isinstance(value, list) else [value]:
+        for i in range(len(items) - 1, -1, -1):
+            if items[i] == gone:
+                del items[i]
+                break
+    node[name] = items
+    return out
+
+
 class StageWorkflow:
     def __init__(
         self, session_factory: sessionmaker[Session], analyst: str = "analyst", reviewer: str | None = None
@@ -175,6 +196,17 @@ class StageWorkflow:
         if prev_out:
             stage_input.overrides = dict(prev_out.input.overrides)
             stage_input.user_inputs = list(prev_out.input.user_inputs)
+        if prev_out is None:
+            # the first draft of a stage in an earnings-update run starts from the approved run it
+            # updates: its payload and the inputs the analyst added there (erw.services.update_run)
+            from erw.services import update_run
+
+            seeded = update_run.seed(repo, run_id, stage)
+            if seeded is not None:
+                stage_input.overrides = dict(seeded.overrides)
+                stage_input.user_inputs = list(seeded.user_inputs)
+                if payload is None:
+                    payload, note = seeded.payload, note or seeded.note
         if overrides is not None:
             stage_input.overrides = overrides
         if payload is None:
@@ -342,6 +374,82 @@ class StageWorkflow:
                 # (Stage 4: statements recomputed from the accepted base year and drivers)
                 row.payload_json = STAGES[stage].prepare(payload)
                 row.evidence_ids = sorted(evidence_ids)
+            s.flush()
+            out = repo.to_output(row)
+        for event in published:
+            events.publish(event)
+        return out
+
+    def reopen_proposals(
+        self,
+        run_id: str,
+        stage: StageId,
+        proposal_ids: list[str],
+        *,
+        previous: dict[str, Any] | None = None,
+        note: str = "",
+    ) -> StageOutput:
+        """Take accepted proposals back out of the working draft: each is pending again, and what it put
+        in the payload is removed. The undo of an acceptance the analyst did not make themself
+        (erw.services.auto_accept), so every one of them can be reviewed like any other suggestion.
+
+        A list item the proposal appended (``facts[]``) is taken out of the list. A field it replaced is
+        set back to ``previous[proposal_id]`` (the value it held before); without one the field cannot be
+        restored and nothing is saved. Only on a draft: an approved stage is changed by editing it.
+        Each proposal gets a feedback-log row ("reopened") and a review event."""
+        published: list[ReviewEvent] = []
+        with self.Session.begin() as s:
+            repo = Repository(s)
+            row = repo.latest(run_id, stage)
+            if row is None or row.status != Status.DRAFT.value:
+                raise WorkflowError(
+                    f"Stage {int(stage)} is no longer a draft, so an acceptance cannot be undone here. "
+                    "Edit the stage instead."
+                )
+            payload = row.payload_json
+            for proposal_id in proposal_ids:
+                prow = repo.proposal_row(row.output_id, proposal_id)
+                if prow is None:
+                    raise WorkflowError(f"Unknown proposal {proposal_id}.")
+                if prow.decision != Decision.ACCEPTED.value:
+                    raise WorkflowError("Only an accepted proposal can be undone.")
+                if prow.target_path.endswith("[]"):
+                    payload = _without_items(payload, prow.target_path, prow.final_value)
+                elif previous is not None and proposal_id in previous:
+                    payload = set_path(payload, prow.target_path, previous[proposal_id])
+                else:
+                    raise WorkflowError(
+                        f"The value {prow.target_path} held before is not known, so it cannot be restored."
+                    )
+                accepted = prow.final_value
+                prow.decision = None
+                prow.final_value = None
+                prow.reason_code = None
+                prow.decided_at = None
+                repo.log_feedback(
+                    run_id=run_id,
+                    output_id=row.output_id,
+                    stage=stage,
+                    decision="reopened",
+                    proposal_id=proposal_id,
+                    agent_id=prow.agent_id,
+                    note=note,
+                )
+                published.append(
+                    ReviewEvent(
+                        run_id=run_id,
+                        stage=stage,
+                        output_id=row.output_id,
+                        action="reopened",
+                        proposal_id=proposal_id,
+                        agent_id=prow.agent_id,
+                        ai_value=prow.proposed_value,
+                        analyst_value=accepted,
+                        note=note,
+                    )
+                )
+            if proposal_ids:
+                row.payload_json = STAGES[stage].prepare(payload)
             s.flush()
             out = repo.to_output(row)
         for event in published:

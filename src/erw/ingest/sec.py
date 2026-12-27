@@ -141,9 +141,11 @@ class SecClient:
         best = listed or matches
         return best[0] if best else None
 
-    def submissions(self, cik: str | int) -> dict[str, Any]:
+    def submissions(self, cik: str | int, max_age_s: float = 6 * 3600) -> dict[str, Any]:
+        """Company profile and recent filings. ``max_age_s``: how old a cached copy may be (a check for
+        new filings asks for a fresh one)."""
         c = pad_cik(cik)
-        result: dict[str, Any] = self.get_json(SUBMISSIONS_URL.format(cik=c), f"submissions_{c}", 6 * 3600)
+        result: dict[str, Any] = self.get_json(SUBMISSIONS_URL.format(cik=c), f"submissions_{c}", max_age_s)
         return result
 
     def companyfacts(self, cik: str | int) -> dict[str, Any]:

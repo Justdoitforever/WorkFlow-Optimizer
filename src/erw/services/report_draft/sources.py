@@ -52,6 +52,9 @@ class Sources:
     problems: list[str] = field(default_factory=list)  # "<source>: <error>" for each unreadable source
     notes: list[str] = field(default_factory=list)  # figures left out on purpose, with the reason
     edgar_checked: bool = False  # EDGAR was asked (False: no ticker / CIK to ask with)
+    # an earnings-update run: the filings it reacts to and the earlier approved run's history, forecast,
+    # valuation and view (erw.services.update_run.context), plus this run's approved history; else None
+    update: dict[str, Any] | None = None
     _short: dict[int, str] = field(default_factory=dict, repr=False, compare=False)
 
     @property
@@ -113,6 +116,15 @@ def load(
         src.docs = research_docs.own_documents(run_id) if run_id else []
     except Exception as exc:  # noqa: BLE001 - a store problem is reported, not guessed around
         src.problems.append(f"Uploaded documents: could not be read ({type(exc).__name__}: {exc})")
+    if run_id and str((view or {}).get("layout") or "") == "earnings_update":
+        try:
+            from erw.services import update_run
+
+            src.update = update_run.context(run_id)
+            if src.update is not None:
+                src.update["history"] = inherited.get(StageId.HISTORY.key) or {}
+        except Exception as exc:  # noqa: BLE001 - reported: the note then compares with nothing
+            src.problems.append(f"Earlier approved run: could not be read ({type(exc).__name__}: {exc})")
     if edgar:
         read_edgar(src, company, client)
     else:
