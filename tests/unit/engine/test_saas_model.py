@@ -5,6 +5,7 @@ balanced, cases in order, and nothing the company does not report is estimated. 
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 import pytest
@@ -231,6 +232,41 @@ def test_a_loss_making_upside_does_not_lose_more_than_the_base(models: dict[str,
         assert inc["downside"]["eps_diluted"][i] < inc["base"]["eps_diluted"][i]
 
 
+def _sm(out: dict[str, Any], case: str = "base") -> dict[str, Any]:
+    return next(a for a in out["assumptions"] if a["driver"] == "sm_pct" and a["case"] == case)
+
+
+def test_sales_and_marketing_falls_with_scale_toward_a_mature_level(models: dict[str, Any]) -> None:
+    # Snowflake spent 44% of revenue on S&M in FY2026, falling about 3 points a year: practice is operating
+    # leverage at that pace, not the FY2026 ratio held for five years (which widened the loss every year)
+    snow = models["snow"]
+    row = _sm(snow)
+    vals = list(row["values"].values())
+    last = snow["schedules"]["base_rates"]["sm_pct"]["last"]
+    assert vals[0] < last and all(b < a for a, b in zip(vals, vals[1:], strict=False))
+    assert vals[-1] >= 0.25 and "Operating leverage" in row["method"] and "own S&M fell" in row["method"]
+    inc = snow["statements"]["base"]["income_statement"]
+    margins = [o / r for o, r in zip(inc["operating_income"], inc["revenue"], strict=True)]
+    assert all(b > a for a, b in zip(margins, margins[1:], strict=False))
+    # Salesforce falls faster than five years allow before the floor: it stops at the mature level
+    assert list(_sm(models["crm"])["values"].values())[-1] == pytest.approx(0.25)
+    # the cases keep their margin shift around the base path
+    up, down = _sm(snow, "upside")["values"], _sm(snow, "downside")["values"]
+    assert all(up[p] < row["values"][p] < down[p] for p in row["values"])
+
+
+def test_sales_and_marketing_already_at_a_mature_level_or_without_defaults_is_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rates = {"sm_pct": {"by_year": {"FY2024": 0.22, "FY2025": 0.21}, "last": 0.21}}
+    assert sm.sm_leverage(rates, ["FY2026E", "FY2027E"]) is None
+    high = {"sm_pct": {"by_year": {"FY2024": 0.42, "FY2025": 0.40}, "last": 0.40}}
+    vals, method, _ = sm.sm_leverage(high, ["FY2026E", "FY2027E"]) or ([], "", "")
+    assert vals == [pytest.approx(0.38), pytest.approx(0.36)] and "fell 2.0%" in method
+    monkeypatch.setattr(industry_library, "operating_leverage", lambda module_id: {})
+    assert sm.sm_leverage(high, ["FY2026E", "FY2027E"]) is None  # no industry defaults: last year is held
+
+
 def test_buybacks_default_to_no_more_than_free_cash_flow(models: dict[str, Any]) -> None:
     # Snowflake bought back more than its FCF in FY2025 (from its cash pile): not a run-rate
     vals = [a for a in models["snow"]["assumptions"] if a["driver"] == "buyback_fcf_pct"]
@@ -357,3 +393,56 @@ def test_arr_only_for_later_quarters_is_not_used_and_the_note_says_what_stage3_h
     why = next(x["why"] for x in s["not_reported"] if x["item"] == "ARR")
     assert "Q2 FY2027" in why and "not at a fiscal year end" in why
     assert "no ARR line" not in why
+
+
+def test_a_high_growth_company_fades_over_ten_years_not_five(models: dict[str, Any]) -> None:
+    # CrowdStrike's ARR grew 23.8% in FY2026: practitioners fade that over about ten years (the Stage 5 SaaS
+    # DCF continues the fade after the explicit years), not to 3% within five
+    rows = {
+        a["driver"]: list(a["values"].values())
+        for a in models["crwd"]["assumptions"]
+        if a["case"] == "base" and a["driver"] in ("arr_nrr", "new_logo_pct")
+    }
+    growth = [n - 1 + new for n, new in zip(rows["arr_nrr"], rows["new_logo_pct"], strict=True)]
+    assert growth[0] == pytest.approx(0.238 - (0.238 - 0.03) / 10, abs=0.002)
+    assert growth[-1] > 0.12
+    nrr = next(a for a in models["crwd"]["assumptions"] if a["driver"] == "arr_nrr" and a["case"] == "base")
+    assert "over 10 years" in nrr["method"]
+    # Adobe's subscription revenue grows below the high-growth rate: it reaches 3% by the last forecast year
+    adbe = next(
+        a
+        for a in models["adbe"]["assumptions"]
+        if a["driver"] == "subscription_growth" and a["case"] == "base"
+    )
+    assert list(adbe["values"].values())[-1] == pytest.approx(0.03)
+    assert "by the last forecast year" in adbe["method"]
+
+
+def test_the_current_year_sets_the_first_year_from_the_reported_quarters(models: dict[str, Any]) -> None:
+    # CrowdStrike FY2027: Q1-Q3 reported 4,440; the ARR build alone gave a fourth quarter below the third
+    out = copy.deepcopy(models["crwd"])
+    out["schedules"]["current_year"] = {
+        "fy": "FY2027",
+        "period": "FY2027E",
+        "line": "revenue",
+        "apply": True,
+        "quarters": {"Q1 FY2027": 1385.629, "Q2 FY2027": 1470.897, "Q3 FY2027": 1583.419},
+        "prior": {"Q1 FY2026": 1103.434, "Q2 FY2026": 1168.952, "Q3 FY2026": 1234.244, "Q4 FY2026": 1305.375},
+    }
+    arr_before = _saas(out)["arr"]["ending"]
+    new = fc.recalc(out)
+    ytd = 1385.629 + 1470.897 + 1583.419
+    q4 = 1305.375 * (ytd / (1103.434 + 1168.952 + 1234.244))
+    for case, k in (("base", 1.0), ("upside", 1.02), ("downside", 0.98)):
+        rev = new["statements"][case]["income_statement"]["revenue"][1]
+        assert rev == pytest.approx(ytd + q4 * k, rel=1e-4), case
+    assert _saas(new)["arr"]["ending"] == pytest.approx(arr_before)  # ARR growth stays the lever
+    row = next(a for a in new["assumptions"] if a["driver"] == "arr_conversion" and a["case"] == "base")
+    assert row["method"].startswith("Current year from reported quarters")
+    assert new["schedules"]["quarters"]["base"]["rows"][0]["revenue"] == pytest.approx(q4, rel=1e-4)
+    # off: the annual drivers set the year again
+    out2 = copy.deepcopy(new)
+    out2["schedules"]["current_year"]["apply"] = False
+    assert fc.recalc(out2)["statements"]["base"]["income_statement"]["revenue"][1] == pytest.approx(
+        out["statements"]["base"]["income_statement"]["revenue"][1], rel=0.05
+    )

@@ -484,6 +484,11 @@ def recalc(payload: dict[str, Any]) -> dict[str, Any]:
     rates = schedules.get("base_rates") or {}
     assumptions = flag_outliers(list(out.get("assumptions") or []), rates)
     by_case = _drivers_by_case(assumptions)
+    if own_build and saas_model.is_saas(base):  # the year to date, as the driver trees set it for the others
+        assumptions = saas_model.apply_current_year(
+            base, assumptions, driver_tree.current_estimates(out, list(by_case))
+        )
+        by_case = _drivers_by_case(assumptions)
     settings = settings_of(schedules)
     if bank_model.is_bank(base):
         settings["capital"] = schedules.get("bank_capital") or {}

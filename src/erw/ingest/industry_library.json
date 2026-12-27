@@ -231,6 +231,7 @@
         {"id": "nrr_peak", "label": "Net revenue retention", "line": "saas.arr.nrr", "rule": "history_peak", "history": "arr_nrr", "unit": "pct", "why": "retention above the best year the company has reported assumes expansion it has not shown"},
         {"id": "sm_leverage", "label": "Sales & marketing % of revenue", "line": "saas.margins.sm_pct", "rule": "gains_leverage", "unit": "pct", "why": "a maturing software company spends a falling share of revenue on sales and marketing as renewals grow; a flat or rising share while growth slows needs a reason"}
       ],
+      "operating_leverage": {"about": "Stage 4 SaaS default for sales and marketing % revenue (erw.engine.saas_model.sm_leverage): as a software company scales, S&M falls as a share of revenue. From the last reported year it falls each year by the company's own average decline over the last three years, held between min_step and max_step a year, and stops at mature_sm_pct, the level of mature, profitable software companies (large-cap software spends roughly 15% to 35% of revenue on S&M; 25% is the middle). A company already at or below that level keeps its last year.", "mature_sm_pct": 0.25, "min_step": 0.01, "max_step": 0.04},
       "sic": ["7371", "7372", "7373", "7374"],
       "segment_words": ["software", "subscription", "saas", "cloud applications", "licenses", "license", "digital media", "digital experience", "productivity", "business processes", "applications", "platform services"],
       "measures": [
