@@ -49,6 +49,9 @@ class ValuationView(BaseModel):
     broker_targets: dict[str, Any] = Field(default_factory=dict)
     # target multiples the brokers state, by method: {method: {median, n, brokers}}
     broker_multiples: dict[str, Any] = Field(default_factory=dict)
+    # reasonableness check (erw.engine.sanity): the analyst's justification per valuation flag,
+    # {flag id: {note, at, value, shown, label, period, benchmark}}. Advisory: never blocks approval.
+    sanity_notes: dict[str, Any] = Field(default_factory=dict)
 
 
 class ValuationStage(StageSpec):

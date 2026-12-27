@@ -39,6 +39,7 @@ import re
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import date
+from pathlib import Path
 from typing import Any
 
 from erw.ingest import industry_library as lib
@@ -358,7 +359,7 @@ def industry_benchmarks(
     if not (code.isdigit() and len(code) == 4):
         out.problems.append(f"No four-digit SEC SIC code for the company ({sic!r}): no industry benchmark.")
         return out
-    cache = client.cache_dir / "sec" / f"benchmarks_{code}_{out.year}_{int(min_revenue)}.json"
+    cache = _cache_path(client.cache_dir, code, out.year, min_revenue)
     if use_cache and cache.is_file() and time.time() - cache.stat().st_mtime < MAX_AGE_S:
         return _from_dict(json.loads(cache.read_text(encoding="utf-8")))
     n, read = _compute(client, [code], f"SIC {code}", out)
@@ -373,6 +374,32 @@ def industry_benchmarks(
     return out
 
 
+def _cache_path(cache_dir: Path, code: str, year: int, min_revenue: float) -> Path:
+    return cache_dir / "sec" / f"benchmarks_{code}_{year}_{int(min_revenue)}.json"
+
+
+def cached(
+    sic: str, *, cache_dir: Path | None = None, min_revenue: float = MIN_REVENUE
+) -> IndustryBenchmarks | None:
+    """What :func:`industry_benchmarks` last stored for the SIC code (its latest year), however old, or
+    None when nothing is stored or the file cannot be read. Reads no network: for a page render, which
+    must not wait on EDGAR. None means "not loaded on this computer", never "no such figures"."""
+    code = (sic or "").strip().split(" ")[0]
+    if not (code.isdigit() and len(code) == 4):
+        return None
+    if cache_dir is None:
+        from erw.config import settings
+
+        cache_dir = settings().cache_dir
+    found = sorted((cache_dir / "sec").glob(f"benchmarks_{code}_*_{int(min_revenue)}.json"))
+    for path in reversed(found):  # the year is in the name: the latest first
+        try:
+            return _from_dict(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError, TypeError):
+            continue
+    return None
+
+
 def _from_dict(d: dict[str, Any]) -> IndustryBenchmarks:
     metrics = {
         k: Benchmark(**{**v, "concepts": tuple(v["concepts"]), "urls": tuple(v["urls"])})
@@ -381,4 +408,12 @@ def _from_dict(d: dict[str, Any]) -> IndustryBenchmarks:
     return IndustryBenchmarks(**{**d, "metrics": metrics})
 
 
-__all__ = ["Benchmark", "IndustryBenchmarks", "cohort", "default_year", "industry_benchmarks", "position"]
+__all__ = [
+    "Benchmark",
+    "IndustryBenchmarks",
+    "cached",
+    "cohort",
+    "default_year",
+    "industry_benchmarks",
+    "position",
+]

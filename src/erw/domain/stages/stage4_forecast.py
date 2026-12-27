@@ -32,6 +32,9 @@ class ForecastView(BaseModel):
     # forecast is the cash flows; the discount rate prices them). Older forecasts may still carry them
     # here ({value, source, claim_type} per key); Stage 5 layers them under its own inputs.
     discount_inputs: dict[str, Any] = Field(default_factory=dict)
+    # reasonableness check (erw.engine.sanity): the analyst's justification per flag,
+    # {flag id: {note, at, value, shown, label, period, benchmark}}. Advisory: never blocks approval.
+    sanity_notes: dict[str, Any] = Field(default_factory=dict)
 
 
 def _rounded(obj: Any) -> Any:

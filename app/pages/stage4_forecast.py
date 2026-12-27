@@ -27,7 +27,14 @@ import dash_bootstrap_components as dbc
 import plotly.utils
 from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html, no_update, set_props
 
-from app.components import driver_rank, driver_tree, estimate_changes_panel, non_gaap_panel, street_chip
+from app.components import (
+    driver_rank,
+    driver_tree,
+    estimate_changes_panel,
+    non_gaap_panel,
+    sanity_panel,
+    street_chip,
+)
 from app.components.stage_panel import pid
 from erw.domain.models import StageId
 from erw.engine import bank_model, case_edits, model3
@@ -1518,6 +1525,7 @@ def work_area() -> html.Div:
                 active_tab="is",
                 className="erw-fin-tabs mt-2",
             ),
+            sanity_panel.layout(STAGE),
         ],
         className="erw-form",
     )
@@ -1685,3 +1693,4 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     driver_tree.register_callbacks(app, payload_id, f"{P}-case", f"{P}-scope")
     driver_rank.register_callbacks(app, payload_id)
     estimate_changes_panel.register_callbacks(app, payload_id)
+    sanity_panel.register_callbacks(app, STAGE, payload_id, pid("inherited", STAGE))

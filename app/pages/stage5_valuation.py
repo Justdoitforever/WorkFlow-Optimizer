@@ -31,7 +31,7 @@ from typing import Any
 import dash_bootstrap_components as dbc
 from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html, no_update
 
-from app.components import street_chip, terminal_panel
+from app.components import sanity_panel, street_chip, terminal_panel
 from app.components import valuation_charts as charts
 from app.components.stage_panel import pid
 from app.services import session_factory, workflow
@@ -1821,6 +1821,7 @@ def work_area() -> html.Div:
             html.Div(id=f"{P}-street-targets"),
             inputs,
             html.Div(id=f"{P}-results", className="mt-3"),
+            sanity_panel.layout(STAGE),
         ],
         className="erw-form",
     )
@@ -3129,6 +3130,7 @@ FORM_KEYS = [
 
 def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     payload_id, inherited_id = pid("payload", STAGE), pid("inherited", STAGE)
+    sanity_panel.register_callbacks(app, STAGE, payload_id, inherited_id)
 
     @app.callback(
         Output(f"{P}-results", "children"),
