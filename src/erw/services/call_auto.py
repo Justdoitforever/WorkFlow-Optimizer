@@ -9,8 +9,11 @@
    but it is the press release (plus the CFO's commentary where the company furnishes one), **not** the
    call. The result is labelled so, and the analyst is asked to upload the transcript for the Q&A.
 
-No transcript site is scraped: the free ones forbid automated collection in their terms of use, and
-paid transcript APIs need a key the owner has not approved (see ``docs/design/earnings-call-auto.md``).
+3. Alpha Vantage, when the owner's key is set (``ERW_ALPHA_VANTAGE_KEY``): the full transcript of the
+   latest release's call, same fiscal quarter, dated by the filing (:mod:`erw.ingest.alpha_vantage`).
+
+No transcript website is read: the free ones forbid automated collection in their terms of use (see
+``docs/design/earnings-call-auto.md``).
 
 **What happens** (:func:`run_job`, started in the background by :func:`ensure` when a run is opened and
 again when a new transcript is uploaded or a newer 8-K appears):
@@ -214,11 +217,30 @@ class Found:
     primary: er.Material | None = None
     others: list[er.Material] = field(default_factory=list)  # earlier calls and the release series
     notes: list[str] = field(default_factory=list)
+    release: er.Material | None = None  # the latest SEC release, when a transcript of its call replaced it
 
 
-def find(ctx: RunContext, client: Any = None, docs_base: Path | None = None) -> Found:
+def _av_call(av: Any, ctx: RunContext, release: er.Material, notes: list[str]) -> er.Material | None:
+    """Alpha Vantage's transcript of the call of ``release`` (same fiscal quarter, dated by the filing)."""
+    from erw.ingest import alpha_vantage as avm
+
+    quarter = avm.quarter_of(release.period)
+    if not quarter or not ctx.ticker:
+        return None
+    try:
+        entries = av.transcript(ctx.ticker.upper(), quarter)
+    except avm.AvError as exc:
+        notes.append(f"Alpha Vantage could not be asked for the {release.period} call ({exc}).")
+        return None
+    if not entries:
+        return None
+    return avm.material(ctx.ticker.upper(), quarter, entries, release.call_date, ctx.company)
+
+
+def find(ctx: RunContext, client: Any = None, docs_base: Path | None = None, av: Any = None) -> Found:
     """The run's latest call and the earlier material to compare it with. Never raises: what could not
-    be reached is said in ``notes``."""
+    be reached is said in ``notes``. With ``av`` (an Alpha Vantage client), the latest release's call
+    transcript replaces the release when Alpha Vantage has it."""
     found = Found()
     ups = uploaded(ctx.run_id, ctx.company, docs_base)
     releases: list[er.Material] = []
@@ -249,6 +271,10 @@ def find(ctx: RunContext, client: Any = None, docs_base: Path | None = None) -> 
     if ups and (not releases or ups[0].call_date >= _days_before(releases[0].call_date, SAME_CALL_DAYS)):
         found.primary = ups[0]
         found.others = [*ups[1:], *releases]
+    elif releases and av is not None and (call := _av_call(av, ctx, releases[0], found.notes)) is not None:
+        found.primary = call
+        found.release = releases[0]
+        found.others = [*releases[1:], *ups]
     elif releases:
         found.primary = releases[0]
         found.others = [*releases[1:], *ups]
@@ -450,6 +476,7 @@ def run_job(
     docs_base: Path | None = None,
     cache_base: Path | None = None,
     propose: bool = True,
+    av: Any = None,
 ) -> dict[str, Any]:
     """Find the run's latest call, score what is not cached, register it and offer the proposal.
     Synchronous; :func:`ensure` runs it on a background thread. Returns the final state."""
@@ -457,7 +484,7 @@ def run_job(
     seen = marker(run_id, cache_base)
     try:
         ctx = context(session_factory, run_id, client if client is not None else False, cache_base)
-        found = find(ctx, client, docs_base)
+        found = find(ctx, client, docs_base, av)
         data: dict[str, Any] = {
             **seen,
             "ticker": ctx.ticker,
@@ -510,7 +537,7 @@ def run_job(
         if load_record(ctx.ticker, primary_key, cache_base) is None:
             raise RuntimeError(f"The {_label(found.primary)} has no sentences that can be scored.")
         registered = dict(seen.get("registered") or {})
-        latest_release = next((m for m in todo if m.origin == "edgar"), None)
+        latest_release = found.release or next((m for m in todo if m.origin == "edgar"), None)
         if latest_release is not None and ca.call_key(latest_release) not in registered:
             # once per release: a document the analyst later removes from the run is not put back
             doc_id = register_release(ctx, latest_release, session_factory, docs_base)
@@ -578,9 +605,10 @@ def ensure(run_id: str | None, session_factory: Any, force: bool = False) -> dic
         }
 
         def work() -> None:
+            from erw.ingest import alpha_vantage
             from erw.ingest.sec import default_client
 
-            run_job(run_id, session_factory, client=default_client())
+            run_job(run_id, session_factory, client=default_client(), av=alpha_vantage.default_client())
             # The job itself may have added the release to the store: that file counts as checked. A
             # transcript the analyst uploaded while the job ran was not read, so it must make the next
             # call due (taking the store as it is now would leave it unscored until the recheck).

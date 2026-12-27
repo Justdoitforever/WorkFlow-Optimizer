@@ -316,6 +316,8 @@ def mentions_in(mat: er.Material, resolver: pm.Resolver, label: str) -> list[dic
             explicit = m.name in cued or (m.enumerated and bool(EXPLICIT.search(text)))
             if not explicit and m.name.lower() in own:
                 continue  # the company's own product, in a sentence that mentions competitors
+            if not explicit and _adjective_only(text, m.name, comp):
+                continue  # "American banks", "Basel III rules": a word of a company's name, not the company
             out.append(
                 {
                     "key": comp.key,
@@ -332,6 +334,44 @@ def mentions_in(mat: er.Material, resolver: pm.Resolver, label: str) -> list[dic
                 }
             )
     return out
+
+
+_ROMAN = r"[IVX]{1,4}"
+_NOT_A_NOUN = {
+    *"and or nor but to in on at of for from with by is are was were be been has have had".split(),
+    *"will would can".split(),
+    *"could should may might as than then that which who whom whose its it we they them us our their".split(),
+    *"too also again today now here there this these those so just even still very".split(),
+    *"competition competitor competitors competing rival rivals".split(),  # "PayPal competition" is PayPal
+}
+
+
+def _modifier_after(text: str, end: int) -> bool:
+    m = re.match(rf"\s+([a-z][a-z-]*|{_ROMAN})\b", text[end:])
+    if m is None:
+        return False
+    return re.fullmatch(_ROMAN, m.group(1)) is not None or m.group(1) not in _NOT_A_NOUN
+
+
+def _adjective_only(text: str, name: str, comp: Any) -> bool:
+    """True when the name is a word of the company's registered name used as something else:
+    * one word, not the ticker, followed every time by a noun or a numeral ("American banks", "Basel III");
+    * the first word of the registered name plus words that are not in it ("Basel III" for Basel Medical
+      Group), which the name list matched by its first word only.
+    A brand alias ("Google Cloud" for Alphabet) is untouched: its first word is not the registered name's."""
+    words = name.split()
+    full = str(getattr(comp, "name", "") or "")
+    full_words = [w.lower().strip(",.") for w in full.split()]
+    if not words or not full_words or name.strip().lower() == str(getattr(comp, "ticker", "") or "").lower():
+        return False
+    if len(words) > 1:
+        if words[0].lower() != full_words[0]:
+            return False
+        return any(w.lower().strip(",.") not in full_words for w in words[1:])
+    if len(full_words) < 2 or full_words == [name.lower()]:
+        return False
+    hits = list(re.finditer(rf"\b{re.escape(name)}\b", text))
+    return bool(hits) and all(_modifier_after(text, h.end()) for h in hits)
 
 
 # ------------------------------------------------------------------ scoring
@@ -492,6 +532,8 @@ def _label(mat: er.Material) -> str:
             if "earnings call" in mat.source
             else f"Transcript {mat.call_date}"
         )
+    if mat.origin == "alphavantage":
+        return f"Earnings call {mat.call_date} (Alpha Vantage)"
     if mat.origin == "ir":
         return f"{er.KIND_LABEL.get(mat.kind, 'Call material')} {mat.call_date} (investor-relations site)"
     return f"{er.KIND_LABEL.get(mat.kind, 'Call material')} {mat.call_date} (SEC)"
@@ -595,9 +637,12 @@ def gather(
     years: int = ch.YEARS,
     today: date | None = None,
     ir: Any = None,
+    av: Any = None,
 ) -> tuple[list[er.Material], list[str], str]:
     """(materials, notes, the window's first day): uploads, then EDGAR, then the company's investor-relations
-    site when ``ir`` (an :class:`erw.ingest.ir_site.IrReader`) is given. Never raises."""
+    site when ``ir`` (an :class:`erw.ingest.ir_site.IrReader`) is given, and Alpha Vantage transcripts for
+    the quarters EDGAR's results filings name when ``av`` (an :class:`erw.ingest.alpha_vantage.AvClient`)
+    is given. Never raises."""
     notes: list[str] = []
     since = ch.since_date(years, today)
     mats: list[er.Material] = []
@@ -628,6 +673,8 @@ def gather(
                 f"SEC EDGAR could not be read ({exc}), so no filed call material was used. That is not the "
                 "same as the company filing none."
             )
+    if av is not None:
+        mats = merge_ir(mats, _av_materials(av, ticker, mats, company, since, notes))
     if ir is not None:
         found = _ir_materials(ir, sub, mats, company or ticker, since, notes, client, cik)
         mats = merge_ir(mats, found)
@@ -643,6 +690,39 @@ def gather(
 
 
 _RANK = {er.TRANSCRIPT: 3, er.REMARKS: 2}
+
+
+def _av_materials(
+    av: Any, ticker: str, mats: list[er.Material], company: str, since: str, notes: list[str]
+) -> list[er.Material]:
+    """Alpha Vantage transcripts for the fiscal quarters the company's own SEC results filings name, each
+    dated by its filing. Quarters with no named period are not asked about (Alpha Vantage gives no date)."""
+    from erw.ingest import alpha_vantage as avm
+
+    wanted = []
+    for m in mats:
+        if m.origin == "edgar" and m.call_date >= since:
+            q = avm.quarter_of(m.period)
+            if q:
+                wanted.append((q, m.call_date))
+    if not wanted:
+        notes.append(
+            "Alpha Vantage was not asked: no SEC results filing in the window names its fiscal quarter, "
+            "and Alpha Vantage gives no call date to match."
+        )
+        return []
+    try:
+        res = avm.history(av, ticker.upper(), wanted, company)
+    except Exception as exc:  # noqa: BLE001 - one source failing never stops the scan
+        notes.append(f"Alpha Vantage could not be read ({type(exc).__name__}); nothing was taken from it.")
+        return []
+    notes += res.notes
+    if res.unchecked:
+        notes.append(_INCOMPLETE)
+    return res.materials
+
+
+_INCOMPLETE = "Some quarters were not checked yet; the scan runs again tomorrow."
 
 
 def release_html(client: Any, cik: str, mats: list[er.Material], limit: int = 4) -> list[str]:
@@ -737,10 +817,11 @@ def run(
     years: int = ch.YEARS,
     today: date | None = None,
     ir: Any = None,
+    av: Any = None,
 ) -> dict[str, Any]:
     """Gather, scan, cache. Synchronous; :func:`ensure` runs it in the background."""
     today = today or date.today()
-    mats, notes, since = gather(ticker, cik, company, client, run_id, docs_base, years, today, ir)
+    mats, notes, since = gather(ticker, cik, company, client, run_id, docs_base, years, today, ir, av)
     book = pm.book_for(client) if client is not None else None
     if book is None and client is None and mats:
         book = _offline_book()
@@ -800,6 +881,8 @@ def due(ticker: str, run_id: str, docs_base: Path | None = None, cache_base: Pat
         age = time.time() - datetime.fromisoformat(old["scanned_at"]).timestamp()
     except (KeyError, ValueError):
         return True
+    if _INCOMPLETE in (old.get("notes") or []) and age > 86400:
+        return True  # quarters a daily limit left unchecked
     return age > STALE_S or (bool(run_id) and upload_signature(run_id, docs_base) != old.get("uploads", ""))
 
 
@@ -846,7 +929,10 @@ def ensure(run_id: str | None, session_factory: Any, force: bool = False) -> dic
                 from erw.ingest import ir_site
 
                 ir = ir_site.default_reader()
-            res = run(ticker, cik=cik, company=company, client=default_client(), run_id=run_id, ir=ir)
+            from erw.ingest import alpha_vantage
+
+            av = alpha_vantage.default_client()
+            res = run(ticker, cik=cik, company=company, client=default_client(), run_id=run_id, ir=ir, av=av)
             n = len(res["competitors"])
             _set(ticker, "done", f"Competitor scan: {n} named across {len(res['materials'])} call documents.")
         except Exception as exc:  # noqa: BLE001 - shown on the page; the page keeps working

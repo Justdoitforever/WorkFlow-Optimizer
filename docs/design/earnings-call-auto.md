@@ -125,3 +125,22 @@ Code: `erw/ingest/ir_site.py`; used by `competitor_scan.gather` as the third sou
 - **Cache**: `data/cache/ir/<host>/`, pages for a day, documents for 30 days. `ERW_IR_SITE=0` turns it off.
 - **Gaps** are stated by the scan's coverage line ("Call transcripts found for 2025, 2026 … No call
   transcript for 2022 to 2024"); nothing is proposed for those years.
+
+## Alpha Vantage transcripts (the owner's free key)
+
+Code: `erw/ingest/alpha_vantage.py`; used by `competitor_scan.gather` (every quarter in the window) and
+`call_auto.find` (the latest release's call). Key: `ERW_ALPHA_VANTAGE_KEY` in `.env`; without it the source
+is off.
+
+- **Which quarters**: Alpha Vantage indexes calls by fiscal quarter ("2024Q2" = Adobe's "Q2 FY 2024" call)
+  and gives no date, so only quarters the company's own SEC results filings name are asked for, each dated
+  by that filing (the first, when an amendment names the quarter again). Nothing else is guessed.
+- **Budget**: free tier 25 requests a day, about one a second. Requests are counted per day in
+  `data/cache/alphavantage/_usage.json`; transcripts are cached for good, "no transcript" for 30 days. A
+  "slow down" or limit reply stops the run, the quarters left are noted as not checked (never as having no
+  transcript), and the competitor scan runs again the next day. Five years of one company is about 20
+  requests, so a new company takes a day or two the first time and nothing after.
+- **Precedence**: an uploaded transcript of the same call wins; an Alpha Vantage transcript replaces the SEC
+  press release or prepared remarks of that day; an IR-site copy of the same call is dropped.
+- **Terms** (read 2026-12-27): the free key is for personal, non-commercial use; nothing against keeping
+  responses locally. The key is never written to the cache, notes or links.
