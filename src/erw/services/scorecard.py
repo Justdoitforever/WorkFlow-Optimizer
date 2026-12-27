@@ -149,10 +149,19 @@ def price_target(valuation: dict[str, Any]) -> float | None:
 
 
 def price_target_label(valuation: dict[str, Any]) -> str:
-    """ "20.0x P/E" for the target's method, or "" without a multiple-based target."""
+    """ "20.0x P/E" for the target's method, or "" without a multiple-based target. A weighted target names
+    the methods that make it up ("60% 9.0x EV/NTM revenue + 40% DCF"), and only those: a primary method
+    left out for want of a value is not named as the target's basis."""
     pt = valuation.get("price_target") or {}
     x, label = _num(pt.get("multiple")), str(pt.get("label") or "")
-    return f"{x:.1f}x {label}" if x is not None and label else label
+    own = f"{x:.1f}x {label}" if x is not None and label else label
+    weights = [w for w in pt.get("weights") or [] if isinstance(w, dict) and w.get("label")]
+    if not weights:
+        return own
+    parts = [own if w.get("method") == pt.get("method") and own else str(w["label"]) for w in weights]
+    if len(parts) == 1:
+        return parts[0]
+    return " + ".join(f"{_num(w.get('weight')) or 0:.0%} {p}" for w, p in zip(weights, parts, strict=True))
 
 
 def expected_value(valuation: dict[str, Any], forecast: dict[str, Any]) -> float | None:

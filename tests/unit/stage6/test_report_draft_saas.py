@@ -108,3 +108,37 @@ def test_fcf_less_stock_compensation_is_checked_against_its_own_line(crwd: dict[
     text = f"For FY28E that means free cash flow less stock compensation of ${v:,.0f}m."
     found = [f for f in rn.scan(text, refs) if f.text.startswith("$")]
     assert found and all(f.metric == "fcf_less_sbc" and f.status != rn.MISMATCH for f in found)
+
+
+def test_net_new_arr_is_never_read_as_arr(crwd: dict[str, Any]) -> None:
+    # the longer wording wins where two overlap: "Net new ARR" is its own measure, not ending ARR
+    refs = rn.references(crwd)
+    arr = crwd[StageId.FORECAST.key]["schedules"]["base"]["saas"]["arr"]
+    nna = arr["base"] - arr["prior"]
+    text = f"Net new ARR was ${nna:,.0f}m in FY26, taking ending ARR to ${arr['base']:,.0f}m."
+    found = {f.text: f for f in rn.scan(text, refs) if f.text.startswith("$")}
+    assert found[f"${nna:,.0f}m"].metric == "net_new_arr"
+    assert all(f.status != rn.MISMATCH for f in found.values())
+
+
+def test_the_fcf_after_sbc_sentence_reads_each_figure_as_its_own_measure(crwd: dict[str, Any]) -> None:
+    # the drafted wording names each figure before it: free cash flow, free cash flow after SBC, then SBC
+    # (it used to read "...from $1,310m to $214m after SBC", and the $214m was checked as SBC)
+    refs = rn.references(crwd)
+    fcf, sbc = refs.values("fcf", 2026)[0].value, refs.values("sbc", 2026)[0].value
+    text = (
+        f"In FY26 free cash flow was ${fcf:,.0f}m and free cash flow after SBC ${fcf - sbc:,.0f}m, less "
+        f"stock-based compensation of ${sbc:,.0f}m."
+    )
+    found = [f for f in rn.scan(text, refs) if f.text.startswith("$")]
+    assert [f.metric for f in found] == ["fcf", "fcf_less_sbc", "sbc"]
+    assert found[0].status != rn.MISMATCH and found[2].status != rn.MISMATCH
+
+
+def test_without_broker_reports_the_debates_say_none_are_uploaded(crwd: dict[str, Any]) -> None:
+    # no broker notes at all: the section says so, never that "the uploaded broker reports" lack a view
+    src = rdft.load(None, crwd, {}, context={}, edgar=False)
+    d = rdft.draft(src, template_for("sell_side", "sell_side_note"))
+    body = " ".join(s.body for s in d.sections)
+    assert "No debate could be drafted: no broker reports are uploaded for this company" in body
+    assert "the uploaded broker reports have no sentences" not in body

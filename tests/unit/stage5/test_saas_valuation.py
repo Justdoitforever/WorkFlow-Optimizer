@@ -582,3 +582,19 @@ def test_the_stage4_saas_template_feeds_the_valuation_and_its_exhibits() -> None
         if key == "saas_arr_bridge":
             a = sx.arr_rows(d)
             assert a["periods"][a["n_hist"]] in lead  # the next forecast year, not the last
+
+
+def test_the_target_label_names_only_the_methods_that_make_it(models) -> None:
+    # EV/Sales without a multiple is left out: the target is the DCF alone and is never called EV/NTM revenue
+    from erw.services import scorecard
+
+    f = models["crwd"]
+    inp = inputs(f, "crwd", multiple=None)
+    inp["saas"] = {"terminal_margin": 0.2}
+    out = val.compute(f, inp)
+    assert [w["method"] for w in out["price_target"]["weights"]] == ["dcf"]
+    label = scorecard.price_target_label(out)
+    assert label.startswith("DCF") and "EV/NTM revenue" not in label
+    both = val.compute(f, {**inputs(f, "crwd"), "saas": {"terminal_margin": 0.2}})
+    label2 = scorecard.price_target_label(both)
+    assert label2.startswith("60% 9.0x EV/NTM revenue + 40% DCF"), label2

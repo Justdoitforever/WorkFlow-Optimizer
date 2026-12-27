@@ -834,11 +834,17 @@ def _comps_lines(c: Ctx) -> list[tuple[str, str]]:
 def debates_section(c: Ctx) -> Writer:
     w = Writer()
     if not c.debates:
+        has_notes = any(r.get("doc_type") == "broker_report" for r in c.src.docs)
+        why = (
+            "the uploaded broker reports have no sentences about this company's drivers and KPIs with a view "
+            "for or against"
+            if has_notes
+            else "no broker reports are uploaded for this company"
+        )
         w.raw(
-            "_No debate could be drafted: the uploaded broker reports have no sentences about this "
-            "company's drivers and KPIs with a view for or against, and no terminal export gives the range "
-            "of the Street's estimates. Add broker reports or a consensus export (Stage 5, Street data), or "
-            "write the debates by hand._"
+            f"_No debate could be drafted: {why}, and no terminal export gives the range of the Street's "
+            "estimates. Add broker reports or a consensus export (Stage 5, Street data), or write the "
+            "debates by hand._"
         )
         return w
     for i, deb in enumerate(c.debates, start=1):

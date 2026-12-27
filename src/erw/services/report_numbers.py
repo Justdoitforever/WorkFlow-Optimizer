@@ -167,6 +167,7 @@ VOCAB: tuple[Metric, ...] = (
         MONEY,
         r"FCF (?:less|minus|net of|after) SBC",
         r"free cash flow (?:less|minus|net of|after) (?:stock|share)(?:-based)? compensation",
+        r"free cash flow (?:less|minus|net of|after) SBC",
     ),
     _m("rule_of_40", "Rule of 40", PCT, r"Rule of 40(?: score)?"),
     _m("sales_marketing", "Sales and marketing", MONEY, r"sales (?:and|&) marketing(?: expense)?", r"S&M"),
@@ -968,12 +969,16 @@ def _nearest(
 
 
 def _mentions(text: str, refs: Refs) -> list[tuple[int, int, list[str]]]:
-    """Metric mentions in ``text`` (longest alias wins where two overlap)."""
-    out: list[tuple[int, int, list[str]]] = []
-    for rx, keys in refs.aliases:
+    """Metric mentions in ``text``: where two overlap, the longer text matched wins ("net new ARR" over
+    "ARR"), then the longer alias (the order of ``refs.aliases``)."""
+    found: list[tuple[int, int, int, list[str]]] = []
+    for rank, (rx, keys) in enumerate(refs.aliases):
         for m in rx.finditer(text):
-            if not any(a < m.end() and m.start() < b for a, b, _ in out):
-                out.append((m.start(), m.end(), keys))
+            found.append((m.start(), m.end(), rank, keys))
+    out: list[tuple[int, int, list[str]]] = []
+    for a0, b0, _rank, keys in sorted(found, key=lambda x: (x[0] - x[1], x[2], x[0])):
+        if not any(a < b0 and a0 < b for a, b, _ in out):
+            out.append((a0, b0, keys))
     return sorted(out)
 
 

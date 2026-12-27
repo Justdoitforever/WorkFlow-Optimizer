@@ -174,9 +174,9 @@ def estimates_lines(c: Any, w: Writer) -> None:
     if fs and fs.get("n_hist"):
         i = fs["n_hist"] - 1
         w.say(
-            f"In {fs['periods'][i]} stock-based compensation of "
-            f"{musd(fs['pre'][i] - fs['after'][i])} took free "
-            f"cash flow from {musd(fs['pre'][i])} to {musd(fs['after'][i])} after SBC",
+            f"In {fs['periods'][i]} free cash flow was {musd(fs['pre'][i])} and free cash flow after SBC "
+            f"{musd(fs['after'][i])}, less stock-based compensation of "
+            f"{musd(fs['pre'][i] - fs['after'][i])}",
             FACT,
             c.r(3),
         ).cite("saas_fcf_sbc")
