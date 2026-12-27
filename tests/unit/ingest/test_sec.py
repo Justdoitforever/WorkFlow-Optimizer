@@ -184,3 +184,33 @@ def test_dotenv_never_overrides(tmp_path, monkeypatch):
 def test_fixture_files_are_json():
     for f in FIX.glob("*.json"):
         json.loads(f.read_text(encoding="utf-8"))
+
+
+def test_balance_check_adds_back_non_controlling_interests() -> None:
+    # CrowdStrike, 2024-07-31 10-Q: assets - liabilities - parent equity = its $37.7M non-controlling interest,
+    # 0.52% of assets: over the 0.5% tolerance unless the interest is added back
+    from erw.ingest.xbrl import ReportedFact
+
+    def fact(key: str, value: float) -> ReportedFact:
+        return ReportedFact(
+            key, key, "at 2024-07-31", "I", "2024-07-31", value, "USD", key, "10-Q", "a", "", ""
+        )
+
+    facts = [fact("total_assets", 7_202_474_000), fact("total_liabilities", 4_311_884_000)]
+    facts.append(fact("equity", 7_202_474_000 - 4_311_884_000 - 37_675_000))
+    assert not balance_check(facts)[0][1]
+    cf = {
+        "facts": {
+            "us-gaap": {
+                "MinorityInterest": {
+                    "units": {"USD": [{"end": "2024-07-31", "val": 37_675_000, "filed": "2024-08-29"}]}
+                }
+            }
+        }
+    }
+    end, ok, detail = balance_check(facts, companyfacts=cf)[0]
+    assert (
+        ok
+        and "non-controlling interests and temporary equity 37,675,000" in detail
+        and detail.endswith("= 0")
+    )

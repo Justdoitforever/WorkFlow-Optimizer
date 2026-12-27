@@ -135,7 +135,7 @@ class HistoryAgent:
         layout_skipped: list[str] = []
         proposals += self._company_proposals(ctx, client, cik, companyfacts, current, layout_skipped)
         proposals += self._gap_proposals(ctx, companyfacts, current, proposals, layout_skipped)
-        checks = balance_check(facts)
+        checks = balance_check(facts, companyfacts=companyfacts)
         if checks:
             ties = all(ok for _, ok, _ in checks)
             proposals.append(

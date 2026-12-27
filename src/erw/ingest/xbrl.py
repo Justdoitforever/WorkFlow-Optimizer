@@ -319,17 +319,47 @@ def extract(companyfacts: dict[str, Any], years: int = 4, quarters: int = 4) -> 
     return out
 
 
-def balance_check(facts: list[ReportedFact], tolerance: float = 0.005) -> list[tuple[str, bool, str]]:
-    """Assets = liabilities + equity at each balance date that has all three."""
+# Balance-sheet items between liabilities and the parent's equity: non-controlling interests (in equity, and
+# redeemable ones in temporary equity) and the parent's redeemable (temporary) equity.
+BETWEEN_LIABILITIES_AND_EQUITY = (
+    "MinorityInterest",
+    "RedeemableNoncontrollingInterestEquityCarryingAmount",
+    "TemporaryEquityCarryingAmountAttributableToParent",
+)
+
+
+def between_liabilities_and_equity(companyfacts: dict[str, Any] | None) -> dict[str, float]:
+    """Balance date -> non-controlling interests plus temporary equity, as last filed (0 when not reported)."""
+    gaap = (companyfacts or {}).get("facts", {}).get("us-gaap", {})
+    out: dict[str, float] = {}
+    for concept in BETWEEN_LIABILITIES_AND_EQUITY:
+        latest: dict[str, tuple[str, float]] = {}
+        for row in gaap.get(concept, {}).get("units", {}).get("USD", []):
+            end, filed, val = row.get("end"), str(row.get("filed") or ""), row.get("val")
+            if end and isinstance(val, (int, float)) and (end not in latest or filed >= latest[end][0]):
+                latest[end] = (filed, float(val))
+        for end, (_, val) in latest.items():
+            out[end] = out.get(end, 0.0) + val
+    return out
+
+
+def balance_check(
+    facts: list[ReportedFact], tolerance: float = 0.005, companyfacts: dict[str, Any] | None = None
+) -> list[tuple[str, bool, str]]:
+    """Assets = liabilities + equity at each balance date that has all three. ``equity`` is the parent's
+    equity, so non-controlling interests and temporary equity (from ``companyfacts``) are added back."""
     by_end: dict[str, dict[str, float]] = {}
     for f in facts:
         if f.key in ("total_assets", "total_liabilities", "equity"):
             by_end.setdefault(f.end, {})[f.key] = f.value
+    between = between_liabilities_and_equity(companyfacts)
     out = []
     for end, v in sorted(by_end.items()):
         if len(v) < 3:
             continue
-        diff = v["total_assets"] - v["total_liabilities"] - v["equity"]
+        mid = between.get(end, 0.0)
+        diff = v["total_assets"] - v["total_liabilities"] - v["equity"] - mid
         ok = abs(diff) <= tolerance * max(abs(v["total_assets"]), 1.0)
-        out.append((end, ok, f"assets {v['total_assets']:,.0f} - liabilities - equity = {diff:,.0f}"))
+        extra = f" - non-controlling interests and temporary equity {mid:,.0f}" if mid else ""
+        out.append((end, ok, f"assets {v['total_assets']:,.0f} - liabilities - equity{extra} = {diff:,.0f}"))
     return out
