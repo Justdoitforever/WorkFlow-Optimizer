@@ -40,6 +40,7 @@ from erw.domain.stages.stage2_business import has_financials
 from erw.engine import comps as cp
 from erw.engine import consensus as cons
 from erw.engine import discount as disc
+from erw.engine import method_options as mo
 from erw.engine import methods as mt
 from erw.engine import saas_valuation as sv
 from erw.engine import valuation as val
@@ -1850,6 +1851,8 @@ def target_panel() -> html.Div:
                 "Stage 6 market view.",
             ),
             html.Div(id=f"{P}-method-view", className="mb-2"),
+            html.Div(id=f"{P}-mopt", className="mb-1"),
+            html.Div(id=f"{P}-mopt-msg", className="mb-2 text-primary small"),
             dbc.Row(
                 [
                     dbc.Col(
@@ -2096,6 +2099,242 @@ def method_view(choice: dict[str, Any]) -> Any:
             )
         )
     return html.Div(items)
+
+
+def _source_line(e: dict[str, Any]) -> Any:
+    """One source of a method option: a broker report (page, sentence, its reason) or an SEC filing."""
+    if e.get("kind") == "broker":
+        mult = f" {e['multiple']:g}x" if e.get("multiple") else ""
+        basis = f" {e['basis']}" if e.get("basis") else ""
+        pt = e.get("price_target")
+        pt_s = f", PT ${pt:,.0f}" if isinstance(pt, int | float) else ""
+        bits: list[Any] = [
+            html.Strong(f"{e.get('broker', '')}"),
+            f" ({e.get('report_date', '')}{', ' + str(e['rating']) if e.get('rating') else ''}{pt_s})"
+            f"{mult}{basis}",
+            f", p.{e['page']}" if e.get("page") else "",
+        ]
+        if e.get("wacc"):
+            bits.append(f", WACC {e['wacc']:.1%}")
+        quote = str(e.get("quote") or "")[:300]
+        if e.get("stated_reason") and str(e["stated_reason"])[:60] not in quote:
+            bits.append(html.Em(f" Its reason: \u201c{e['stated_reason']}\u201d"))
+        if e.get("multiple_check"):
+            bits.append(html.Span(f" Check: {e['multiple_check']}.", className="text-warning"))
+        if quote:
+            bits.append(html.Div(f"\u201c{quote}\u201d", className="erw-hint"))
+        return html.Li(bits)
+    rng = e.get("range")
+    what = " ".join(
+        x
+        for x in (
+            str(e.get("metric") or ""),
+            str(e.get("period") or ""),
+            f"{rng[0]:g}x-{rng[1]:g}x" if rng else "",
+        )
+        if x
+    )
+    details = e.get("details") or {}
+    dcf = "; ".join(
+        f"{k.replace('_', ' ')} {v[0]:.1%}-{v[1]:.1%}"
+        if k != "terminal_multiple"
+        else f"exit {v[0]:g}x-{v[1]:g}x"
+        for k, v in details.items()
+        if isinstance(v, list) and len(v) == 2
+    )
+    if details.get("sbc"):
+        dcf = "; ".join(x for x in (dcf, str(details["sbc"])) if x)
+    return html.Li(
+        [
+            html.Strong(str(e.get("company") or "")),
+            f" ({e.get('form', '')} {e.get('date', '')}{', a Stage 2 peer' if e.get('peer') else ''})",
+            f", {e['advisor']}" if e.get("advisor") else "",
+            f": {e.get('analysis', '')}",
+            f", {what}" if what else "",
+            f", {dcf}" if dcf else "",
+            " (takeover basis: includes a control premium)" if e.get("takeover") else "",
+            " ",
+            html.A("filing", href=str(e.get("url") or ""), target="_blank", rel="noopener noreferrer"),
+            html.Div(f"Peers chosen: {e['why_selected']}", className="erw-hint")
+            if e.get("why_selected")
+            else None,
+        ]
+    )
+
+
+def method_options_view(opts: list[dict[str, Any]], research: dict[str, Any] | None) -> Any:
+    """'Valuation methods to choose from': every method the broker reports, the fairness opinions or the
+    industry rule name, with the sources, why analysts use it, what this company's figures say, and buttons
+    to make it the primary method or a cross-check."""
+    if not opts:
+        return None
+    rows = []
+    for o in opts:
+        k = o["method"]
+        tags = []
+        if o.get("n_brokers"):
+            tags.append(f"{o['n_brokers']} broker report{'s' if o['n_brokers'] != 1 else ''}")
+        if o.get("n_filings"):
+            tags.append(f"{o['n_filings']} SEC filing{'s' if o['n_filings'] != 1 else ''}")
+        if o.get("industry"):
+            tags.append("industry rule: " + str(o["industry"]).split(":")[0])
+        role = {"primary": "in use: primary", "cross_check": "in use: cross-check"}.get(o.get("role", ""), "")
+        buttons: list[Any] = []
+        if o.get("selectable") and k in TARGET_METHODS + ["dcf", "sotp"]:
+            if k in TARGET_METHODS and o.get("role") != "primary":
+                buttons.append(
+                    dbc.Button(
+                        "Use as primary",
+                        id={"type": f"{P}-mopt-use", "method": k},
+                        size="sm",
+                        color="primary",
+                        outline=True,
+                        className="me-1",
+                    )
+                )
+            if not o.get("role"):
+                buttons.append(
+                    dbc.Button(
+                        "Add as cross-check",
+                        id={"type": f"{P}-mopt-cross", "method": k},
+                        size="sm",
+                        color="secondary",
+                        outline=True,
+                    )
+                )
+        elif not o.get("selectable"):
+            buttons.append(
+                html.Small(
+                    "Reference only: a sale-of-company analysis, not a price-target method here.",
+                    className="erw-hint",
+                )
+            )
+        body = [
+            html.Div(o.get("captures", ""), className="erw-muted") if o.get("captures") else None,
+            html.Div(
+                html.Strong("Not applicable to this company: ") if not o.get("applies") else None,
+            ),
+            html.Div(o["not_applicable"], className="text-warning") if o.get("not_applicable") else None,
+            html.Div([html.Strong("Why analysts use it"), html.Ul([html.Li(w) for w in o.get("why") or []])]),
+            html.Div([html.Strong("For this company"), html.Ul([html.Li(w) for w in o["for_company"]])])
+            if o.get("for_company")
+            else None,
+            html.Div([html.Strong("Watch"), html.Ul([html.Li(w) for w in o.get("cautions") or []])])
+            if o.get("cautions")
+            else None,
+            html.Div(
+                [html.Strong("Used by"), html.Ul([_source_line(e) for e in o["brokers"] + o["filings"]])]
+            )
+            if o["brokers"] or o["filings"]
+            else None,
+            html.Div(f"Industry library: {o['industry']}", className="erw-muted")
+            if o.get("industry")
+            else None,
+            html.Div(buttons, className="mt-1") if buttons else None,
+        ]
+        rows.append(
+            html.Details(
+                [
+                    html.Summary(
+                        [
+                            html.Strong(o["label"]),
+                            f" \u2014 {', '.join(tags)}" if tags else "",
+                            html.Span(f" ({role})", className="text-success") if role else "",
+                            html.Span(" (not applicable)", className="erw-muted")
+                            if not o.get("applies")
+                            else "",
+                        ]
+                    ),
+                    html.Div([b for b in body if b is not None], className="ms-3 mb-2"),
+                ],
+                open=bool(o.get("n_brokers")) and o.get("applies", True),
+            )
+        )
+    note = []
+    if research and research.get("filings"):
+        note.append(
+            html.Small(
+                f"SEC merger filings (accepted {research.get('as_of', '')}): {research.get('note', '')}",
+                className="erw-hint d-block",
+            )
+        )
+    else:
+        note.append(
+            html.Small(
+                "Fairness opinions from SEC merger filings appear here once the Stage 5 agent's "
+                "inputs.method_research proposal is accepted.",
+                className="erw-hint d-block",
+            )
+        )
+    return html.Div(
+        [
+            html.Div(html.Strong("Valuation methods to choose from"), className="mt-2"),
+            html.Small(
+                "Every method your uploaded broker reports, SEC fairness opinions and the industry library "
+                "name, most used first. Open one for the reasons and sources; the buttons change the method "
+                "above "
+                "(Calculate to update the target).",
+                className="erw-hint d-block mb-1",
+            ),
+            *rows,
+            *note,
+        ]
+    )
+
+
+def apply_option(
+    payload: dict[str, Any], opts: list[dict[str, Any]], method: str, role: str, rule: dict[str, Any]
+) -> tuple[dict[str, Any], str]:
+    """The payload with ``method`` as the primary method or a cross-check, and a message. Making it the
+    primary clears the target multiple (it belonged to the old method) and names the brokers' multiples."""
+    o = next((x for x in opts if x["method"] == method), None)
+    if o is None:
+        return payload, ""
+    inputs = dict(payload.get("inputs") or {})
+    base = inputs.get("method") or rule
+    reason = mo.option_reason(o)
+    if role == "primary":
+        inputs["method"] = mo.with_primary(base, method, reason)
+        target = {
+            k: v
+            for k, v in (inputs.get("target") or {}).items()
+            if k not in ("multiple", "bull_multiple", "bear_multiple", "weights")
+        }
+        target["method"] = method
+        inputs["target"] = target
+        quoted = [
+            f"{e['broker']} {e['multiple']:g}x" + (f" {e['basis']}" if e.get("basis") else "")
+            for e in o["brokers"]
+            if e.get("multiple")
+        ]
+        msg = (
+            f"{o['label']} is now the primary method. Enter the target multiple"
+            + (f" (your brokers: {'; '.join(quoted)})" if quoted else "")
+            + ", then Calculate and Save draft."
+        )
+    else:
+        inputs["method"] = mo.with_cross_check(base, method, reason)
+        msg = f"{o['label']} added as a cross-check. Calculate and Save draft."
+    if not o.get("applies"):
+        msg += f" Note: {o.get('not_applicable', '')}"
+    return {**payload, "inputs": inputs}, msg
+
+
+def page_options(
+    payload: dict[str, Any], inherited: dict[str, Any], run_id: str | None
+) -> list[dict[str, Any]]:
+    try:
+        views = street_chip.for_run(run_id).views if run_id else []
+    except Exception:  # uploaded reports are optional
+        views = []
+    inputs = payload.get("inputs") or {}
+    return mo.options(
+        views,
+        inputs.get("method_research"),
+        inherited.get(StageId.BUSINESS.key),
+        inherited.get(StageId.FORECAST.key),
+        inputs.get("method"),
+    )
 
 
 def target_evidence(payload: dict[str, Any]) -> Any:
@@ -2902,6 +3141,50 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         forecast = load(inherited_text).get(StageId.FORECAST.key) or {}
         f = form_values(payload, forecast)
         return (results(payload), *[f[k] for k in FORM_KEYS])
+
+    @app.callback(
+        Output(f"{P}-mopt", "children"),
+        Input(payload_id, "value"),
+        Input(inherited_id, "children"),
+        State("research-run", "value"),
+    )
+    def _mopt(payload_text, inherited_text, run_id):  # type: ignore[no-untyped-def]
+        payload, inherited = load(payload_text), load(inherited_text)
+        if not inherited.get(StageId.FORECAST.key):
+            return None
+        return method_options_view(
+            page_options(payload, inherited, run_id), (payload.get("inputs") or {}).get("method_research")
+        )
+
+    @app.callback(
+        Output(payload_id, "value", allow_duplicate=True),
+        Output(f"{P}-mopt-msg", "children"),
+        Input({"type": f"{P}-mopt-use", "method": ALL}, "n_clicks"),
+        Input({"type": f"{P}-mopt-cross", "method": ALL}, "n_clicks"),
+        State(payload_id, "value"),
+        State(inherited_id, "children"),
+        State("research-run", "value"),
+        prevent_initial_call=True,
+    )
+    def _mopt_pick(use, cross, payload_text, inherited_text, run_id):  # type: ignore[no-untyped-def]
+        trig = ctx.triggered_id
+        if not isinstance(trig, dict) or not any(c for c in (*(use or []), *(cross or [])) if c):
+            return no_update, no_update
+        clicked = ctx.triggered[0].get("value") if ctx.triggered else None
+        if not clicked:
+            return no_update, no_update
+        payload, inherited = load(payload_text), load(inherited_text)
+        if not payload and payload_text is None:
+            return no_update, "Start a draft for this stage first (New draft / re-run)."
+        opts = page_options(payload, inherited, run_id)
+        rule = mt.choose(
+            mt.facts_from(inherited.get(StageId.BUSINESS.key), inherited.get(StageId.FORECAST.key))
+        ).as_dict()
+        role = "primary" if trig.get("type") == f"{P}-mopt-use" else "cross_check"
+        new, msg = apply_option(payload, opts, str(trig.get("method")), role, rule)
+        if not msg:
+            return no_update, no_update
+        return json.dumps(new, indent=2, default=str), msg
 
     @app.callback(
         Output(f"{P}-method-view", "children"),

@@ -25,6 +25,7 @@ from typing import Any
 
 from erw.agents.base import AgentContext, register
 from erw.domain.models import ClaimType, Evidence, Proposal, StageId
+from erw.engine import method_options as mo
 from erw.engine import methods as mt
 from erw.engine import valuation as val
 from erw.engine.valuation import DEFAULT_INPUTS, DEFAULT_SOURCE_PREFIX
@@ -50,6 +51,10 @@ SicFetcher = Callable[[dict[str, Any]], "tuple[str, str] | None"]
 # brief -> (CIK, SEC company facts) or None
 FactsFetcher = Callable[[dict[str, Any]], "tuple[str, dict[str, Any]] | None"]
 PeerFetcher = Callable[[str], "dict[str, Any] | None"]  # ticker -> SEC fundamentals
+# (SIC, Stage 2 peers [{ticker}]) -> fairness-opinion research (erw.ingest.fairness_opinions.research)
+MethodResearcher = Callable[[str, "list[dict[str, Any]]"], "dict[str, Any]"]
+# run id -> the uploaded broker reports' calls (erw.services.research_docs.broker_views)
+ViewsLoader = Callable[["str | None"], "list[dict[str, Any]]"]
 
 
 def _get(url: str, timeout: float) -> str | None:
@@ -162,15 +167,19 @@ class ValuationAgent:
         fetch_facts: FactsFetcher | None = None,
         market: Any = None,
         fetch_peer: PeerFetcher | None = None,
+        research_methods: MethodResearcher | None = None,
+        broker_views: ViewsLoader | None = None,
     ) -> None:
         self.fetch_rate = fetch_rate or ten_year
+        self.research_methods = research_methods or sec_method_research
+        self.broker_views = broker_views or uploaded_broker_views
         self.fetch_sic = fetch_sic or sec_sic
         self.fetch_facts = fetch_facts or sec_facts
         self.market = market  # None: erw.ingest.market_data (Damodaran, unofficial price history)
         self.fetch_peer = fetch_peer or sec_peer
 
     def method_proposals(self, ctx: AgentContext, inputs: dict[str, Any]) -> list[Proposal]:
-        return method_proposals(ctx, inputs, self.fetch_sic)
+        return method_proposals(ctx, inputs, self.fetch_sic, self.broker_views(ctx.run_id))
 
     def propose(self, ctx: AgentContext) -> list[Proposal]:
         inputs = (ctx.current_payload or {}).get("inputs") or {}
@@ -253,6 +262,7 @@ class ValuationAgent:
             )
 
         out += self.method_proposals(ctx, inputs)
+        out += method_research_proposals(ctx, inputs, self.research_methods, self.fetch_sic)
         out += bridge_proposals(ctx, inputs, self.fetch_facts)
         out += peer_proposals(ctx, inputs, self.fetch_peer)
 
@@ -707,11 +717,39 @@ def peer_proposals(
     ]
 
 
+def _basis_key(choice: dict[str, Any], views: list[dict[str, Any]] | None) -> str:
+    """What a method proposal rests on: a new proposal is made when this changes (a new industry profile or
+    stage, other broker methods), never when the analyst chose the method."""
+    stage = (choice.get("stage") or {}).get("id", "")
+    brokers = sorted({f"{e['broker']}:{e['method']}" for e in mo.broker_entries(views)})
+    primary = (choice.get("primary") or {}).get("method", "")
+    return f"{choice.get('profile', '')}|{primary}|{stage}|{','.join(brokers)}"
+
+
+def _broker_evidence(views: list[dict[str, Any]] | None) -> list[Evidence]:
+    return [
+        Evidence(
+            doc_id=v.get("doc_id") or None,
+            source_type="upload",
+            ref=str(v.get("doc_title") or v.get("broker") or ""),
+            page=str(v["page"]) if v.get("page") else None,
+            locator=f"p.{v['page']}" if v.get("page") else "",
+            quote=str(v.get("quote") or "")[:240],
+        )
+        for v in mo.latest_per_broker(views)
+        if v.get("valuation_method") or v.get("quote")
+    ]
+
+
 def method_proposals(
-    ctx: AgentContext, inputs: dict[str, Any], fetch_sic: SicFetcher | None = None
+    ctx: AgentContext,
+    inputs: dict[str, Any],
+    fetch_sic: SicFetcher | None = None,
+    views: list[dict[str, Any]] | None = None,
 ) -> list[Proposal]:
     """The valuation method that fits the business (primary, cross-checks, exclusions, industry inputs),
-    and a starting target multiple when none is set yet."""
+    weighed against the methods the uploaded broker reports use, and a starting target multiple when none is
+    set yet (or when the proposed primary method changes)."""
     business = ctx.input.inherited.get(StageId.BUSINESS.key) or {}
     forecast = ctx.input.inherited.get(StageId.FORECAST.key) or {}
     facts = mt.facts_from(business, forecast)
@@ -722,30 +760,64 @@ def method_proposals(
             facts_note = f"SIC from SEC EDGAR: {got[0]} {got[1]}"
             ctx.notes.append(facts_note)
     choice = mt.choose(facts)
+    proposed = choice.as_dict()
+    rec = mo.recommend_primary(views, proposed)
+    if rec and rec[0] != choice.primary["method"]:
+        proposed = mo.with_primary(
+            proposed, rec[0], f"{rec[1]} {(mo.info(rec[0]).get('why') or [''])[0]}", False
+        )
+        proposed["label"] = f"{choice.label}, as your brokers value it"
+    proposed["basis_key"] = _basis_key(proposed, views)
+    brokers_line = mo.broker_summary(views)
     out: list[Proposal] = []
     current = inputs.get("method") or {}
     cur_primary = (current.get("primary") or {}).get("method")
-    if not current or (current.get("profile") != choice.profile and not current.get("analyst_override")):
+    new_method = False
+    if not current or (
+        not current.get("analyst_override") and current.get("basis_key") != proposed["basis_key"]
+    ):
         why = "; ".join(choice.signals) or "no industry signal: generic fallback"
-        excl = "; ".join(f"{e['label']}: {e['reason']}" for e in choice.excluded)
+        excl = "; ".join(f"{e['label']}: {e['reason']}" for e in proposed.get("excluded") or [])
+        rule = (
+            f" The industry rule alone would lead with {choice.primary['label']}."
+            if proposed["primary"]["method"] != choice.primary["method"]
+            else ""
+        )
         out.append(
             Proposal(
                 agent_id=ValuationAgent.agent_id,
                 target_path="inputs.method",
-                proposed_value=choice.as_dict(),
-                rationale=f"{choice.label}: {choice.primary['label']} as the primary method. "
-                f"{choice.primary['reason']} Cross-checks: "
-                + ", ".join(c["label"] for c in choice.cross_checks)
+                proposed_value=proposed,
+                rationale=f"{proposed['label']}: {proposed['primary']['label']} as the primary method. "
+                f"{proposed['primary']['reason']}{rule} Cross-checks: "
+                + ", ".join(c["label"] for c in proposed.get("cross_checks") or [])
                 + (f". Excluded: {excl}" if excl else "")
-                + f". Based on: {why}.",
+                + (f". Your broker reports: {brokers_line}" if brokers_line else "")
+                + f". Based on: {why}. Every method the sources name, with the reasons, is under 'Valuation "
+                "methods to choose from' on this page.",
                 confidence=0.7,
                 claim_type=ClaimType.ANALYST_JUDGMENT,
-                evidence=[Evidence(source_type="industry_pack", ref=s) for s in choice.signals[:3]],
+                evidence=[Evidence(source_type="industry_pack", ref=s) for s in choice.signals[:3]]
+                + _broker_evidence(views),
             )
         )
+        new_method = bool(current) and proposed["primary"]["method"] != cur_primary
+    if new_method and (inputs.get("target") or {}).get("method") in (None, "", cur_primary):
+        # the target followed the old primary method: its multiple belongs to that method
+        inputs = {
+            **inputs,
+            "target": {
+                k: v
+                for k, v in (inputs.get("target") or {}).items()
+                if k not in ("multiple", "bull_multiple", "bear_multiple", "method", "weights")
+            },
+        }
+        cur_primary = proposed["primary"]["method"]
+        current = {}
+    choice_d = proposed
     target = inputs.get("target") or {}
-    method = target.get("method") or cur_primary or choice.primary["method"]
-    use_choice = current if current.get("stage") or current.get("analyst_override") else choice.as_dict()
+    method = target.get("method") or cur_primary or choice_d["primary"]["method"]
+    use_choice = current if current.get("stage") or current.get("analyst_override") else choice_d
     stage = (use_choice or {}).get("stage") or {}
     staged: dict[str, Any] = {}
     if stage and not target.get("weights") and method == stage.get("primary"):
@@ -808,7 +880,9 @@ def method_proposals(
                     },
                     rationale=f"Starting target multiple {x:.1f}x {mt.METHODS[method][0]}: {why}. Replace it "
                     "with one justified by the stock's own history and peers (import them on this page), and "
-                    "write why." + (f" {_weights_text(stage)}" if staged.get("weights") else ""),
+                    "write why."
+                    + _broker_multiples_text(views, method)
+                    + (f" {_weights_text(stage)}" if staged.get("weights") else ""),
                     confidence=0.4,
                     claim_type=ClaimType.ANALYST_ASSUMPTION,
                 )
@@ -826,6 +900,152 @@ def method_proposals(
             )
         )
     return out
+
+
+def _broker_multiples_text(views: list[dict[str, Any]] | None, method: str) -> str:
+    """' Your brokers on this method: UBS 7x CY28E FCF; J.P. Morgan (multiple not readable).'"""
+    rows = [e for e in mo.broker_entries(views) if e["method"] == method]
+    if not rows:
+        return ""
+    bits = []
+    for e in rows:
+        if e.get("multiple"):
+            b = f"{e['broker']} {e['multiple']:g}x" + (f" {e['basis']}" if e.get("basis") else "")
+            if e.get("multiple_check"):
+                b += " (check the page: scanned text)"
+        else:
+            b = f"{e['broker']} (multiple not readable)"
+        bits.append(b)
+    return (
+        " Your brokers on this method: "
+        + "; ".join(bits)
+        + " (their basis year may differ from the 12 months used here)."
+    )
+
+
+def method_research_proposals(
+    ctx: AgentContext,
+    inputs: dict[str, Any],
+    research: MethodResearcher | None,
+    fetch_sic: SicFetcher | None = None,
+) -> list[Proposal]:
+    """The valuation methods financial advisers used for the Stage 2 peers and same-industry companies, from
+    fairness opinions in SEC merger filings. Re-run when the SIC or the peers change or after 30 days. When
+    EDGAR cannot be read nothing is proposed and the note names the source and the error."""
+    if research is None:
+        return []
+    business = ctx.input.inherited.get(StageId.BUSINESS.key) or {}
+    forecast = ctx.input.inherited.get(StageId.FORECAST.key) or {}
+    sic = mt.facts_from(business, forecast).sic
+    if not sic and fetch_sic is not None:
+        got = fetch_sic(ctx.input.inherited.get(StageId.BRIEF.key) or {})
+        sic = got[0] if got else ""
+    peers = [
+        {"ticker": str(p.get("ticker") or "").upper()}
+        for p in business.get("peers") or []
+        if isinstance(p, dict) and p.get("ticker") and p.get("listed", True)
+    ]
+    key = f"{sic}|{','.join(sorted(p['ticker'] for p in peers))}"
+    have = inputs.get("method_research") or {}
+    fresh = have.get("as_of", "") >= (date.today() - timedelta(days=30)).isoformat()
+    if have.get("key") == key and fresh:
+        return []
+    if not sic and not peers:
+        ctx.notes.append("Valuation methods in SEC merger filings: no SIC code or Stage 2 peer to search on.")
+        return []
+    try:
+        res = research(sic, peers)
+    except Exception as exc:  # noqa: BLE001 - any failure: report it, propose nothing
+        res = {"error": f"{type(exc).__name__}: {exc}"}
+    if res.get("error"):
+        ctx.notes.append(
+            "Valuation methods in SEC merger filings: could not be read "
+            f"({res.get('source') or 'SEC EDGAR'}: "
+            f"{res['error']}). Nothing was proposed from them."
+        )
+        return []
+    filings = res.get("filings") or []
+    if not filings:
+        why = "; ".join(f"{s['company']}: {s['why']}" for s in (res.get("skipped") or [])[:3])
+        ctx.notes.append(
+            "Valuation methods in SEC merger filings: no fairness opinion with adviser analyses found for "
+            f"SIC {sic or '-'} or the Stage 2 peers in the last 5 years" + (f" ({why})" if why else "") + "."
+        )
+        return []
+    from erw.ingest import fairness_opinions as fo
+
+    value = {**res, "key": key}
+    lines = []
+    for f in filings[:6]:
+        kinds = []
+        for a in f.get("analyses") or []:
+            if a.get("multiples"):
+                kinds += [
+                    f"{m['label']}"
+                    + (f" {m['period']}" if m.get("period") else "")
+                    + (f" {m['range'][0]:g}-{m['range'][1]:g}x" if m.get("range") else "")
+                    for m in a["multiples"]
+                ]
+            elif a.get("method"):
+                kinds.append(mo.label(a["method"]))
+        adv = sorted({a["advisor"] for a in f.get("analyses") or [] if a.get("advisor")})
+        lines.append(
+            f"{f['company']} ({f['form']} {f['date']}{', a Stage 2 peer' if f.get('peer') else ''}"
+            f"{'; ' + ', '.join(adv) if adv else ''}): {', '.join(dict.fromkeys(kinds))}"
+        )
+    return [
+        Proposal(
+            agent_id=ValuationAgent.agent_id,
+            target_path="inputs.method_research",
+            proposed_value=value,
+            rationale=f"{fo.summary_text(res)}. "
+            + " | ".join(lines)
+            + f". {res.get('note', '')} Accept to list "
+            "these methods, with their filings, under 'Valuation methods to choose from'.",
+            confidence=0.7,
+            claim_type=ClaimType.REPORTED_FACT,
+            evidence=[
+                Evidence(
+                    source_type="url",
+                    ref=f"{f['company']} {f['form']} {f['date']}",
+                    page=f["url"],
+                    locator=", ".join(a.get("heading", "") for a in f.get("analyses") or [])[:200],
+                    quote=str(((f.get("analyses") or [{}])[0]).get("quote", ""))[:240],
+                )
+                for f in filings
+            ],
+        )
+    ]
+
+
+def sec_method_research(sic: str, peers: list[dict[str, Any]]) -> dict[str, Any]:
+    """Fairness-opinion research on SEC EDGAR, the peers' tickers resolved to CIKs (cached by the client)."""
+    from erw.ingest import fairness_opinions as fo
+    from erw.ingest.sec import default_client
+
+    client = default_client()
+    rows = []
+    for p in peers:
+        try:
+            got = client.resolve(p["ticker"])
+        except Exception:  # noqa: BLE001 - a peer that cannot be resolved is searched by SIC only
+            got = None
+        cik = getattr(got, "cik", None)
+        if cik:
+            rows.append({"ticker": p["ticker"], "cik": str(cik)})
+    return fo.research(client, sic=sic, peers=rows)
+
+
+def uploaded_broker_views(run_id: str | None) -> list[dict[str, Any]]:
+    """The uploaded broker reports' calls for the run; [] when there are none or they cannot be read."""
+    if not run_id:
+        return []
+    try:
+        from erw.services import research_docs
+
+        return research_docs.broker_views(run_id)
+    except Exception:  # noqa: BLE001 - uploaded reports are optional
+        return []
 
 
 def _weights_text(stage: dict[str, Any]) -> str:

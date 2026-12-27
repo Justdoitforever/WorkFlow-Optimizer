@@ -72,7 +72,10 @@ def test_agent_proposes_bridge_with_evidence():
     from erw.domain.models import StageId, StageInput
 
     agent = ValuationAgent(
-        fetch_rate=lambda d: None, fetch_sic=lambda b: None, fetch_facts=lambda b: ("1234", CF)
+        research_methods=lambda s, p: {"error": "offline in tests"},
+        fetch_rate=lambda d: None,
+        fetch_sic=lambda b: None,
+        fetch_facts=lambda b: ("1234", CF),
     )
     ctx = AgentContext(
         run_id="r",
@@ -116,7 +119,10 @@ def test_finance_leases_inside_model_debt_are_not_subtracted_twice():
         }
     }
     agent = ValuationAgent(
-        fetch_rate=lambda d: None, fetch_sic=lambda b: None, fetch_facts=lambda b: ("1234", CF)
+        research_methods=lambda s, p: {"error": "offline in tests"},
+        fetch_rate=lambda d: None,
+        fetch_sic=lambda b: None,
+        fetch_facts=lambda b: ("1234", CF),
     )
     ctx = AgentContext(
         run_id="r",

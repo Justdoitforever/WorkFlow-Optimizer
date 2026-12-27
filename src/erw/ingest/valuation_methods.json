@@ -1,0 +1,216 @@
+{
+  "_about": "Valuation methods: what each captures, why an analyst picks it, when it fits and what to watch. Generic (any company, any industry); industry choices stay in industry_library.json. 'selectable': the method can be the price-target method or a cross-check on the Stage 5 page; others are shown as reference (deal analyses). 'patterns': how brokers and fairness opinions name it (case-insensitive regex).",
+  "methods": {
+    "pe": {
+      "label": "P/E on forward EPS",
+      "selectable": true,
+      "captures": "What equity investors pay for a dollar of next year's earnings.",
+      "why": [
+        "Earnings are the figure most investors and the company itself quote, so the multiple is easy to compare across peers and with the stock's own history.",
+        "It values the equity directly: no bridge from enterprise value through net debt."
+      ],
+      "fits": "Profitable companies with stable, representative earnings and capital structures similar to their peers'.",
+      "cautions": [
+        "Not meaningful with losses or depressed earnings.",
+        "Leverage and buybacks move EPS without changing the business: peers with different net debt are not like for like.",
+        "GAAP and non-GAAP (adjusted) EPS differ, often by stock-based compensation and amortisation: compare on one basis."
+      ],
+      "patterns": ["\\bp\\s?/\\s?e\\b", "price[- /]to[- ]earnings", "\\bpe ratio", "\\beps multiple", "x\\s+(?:our\\s+)?(?:cy|fy|c|f)?'?\\d{0,4}e?\\s*eps\\b"]
+    },
+    "ev_fcf": {
+      "label": "EV/FCF (unlevered)",
+      "selectable": true,
+      "captures": "What the whole business is worth per dollar of free cash flow, before financing.",
+      "why": [
+        "Free cash flow is what the business actually generates after capital spending: it captures cash conversion that GAAP earnings miss (deferred revenue, capitalised costs, non-cash charges).",
+        "It is independent of leverage, so companies with different balance sheets compare fairly."
+      ],
+      "fits": "Cash-generative companies whose free cash flow is steady and representative, notably where cash flow and GAAP earnings diverge.",
+      "cautions": [
+        "Lumpy capital spending or working capital swings make one year's FCF unrepresentative.",
+        "FCF before stock-based compensation flatters companies that pay staff in shares: say which basis the multiple uses."
+      ],
+      "patterns": ["\\bev\\s?/\\s?u?fcf\\b", "\\bev\\s?/\\s?(?:unlevered\\s+)?free cash flow", "\\bu?fcf multiple", "free cash flow multiple", "x\\s+(?:our\\s+)?(?:cy|fy|c|f)?'?\\d{0,4}e?\\s*u?fcf\\b", "\\bp\\s?/\\s?fcf\\b", "fcf yield"]
+    },
+    "ev_sales": {
+      "label": "EV/Sales",
+      "selectable": true,
+      "captures": "What the whole business is worth per dollar of revenue.",
+      "why": [
+        "Revenue is positive and less volatile than profits, so the multiple works when earnings are negative, small or not yet at their long-run level.",
+        "For fast growers it is usually read against growth (and margins), since higher growth earns a higher sales multiple."
+      ],
+      "fits": "High-growth or not-yet-profitable companies whose margins are still scaling.",
+      "cautions": [
+        "Ignores profitability: two companies with the same revenue and very different margins get the same value.",
+        "For mature, profitable companies a profit or cash-flow multiple says more."
+      ],
+      "patterns": ["\\bev\\s?/\\s?(?:sales|revenue)\\b", "\\b(?:sales|revenue) multiple", "x\\s+(?:our\\s+)?(?:cy|fy|c|f|ntm)?'?\\d{0,4}e?\\s*(?:sales|revenue)\\b", "\\bp\\s?/\\s?s\\b"]
+    },
+    "ev_ebitda": {
+      "label": "EV/EBITDA",
+      "selectable": true,
+      "captures": "What the whole business is worth per dollar of operating profit before depreciation and amortisation.",
+      "why": [
+        "Neutral to leverage, tax and depreciation policy, so it compares companies with different balance sheets and asset ages.",
+        "Lenders and acquirers price businesses on EBITDA, which ties the value to debt capacity and deal prices."
+      ],
+      "fits": "Capital-intensive or leveraged companies, and sectors where deals are priced on EBITDA.",
+      "cautions": [
+        "Ignores the capital spending that depreciation stands for: asset-heavy companies look cheaper than they are.",
+        "Adjusted EBITDA often adds back stock-based compensation and other recurring costs."
+      ],
+      "patterns": ["\\bev\\s?/\\s?ebitda\\b", "\\bebitda multiple", "x\\s+(?:our\\s+)?(?:cy|fy|c|f|ntm)?'?\\d{0,4}e?\\s*ebitda\\b"]
+    },
+    "ev_ebit": {
+      "label": "EV/EBIT",
+      "selectable": true,
+      "captures": "What the whole business is worth per dollar of operating profit.",
+      "why": [
+        "Charges depreciation as the cost of maintaining assets, so asset-heavy and asset-light companies compare more fairly than on EBITDA.",
+        "Neutral to leverage and tax."
+      ],
+      "fits": "Profitable companies where depreciation is a real, recurring cost.",
+      "cautions": ["Acquisition amortisation can depress EBIT for serial acquirers: check whether peers report it the same way."],
+      "patterns": ["\\bev\\s?/\\s?ebit\\b", "\\bebit multiple"]
+    },
+    "p_b": {
+      "label": "P/B against ROE",
+      "selectable": true,
+      "captures": "What investors pay for each dollar of book equity, justified by the return on that equity.",
+      "why": [
+        "For balance-sheet businesses (banks, insurers) equity is the operating capital and book value is close to market value of the assets.",
+        "Read against return on equity: a company earning above its cost of equity deserves a premium to book."
+      ],
+      "fits": "Banks, insurers and other financials.",
+      "cautions": ["Meaningless where book value understates the assets (software, brands) or has been reduced by buybacks."],
+      "patterns": ["\\bp\\s?/\\s?b\\b", "price[- /]to[- ]book", "\\bp\\s?/\\s?bv\\b"]
+    },
+    "p_tbv": {
+      "label": "P/TBV against ROTCE",
+      "selectable": true,
+      "captures": "Price per dollar of tangible book equity, read against return on tangible common equity.",
+      "why": ["Strips goodwill and intangibles from book value, which regulators and bank investors treat as loss-absorbing capital only when tangible."],
+      "fits": "Banks, especially ones with acquisition goodwill.",
+      "cautions": ["Only for balance-sheet businesses."],
+      "patterns": ["\\bp\\s?/\\s?tbv\\b", "tangible book"]
+    },
+    "p_ffo": {
+      "label": "P/FFO",
+      "selectable": true,
+      "captures": "Price per dollar of funds from operations (earnings with property depreciation added back).",
+      "why": ["Real estate depreciation does not track property values, so REIT investors use FFO instead of EPS."],
+      "fits": "REITs and property owners.",
+      "cautions": ["Only for real estate owners."],
+      "patterns": ["\\bp\\s?/\\s?a?ffo\\b", "\\ba?ffo multiple"]
+    },
+    "nav": {
+      "label": "NAV (cap rate on NOI)",
+      "selectable": true,
+      "captures": "The market value of the assets less the liabilities.",
+      "why": ["Where assets have observable market values (property, reserves), their value less debt is a direct anchor."],
+      "fits": "Property and resource owners.",
+      "cautions": ["Depends on the cap rate or price deck chosen."],
+      "patterns": ["\\bnav\\b", "net asset value", "\\bcap rate"]
+    },
+    "residual_income": {
+      "label": "Residual income",
+      "selectable": true,
+      "captures": "Book value plus the present value of earnings above the cost of equity.",
+      "why": ["Ties value to returns above the cost of capital, which suits balance-sheet businesses."],
+      "fits": "Banks and insurers.",
+      "cautions": ["Sensitive to the cost of equity and the fade of excess returns."],
+      "patterns": ["residual income", "excess return model"]
+    },
+    "dcf": {
+      "label": "DCF",
+      "selectable": true,
+      "captures": "The present value of the free cash flows the business is forecast to generate, plus a terminal value.",
+      "why": [
+        "It values the company from its own cash flows, so it does not depend on peers being fairly priced.",
+        "It makes every assumption explicit (growth, margins, reinvestment, discount rate), which lets you test what the price implies."
+      ],
+      "fits": "Any company with a forecastable path to steady cash flows; essential when no good peers exist.",
+      "cautions": [
+        "Highly sensitive to the discount rate and terminal assumptions; the terminal value is often most of the value.",
+        "Count stock-based compensation once: as a cash cost or through dilution, not both and not neither."
+      ],
+      "patterns": ["\\bdcf\\b", "discounted cash flow"]
+    },
+    "sotp": {
+      "label": "Sum of the parts",
+      "selectable": true,
+      "captures": "Each business segment valued on the method and multiple that fits it, then added up.",
+      "why": ["When segments grow, earn and are valued differently, one multiple for the whole company misprices the mix."],
+      "fits": "Companies with distinct reportable segments.",
+      "cautions": ["Needs segment-level forecasts; holding-company costs and conglomerate discounts are easy to forget."],
+      "patterns": ["sum[- ]of[- ](?:the[- ])?parts", "\\bsotp\\b"]
+    },
+    "precedent_transactions": {
+      "label": "Precedent transactions",
+      "selectable": false,
+      "captures": "Multiples acquirers paid for similar companies.",
+      "why": ["Shows what a buyer has paid for control of comparable businesses: the M&A value, not the trading value."],
+      "fits": "Takeover situations; a reference for the value ceiling.",
+      "cautions": ["Includes a control premium and the market conditions of each deal: higher than a minority stake trades at."],
+      "patterns": ["precedent transactions?", "selected transactions"]
+    },
+    "premiums_paid": {
+      "label": "Premiums paid",
+      "selectable": false,
+      "captures": "The premium over the undisturbed share price paid in similar takeovers.",
+      "why": ["A reference for what shareholders typically receive in a sale."],
+      "fits": "Takeover situations.",
+      "cautions": ["Not a valuation of the business on its own."],
+      "patterns": ["premiums? paid", "transaction premiums"]
+    },
+    "lbo": {
+      "label": "Leveraged buyout",
+      "selectable": false,
+      "captures": "The price a financial buyer could pay and still earn its target return with debt financing.",
+      "why": ["Sets a floor from what private equity could afford."],
+      "fits": "Cash-generative companies that could carry debt.",
+      "cautions": ["Depends on financing conditions and the target return assumed."],
+      "patterns": ["leveraged buyout", "\\blbo\\b"]
+    },
+    "future_share_price": {
+      "label": "Discounted future share price",
+      "selectable": false,
+      "captures": "A future share price from a forward multiple, discounted back at the cost of equity.",
+      "why": ["Combines a peer multiple with the company's own forecast a few years out."],
+      "fits": "Companies whose earnings will look different in a few years.",
+      "cautions": ["Inherits the weaknesses of the multiple and the forecast."],
+      "patterns": ["future (?:share|stock) price", "discounted equity value", "present value of (?:future|implied) (?:share|stock) price"]
+    },
+    "ddm": {
+      "label": "Dividend discount",
+      "selectable": false,
+      "captures": "The present value of forecast dividends.",
+      "why": ["For companies that pay out most of their earnings, the dividends are the shareholders' cash flow."],
+      "fits": "Utilities, banks and other high-payout companies.",
+      "cautions": ["Not useful when payout is low or irregular."],
+      "patterns": ["dividend discount", "\\bddm\\b"]
+    }
+  },
+  "fairness_analyses": [
+    {"pattern": "discounted cash flow", "method": "dcf"},
+    {"pattern": "sum[- ]of[- ](?:the[- ])?parts", "method": "sotp"},
+    {"pattern": "precedent|selected (?:public )?(?:company )?transactions|transactions? (?:multiples )?analys", "method": "precedent_transactions"},
+    {"pattern": "premium", "method": "premiums_paid"},
+    {"pattern": "leveraged buyout|\\blbo\\b", "method": "lbo"},
+    {"pattern": "dividend discount", "method": "ddm"},
+    {"pattern": "discounted equity value|future (?:share|stock) price|present value of (?:future|implied)", "method": "future_share_price"},
+    {"pattern": "selected (?:public )?compan|comparable compan|trading compar|public (?:trading )?compar|peer (?:group|compan)|selected (?:publicly traded|public) compan", "method": "trading_comps"}
+  ],
+  "deal_metrics": [
+    {"pattern": "unlevered free cash flow|\\bufcf\\b", "method": "ev_fcf", "label": "EV / unlevered FCF"},
+    {"pattern": "levered free cash flow|\\blfcf\\b", "method": "ev_fcf", "label": "Equity value / levered FCF"},
+    {"pattern": "free cash flow|\\bfcf\\b", "method": "ev_fcf", "label": "EV / FCF"},
+    {"pattern": "gross profit", "method": "ev_sales", "label": "EV / gross profit"},
+    {"pattern": "revenue|sales", "method": "ev_sales", "label": "EV / revenue"},
+    {"pattern": "ebitda", "method": "ev_ebitda", "label": "EV / EBITDA"},
+    {"pattern": "\\bebit\\b", "method": "ev_ebit", "label": "EV / EBIT"},
+    {"pattern": "\\beps\\b|earnings per share|price[- /]to[- ]earnings|\\bp\\s?/\\s?e\\b", "method": "pe", "label": "P/E"},
+    {"pattern": "book value", "method": "p_b", "label": "P/B"}
+  ]
+}

@@ -207,7 +207,10 @@ def test_agent_proposes_the_quarter_end_cash_and_debt():
         "forecast": {"schedules": {"base": {"fy_end": "2025-11-28", "cash": 5000.0, "debt": 4000.0}}}
     }
     agent = ValuationAgent(
-        fetch_rate=lambda d: None, fetch_sic=lambda b: None, fetch_facts=lambda b: ("1234", cf_with_quarter())
+        research_methods=lambda s, p: {"error": "offline in tests"},
+        fetch_rate=lambda d: None,
+        fetch_sic=lambda b: None,
+        fetch_facts=lambda b: ("1234", cf_with_quarter()),
     )
     ctx = AgentContext(
         run_id="r",

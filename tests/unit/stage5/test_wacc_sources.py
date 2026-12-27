@@ -82,7 +82,11 @@ def ctx(inputs=None):
 
 def agent(market):
     return ValuationAgent(
-        fetch_rate=lambda d: None, fetch_sic=lambda b: None, fetch_facts=lambda b: None, market=market
+        research_methods=lambda s, p: {"error": "offline in tests"},
+        fetch_rate=lambda d: None,
+        fetch_sic=lambda b: None,
+        fetch_facts=lambda b: None,
+        market=market,
     )
 
 

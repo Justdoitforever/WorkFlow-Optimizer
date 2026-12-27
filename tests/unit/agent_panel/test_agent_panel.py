@@ -184,7 +184,9 @@ def test_stage5_agent_inputs_price_and_checks():
         "US Treasury daily par yield curve, 10-year",
         "https://home.treasury.gov/x",
     )
-    agent = ValuationAgent(fetch_rate=lambda d: quote)
+    agent = ValuationAgent(
+        research_methods=lambda s, p: {"error": "offline in tests"}, fetch_rate=lambda d: quote
+    )
     payload = {
         "inputs": {"beta": {"value": 1.6, "source": "Regression vs S&P 500, 5y monthly"}},
         "checks": [{"name": "Weights sum", "status": "fail", "detail": "90%"}],
@@ -200,7 +202,9 @@ def test_stage5_agent_inputs_price_and_checks():
     assert price["value"] == 159.2 and price["date"] == "2026-11-17"
     assert any("Weights sum" in n for n in ctx.notes)
 
-    offline = ValuationAgent(fetch_rate=lambda d: None)
+    offline = ValuationAgent(
+        research_methods=lambda s, p: {"error": "offline in tests"}, fetch_rate=lambda d: None
+    )
     c2 = ctx_for(StageId.VALUATION, {})
     assert all(p.target_path != "inputs.risk_free" for p in offline.propose(c2))
     assert any("Risk-free" in n for n in c2.notes) and any("Share price" in n for n in c2.notes)
