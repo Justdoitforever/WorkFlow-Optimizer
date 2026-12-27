@@ -15,7 +15,7 @@ from typing import Any
 import dash_bootstrap_components as dbc
 from dash import dcc, html
 
-from app.components import report_quality
+from app.components import report_quality, trace_panel
 from app.components.plan_view import key_questions
 from app.components.stage_panel import CLAIM_LABEL
 from erw.domain.models import ClaimType
@@ -291,6 +291,7 @@ def layout() -> html.Div:
             dbc.Tab(exhibits_tab(), label="Exhibits", tab_id="exhibits"),
             dbc.Tab(html.Div(id="rep-claims"), label="Claims", tab_id="claims"),
             dbc.Tab(consistency_tab(), label="Checks", tab_id="checks"),
+            dbc.Tab(trace_panel.tab(), label="Trace", tab_id="trace"),
             dbc.Tab(html.Div(id="view-preview"), label="Preview", tab_id="preview"),
             dbc.Tab(report_quality.tab(), label="Quality", tab_id=report_quality.TAB),
         ],

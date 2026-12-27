@@ -19,7 +19,7 @@ from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
 from app.components import exhibit_view as exv
 from app.components import report_editor as ed
-from app.components import report_quality
+from app.components import report_quality, trace_panel
 from app.components.plan_view import key_questions
 from app.components.plan_view import load as load_json
 from app.components.report_view import report_view
@@ -571,6 +571,27 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         inherited = load_json(inherited_text)
         view = editor_view(payload_text, inherited)
         return ed.consistency_view(check_report(view, inherited, run_id), rc.GROUPS)
+
+    # -------------------------------------------------- trace a number (only while its tab is open)
+    @app.callback(
+        Output("rep-trace-body", "children"),
+        Input("rep-tabs", "active_tab"),
+        Input(payload, "value"),
+        State(inherited_id, "children"),
+        State("research-run", "value"),
+        prevent_initial_call=True,
+    )
+    def _trace(tab, payload_text, inherited_text, run_id):  # type: ignore[no-untyped-def]
+        if tab != "trace":
+            return no_update
+        inherited = load_json(inherited_text)
+        view = editor_view(payload_text, inherited)
+        try:
+            return trace_panel.report_view(trace_panel.report_result(view, inherited, run_id))
+        except Exception as exc:  # noqa: BLE001 - said on the tab; the editor keeps working
+            return html.Div(
+                f"The trace could not be built ({type(exc).__name__}: {exc}).", className="text-danger small"
+            )
 
     @app.callback(
         Output(payload, "value", allow_duplicate=True),

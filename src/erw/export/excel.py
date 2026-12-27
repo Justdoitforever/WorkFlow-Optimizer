@@ -461,6 +461,39 @@ def _checks(ws: Worksheet, run: CompletedRun) -> None:
     _widths(ws, {"A": 12, "B": 70, "C": 10, "D": 90})
 
 
+# ------------------------------------------------------------------ sources (trace a number)
+def _sources(ws: Worksheet, run: CompletedRun, decisions: Any = None) -> None:
+    """Where the model's figures come from: every reported figure with its filing, XBRL tag and link, the
+    key forecast lines with their formula and drivers, the valuation inputs with their sources, and the
+    analyst's decision on each (erw.services.trace). A figure with no source says so."""
+    from erw.services import trace
+
+    inherited = {stage.key: payload for stage, payload in run.payloads.items()}
+    r = _title(
+        ws,
+        "Sources",
+        "Where each figure comes from: filing and XBRL tag, the formula and drivers, the analyst's decision",
+    )
+    try:
+        rows = trace.source_rows(inherited, decisions if decisions is not None else trace.NO_RECORDS)
+    except Exception as exc:  # noqa: BLE001 - said on the sheet; the rest of the workbook is unaffected
+        ws.cell(row=r, column=1, value=f"The sources could not be listed ({type(exc).__name__}: {exc}).")
+        return
+    _header(ws, r, rows[0])
+    for row in rows[1:]:
+        r += 1
+        for c, value in enumerate(row, start=1):
+            cell = ws.cell(row=r, column=c, value=value)
+            if c == 7 and value:
+                cell.hyperlink = value
+                cell.font = Font(color=INPUT_BLUE, underline="single")
+            elif c in (5, 6):
+                cell.alignment = Alignment(wrap_text=True, vertical="top")
+        if not row[4]:  # no source: marked
+            ws.cell(row=r, column=5, value="NO TRACEABLE SOURCE").font = Font(bold=True, color="B42318")
+    _widths(ws, {"A": 16, "B": 30, "C": 10, "D": 14, "E": 60, "F": 70, "G": 50, "H": 42})
+
+
 # ------------------------------------------------------------------ estimate changes
 def estimate_table_for(co: Company, run: CompletedRun, session_factory: Any) -> Any:
     """The estimate-changes table for a completed run (erw.engine.estimate_changes.Table), or the error
@@ -570,10 +603,14 @@ def _report(ws: Worksheet, run: CompletedRun) -> None:
     ws.column_dimensions["A"].width = 130
 
 
-def master_model_xlsx(co: Company, run: CompletedRun | None = None, estimates: Any = None) -> bytes:
+def master_model_xlsx(
+    co: Company, run: CompletedRun | None = None, estimates: Any = None, decisions: Any = None
+) -> bytes:
     """Workbook bytes for a company's master model (latest completed run by default). ``estimates``: the
     run's estimate-changes table or the error that stopped it loading (:func:`estimate_table_for`);
-    None leaves the sheet out."""
+    None leaves the sheet out. ``decisions``: the run's accepted proposals
+    (erw.services.trace.decisions_for_run) for the "Sources" sheet's decision column; None says "not
+    loaded" there."""
     run = run or co.master
     run = dataclasses.replace(run, payloads=_xml_safe(run.payloads))  # text read from PDFs can break the file
     wb = Workbook()
@@ -589,6 +626,7 @@ def master_model_xlsx(co: Company, run: CompletedRun | None = None, estimates: A
         ("Report", _report),
     ):
         build(wb.create_sheet(name), run)
+    _sources(wb.create_sheet("Sources"), run, decisions)
     if estimates is not None:
         ws_e = wb.create_sheet("Estimate changes")
         _estimate_changes(ws_e, estimates)

@@ -427,6 +427,17 @@ def _find(ticker: str | None, run_id: str) -> tuple[cov.Company, cov.CompletedRu
 
 
 # ------------------------------------------------------------------ callbacks
+def _decisions(run):  # type: ignore[no-untyped-def]
+    """The run's accepted proposals for the model's Sources sheet; None (said on the sheet) if unreadable."""
+    try:
+        from app.services import workflow
+        from erw.services import trace
+
+        return trace.decisions_for_run(workflow(), run.run.run_id)
+    except Exception:  # noqa: BLE001 - the workbook still downloads; the column says "not loaded"
+        return None
+
+
 def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     @app.callback(
         Output(f"{P}-selected", "data"),
@@ -470,7 +481,8 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         banner = _check_banner(run)  # the same checks as Stage 6: the file downloads, with a warning
         if trig["kind"] == "model":
             est = estimate_table_for(co, run, session_factory())
-            return dcc.send_bytes(master_model_xlsx(co, run, est), model_filename(co, run)), banner
+            data = master_model_xlsx(co, run, est, _decisions(run))
+            return dcc.send_bytes(data, model_filename(co, run)), banner
         if trig["kind"] == "report_pdf":
             meta = (
                 f"{co.name} ({co.ticker}) · completed {run.approved_at:%d %b %Y} · "

@@ -84,7 +84,16 @@ def test_excel_master_model(wf, runs, session_factory):
     complete_run(wf, runs)
     co = cov.company(session_factory, "cost")
     wb = openpyxl.load_workbook(io.BytesIO(master_model_xlsx(co)))
-    assert wb.sheetnames == ["Cover", "Valuation", "Forecast", "Assumptions", "History", "Checks", "Report"]
+    assert wb.sheetnames == [
+        "Cover",
+        "Valuation",
+        "Forecast",
+        "Assumptions",
+        "History",
+        "Checks",
+        "Report",
+        "Sources",
+    ]
     formulas = [c.value for row in wb["Valuation"].iter_rows() for c in row if isinstance(c.value, str)]
     assert any(f.startswith("=SUMPRODUCT(") for f in formulas)
     assert wb["Cover"]["B5"].value == "COST"

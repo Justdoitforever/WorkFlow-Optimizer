@@ -34,6 +34,7 @@ from app.components import (
     non_gaap_panel,
     sanity_panel,
     street_chip,
+    trace_panel,
 )
 from app.components.stage_panel import pid
 from erw.domain.models import StageId
@@ -1561,6 +1562,7 @@ def work_area() -> html.Div:
                 className="erw-fin-tabs mt-2",
             ),
             sanity_panel.layout(STAGE),
+            trace_panel.layout(STAGE),
         ],
         className="erw-form",
     )
@@ -1729,3 +1731,4 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     driver_rank.register_callbacks(app, payload_id)
     estimate_changes_panel.register_callbacks(app, payload_id)
     sanity_panel.register_callbacks(app, STAGE, payload_id, pid("inherited", STAGE))
+    trace_panel.register_callbacks(app, STAGE, payload_id, pid("inherited", STAGE))

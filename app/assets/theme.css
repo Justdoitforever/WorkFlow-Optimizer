@@ -655,3 +655,11 @@ mark.erw-hl-pos { background: rgba(47, 109, 181, 0.13); box-shadow: inset 0 -2px
   background: var(--erw-surface); color: var(--erw-text);
 }
 .erw-drop--over { border-color: var(--erw-primary); color: var(--erw-primary); background: var(--erw-surface); }
+
+/* Trace a number: a figure's chain back to its source */
+.erw-trace { margin: 6px 0 10px; }
+.erw-trace-chain { margin: 6px 0 0; padding-left: 20px; font-size: 13px; }
+.erw-trace-step { margin-bottom: 5px; }
+.erw-trace-step a { word-break: break-all; }
+.erw-trace-entry summary { cursor: pointer; font-size: 13px; padding: 3px 0; }
+.erw-trace-audit td, .erw-trace-audit th { font-size: 12.5px; vertical-align: top; }
