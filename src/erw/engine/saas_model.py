@@ -1432,36 +1432,57 @@ def _flat_rate(
     return round(v, 4), method
 
 
-def sm_leverage(rates: dict[str, Any], periods: list[str]) -> tuple[list[float], str, str] | None:
-    """Sales and marketing % revenue with operating leverage, as software analysts model a company that is
-    still scaling: from the last reported year it falls each year by the company's own average decline over
-    the last three years (held between the industry module's min_step and max_step), and stops at the mature
-    level the module names. None (hold last year) when the module has no such defaults, there is no S&M
-    history, or the company already spends no more than the mature level. Returns (values, method, why)."""
+LEVER_LINES = {  # driver -> (label in notes, library key of its own defaults; S&M uses the top-level keys)
+    "sm_pct": ("Sales and marketing", ""),
+    "rd_pct": ("Research and development", "rd_pct"),
+    "ga_pct": ("General and administrative", "ga_pct"),
+}
+
+
+def opex_leverage(
+    rates: dict[str, Any], periods: list[str], drv: str = "sm_pct"
+) -> tuple[list[float], str, str] | None:
+    """An operating cost line % revenue with operating leverage, as software analysts model a company that
+    is still scaling: from the last reported year it falls each year by the company's own average decline
+    over the last three years (held between the industry module's min_step and max_step for that line), and
+    stops at the mature level the module names. None (hold last year) when the module has no defaults for
+    the line, there is no history, or the company already spends no more than the mature level. Returns
+    (values, method, why)."""
     from erw.ingest import industry_library
 
-    lev = industry_library.operating_leverage(MODULE)
-    hist = rates.get("sm_pct")
-    if not lev or not hist or not hist.get("by_year") or not periods:
+    lev_all = industry_library.operating_leverage(MODULE)
+    label, key = LEVER_LINES.get(drv, ("", None))  # type: ignore[assignment]
+    if key is None or not lev_all:
+        return None
+    if key:
+        lev = lev_all.get(key) if isinstance(lev_all.get(key), dict) else None
+        if not lev:
+            return None
+        mature_v = lev.get("mature")
+    else:
+        lev, mature_v = lev_all, lev_all.get("mature_sm_pct")
+    hist = rates.get(drv)
+    if mature_v is None or not hist or not hist.get("by_year") or not periods:
         return None
     pts = list(hist["by_year"].items())
     last_y, last = pts[-1][0], float(pts[-1][1])
-    mature, lo, hi = float(lev["mature_sm_pct"]), float(lev["min_step"]), float(lev["max_step"])
+    mature, lo, hi = float(mature_v), float(lev["min_step"]), float(lev["max_step"])
     if last <= mature + 0.005:
         return None
+    short = {"sm_pct": "S&M", "rd_pct": "R&D", "ga_pct": "G&A"}[drv]
     recent = pts[-4:]
     n = len(periods)
     if len(recent) > 1:
         own = (float(recent[0][1]) - last) / (len(recent) - 1)
         trend = (
-            f"its own S&M fell {own:.1%} of revenue a year over {recent[0][0]}-{last_y}"
+            f"its own {short} fell {own:.1%} of revenue a year over {recent[0][0]}-{last_y}"
             if own > 0
-            else f"its own S&M did not fall over {recent[0][0]}-{last_y} ({-own:+.1%} a year)"
+            else f"its own {short} did not fall over {recent[0][0]}-{last_y} ({-own:+.1%} a year)"
         )
     else:
         own, trend = lo, f"one reported year ({last_y}), no trend of its own"
     step = _clip(own, lo, hi)
-    held = "" if step == own else f", held to {lo:.0%}..{hi:.0%} a year"
+    held = "" if step == own else f", held to {lo:.1%}..{hi:.1%} a year"
     end = max(mature, last - step * n)
     vals = _fade(last, end, n)
     stop = f", stopping at the mature software level of {mature:.0%}" if end == mature else ""
@@ -1470,10 +1491,15 @@ def sm_leverage(rates: dict[str, Any], periods: list[str]) -> tuple[list[float],
         f"{periods[-1]} ({trend}{held}{stop}; industry library)"
     )
     why = (
-        "Sales and marketing % revenue falls as the company scales (operating leverage), at its own recent "
+        f"{label} % revenue falls as the company scales (operating leverage), at its own recent "
         "pace, toward the level of mature software companies."
     )
     return vals, method, why
+
+
+def sm_leverage(rates: dict[str, Any], periods: list[str]) -> tuple[list[float], str, str] | None:
+    """Sales and marketing % revenue with operating leverage (:func:`opex_leverage` for S&M)."""
+    return opex_leverage(rates, periods, "sm_pct")
 
 
 def lever(base: dict[str, Any]) -> str:
@@ -1700,10 +1726,11 @@ def default_cases(
             ),
         ):
             if drv in req:
-                lev = sm_leverage(rates, periods) if drv == "sm_pct" else None
+                lev = opex_leverage(rates, periods, drv) if drv in LEVER_LINES else None
                 if lev is not None:
                     path_sm, m, why = lev
-                    vals_by[drv] = ([round(max(x - m_shift, 0.0), 4) for x in path_sm], m, why)
+                    shift_by = m_shift if drv == "sm_pct" else 0.0
+                    vals_by[drv] = ([round(max(x - shift_by, 0.0), 4) for x in path_sm], m, why)
                     # a path below the company's own range by design: the reason goes with it, so the
                     # outlier check shows it instead of blocking approval on a default the template chose
                     justify[drv] = f"{m}. {why}"
@@ -1712,6 +1739,11 @@ def default_cases(
                 if drv == "sm_pct":
                     v = round(max(v - m_shift, 0.0), 4)
                 vals_by[drv] = ([v] * n, m, why)
+        if "rd_pct" in req:  # R&D comes from the general defaults unless it gains leverage with scale
+            lev = opex_leverage(rates, periods, "rd_pct")
+            if lev is not None:
+                vals_by["rd_pct"] = lev
+                justify["rd_pct"] = f"{lev[1]}. {lev[2]}"
         if "cost_per_head_growth" in req:
             vals_by["cost_per_head_growth"] = (
                 [0.03] * n,
@@ -1860,6 +1892,7 @@ __all__ = [
     "scale_growth",
     "shift_margin",
     "sm_leverage",
+    "opex_leverage",
     "spread",
     "to_general",
 ]

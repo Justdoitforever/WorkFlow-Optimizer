@@ -267,6 +267,26 @@ def test_sales_and_marketing_already_at_a_mature_level_or_without_defaults_is_he
     assert sm.sm_leverage(high, ["FY2026E", "FY2027E"]) is None  # no industry defaults: last year is held
 
 
+def test_research_and_admin_costs_also_gain_leverage_toward_mature_levels(models: dict[str, Any]) -> None:
+    # CRWD R&D 28.8% has been rising: it still falls at the library's slowest pace, 0.5% a year; CRM's R&D
+    # (14.4%) and G&A (7.2%) are already at mature software levels and are held
+    def row(tk: str, drv: str) -> dict[str, Any]:
+        return next(a for a in models[tk]["assumptions"] if a["driver"] == drv and a["case"] == "base")
+
+    rd = list(row("crwd", "rd_pct")["values"].values())
+    assert rd[0] == pytest.approx(0.2828, abs=1e-3) and rd[-1] == pytest.approx(0.2628, abs=1e-3)
+    assert "did not fall" in row("crwd", "rd_pct")["method"] and "R&D" in row("crwd", "rd_pct")["method"]
+    ga = list(row("crwd", "ga_pct")["values"].values())
+    assert ga[-1] < ga[0]
+    for drv in ("rd_pct", "ga_pct"):
+        assert row("crm", drv)["method"].startswith("Last year")
+    adbe = list(row("adbe", "rd_pct")["values"].values())
+    assert adbe[-1] == pytest.approx(0.16)  # stops at the mature level
+    inc = models["crwd"]["statements"]["base"]["income_statement"]
+    margins = [o / r for o, r in zip(inc["operating_income"], inc["revenue"], strict=True)]
+    assert margins[-1] > margins[1] + 0.05  # scale shows in the GAAP margin
+
+
 def test_buybacks_default_to_no_more_than_free_cash_flow(models: dict[str, Any]) -> None:
     # Snowflake bought back more than its FCF in FY2025 (from its cash pile): not a run-rate
     vals = [a for a in models["snow"]["assumptions"] if a["driver"] == "buyback_fcf_pct"]

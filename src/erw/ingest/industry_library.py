@@ -113,8 +113,9 @@ def reasonableness(module_id: str | None) -> list[dict[str, Any]]:
 
 
 def operating_leverage(module_id: str | None) -> dict[str, Any]:
-    """A module's operating-leverage defaults for Stage 4 (how its sales and marketing % revenue falls with
-    scale, and the mature level it stops at), or {} when the module has none (last year's ratio is held)."""
+    """A module's operating-leverage defaults for Stage 4 (how its sales and marketing, R&D and G&A % revenue
+    fall with scale, and the mature level each stops at), or {} when the module has none (last year's ratio
+    is held)."""
     for m in _raw().get("modules") or []:
         if module_id and m.get("id") == module_id and isinstance(m.get("operating_leverage"), dict):
             return dict(m["operating_leverage"])
