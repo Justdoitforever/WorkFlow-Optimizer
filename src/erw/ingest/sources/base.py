@@ -114,7 +114,8 @@ class Http:
         path = self.cache_dir / "sources" / f"{provider}_{name}.bin"
         if path.is_file() and time.time() - path.stat().st_mtime < max_age_s:
             return path.read_bytes()
-        head = {"User-Agent": USER_AGENT, "Accept-Encoding": "gzip", **(headers or {})}
+        # "Accept" as any client sends it: FRED closes the connection on a request without one
+        head = {"User-Agent": USER_AGENT, "Accept": "*/*", "Accept-Encoding": "gzip", **(headers or {})}
         if data is not None:
             head.setdefault("Content-Type", "application/json")
         with self._lock:

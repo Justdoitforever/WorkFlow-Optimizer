@@ -110,6 +110,10 @@ def test_benchmark_anchor_carries_the_range_the_cohort_and_the_frame() -> None:
     assert v["url"].endswith("/OperatingIncomeLoss/USD/CY2025.json") and "OperatingIncomeLoss" in v["source"]
 
 
+def test_an_abbreviation_keeps_its_capitals() -> None:
+    assert benchmark_anchor(bench("rd", "R&D as % of revenue"))["name"] == "Industry R&D as % of revenue"
+
+
 def test_series_anchor_needs_a_series_and_a_driver() -> None:
     assert series_anchor(TYPED) is None and series_anchor(CPI) is None
     assert series_anchor(JET)["kind"] == "series"  # type: ignore[index]

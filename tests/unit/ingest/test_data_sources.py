@@ -326,6 +326,19 @@ def test_the_first_usable_provider_is_read_and_named(tmp_path, monkeypatch):
     assert r2.provider == "eia" and "Energy Information" in r2.source
 
 
+def test_a_copy_that_stopped_updating_is_not_shown_as_the_current_value(tmp_path):
+    # live, FRED's copy of the EIA jet fuel price ended in September when checked in December
+    sp = ds.spec("jet_fuel_spot")
+    rows = ["observation_date,WJFUELUSGULF"]
+    d = TODAY - timedelta(days=113 + 7 * 150)
+    for i in range(150):
+        d += timedelta(days=7)
+        rows.append(f"{d.isoformat()},{2.0 + 0.005 * i:.3f}")
+    web = Web({"fredgraph.csv?id=WJFUELUSGULF": "\n".join(rows).encode()})
+    with pytest.raises(SourceError, match="too old to show as the current value"):
+        ds.read(sp, http_of(tmp_path, web), TODAY)
+
+
 def test_a_series_no_provider_can_serve_gives_no_reading_and_says_why(tmp_path):
     web = Web({"fred.stlouisfed.org": SourceError("could not connect (TimeoutError)")})
     found, problems = ds.readings(["airlines"], http_of(tmp_path, web), TODAY)

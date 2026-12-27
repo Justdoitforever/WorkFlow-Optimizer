@@ -44,13 +44,18 @@ def series_anchor(factor: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def _lower_first(text: str) -> str:
+    """ "Operating margin" -> "operating margin"; an abbreviation keeps its capitals ("R&D", "SG&A")."""
+    return text[:1].lower() + text[1:] if text[1:2].islower() else text
+
+
 def benchmark_anchor(m: Any) -> dict[str, Any]:
     """An industry benchmark (:class:`erw.ingest.industry_benchmarks.Benchmark`) as an anchor."""
     return {
         "key": f"benchmark:{m.key}",
         "kind": "benchmark",
         "driver": m.label,
-        "name": f"Industry {m.label[0].lower() + m.label[1:]}",
+        "name": f"Industry {_lower_first(m.label)}",
         "reading": (
             f"Median {m.median:.1%}; middle half {m.p25:.1%} to {m.p75:.1%}; 10th to 90th percentile "
             f"{m.p10:.1%} to {m.p90:.1%} ({m.n} filers, {m.scope}, {m.year})"
@@ -80,7 +85,7 @@ class AnchorAgent:
             agent_id=self.agent_id,
             target_path="driver_anchors[]",
             proposed_value=a,
-            rationale=f"Reference point for {a['driver'][0].lower() + a['driver'][1:]}".rstrip(".")
+            rationale=f"Reference point for {_lower_first(a['driver'])}".rstrip(".")
             + f" (from {a['from']}). It changes no number in the model.",
             evidence=[
                 Evidence(

@@ -47,6 +47,7 @@ class Spec:
     sources: tuple[tuple[str, str], ...]  # (provider, series id) in order of preference
     anchor: str = ""
     definition: str = ""
+    max_age_days: int = 0  # how old the latest observation may be; 0 = three steps plus 45 days
 
 
 @dataclass(frozen=True)
@@ -89,6 +90,7 @@ def _spec(key: str, d: dict[str, Any]) -> Spec:
         sources=tuple((str(s["provider"]), str(s["id"])) for s in d.get("sources") or ()),
         anchor=str(d.get("anchor") or ""),
         definition=str(d.get("definition") or ""),
+        max_age_days=int(d.get("max_age_days") or 0),
     )
 
 
@@ -135,6 +137,19 @@ def _step_days(series: Series) -> int:
     dates = [date.fromisoformat(o.date) for o in series.obs[-6:]]
     gaps = sorted((b - a).days for a, b in zip(dates, dates[1:], strict=False))
     return gaps[len(gaps) // 2] if gaps else 1
+
+
+def _fresh(series: Series, today: date, max_age_days: int = 0) -> None:
+    """Refuse a series whose latest observation is too old to show as the current value (a provider's
+    copy that stopped updating): older than three of its own steps plus 45 days for publication lag,
+    or than the series' own ``max_age_days`` (a statistic published months in arrears)."""
+    last = date.fromisoformat(series.obs[-1].date)
+    limit = max_age_days or 3 * _step_days(series) + 45
+    if (today - last).days > limit:
+        raise SourceError(
+            f"the latest observation is from {last.isoformat()}, more than {limit} days ago: too old to "
+            "show as the current value"
+        )
 
 
 def _period(d: date, step: int) -> str:
@@ -243,7 +258,9 @@ def read(sp: Spec, http: Http, today: date | None = None, down: dict[str, str] |
             errors.append(f"{name} series {series_id}: not asked, {name} did not answer earlier in this run")
             continue
         try:
-            return reading_of(sp, SERIES_PROVIDERS[provider](series_id, start, http))
+            series = SERIES_PROVIDERS[provider](series_id, start, http)
+            _fresh(series, today, sp.max_age_days)
+            return reading_of(sp, series)
         except SourceError as exc:
             errors.append(f"{name} series {series_id}: {exc}")
             if down is not None and str(exc).startswith("could not connect"):
