@@ -258,6 +258,23 @@ def test_research_when_edgar_cannot_be_read_returns_the_error_and_no_filings(tmp
     assert res.get("filings") is None and "403" in res["error"] and "SEC EDGAR" in res["source"]
 
 
+def test_another_industrys_cached_answer_is_an_error_not_this_industrys_filings(tmp_path) -> None:
+    """EDGAR's search can answer a SIC search with another code's cached filings: none of them is used."""
+    res = fo.research(client(tmp_path, FakeSec()), sic="6021", peers=[], today=TODAY)
+    assert res.get("filings") is None and "another industry" in res["error"] and "7372" in res["error"]
+    assert not list((tmp_path / "sec").glob("fts_*.json"))  # the wrong answer is not cached
+    # each SIC code asks with its own dates, so EDGAR cannot serve one code's answer for another
+    assert fo.search_params(TODAY, sic="6021")["startdt"] != fo.search_params(TODAY, sic="7372")["startdt"]
+
+
+def test_a_peer_search_keeps_only_that_companys_filings(tmp_path) -> None:
+    fake = FakeSec()
+    res = fo.research(
+        client(tmp_path, fake), sic="", peers=[{"ticker": "CFLT", "cik": "1699838"}], today=TODAY
+    )
+    assert [f["company"] for f in res["filings"]] == ["Confluent, Inc."]
+
+
 def test_a_document_that_cannot_be_read_is_listed_as_skipped_with_the_error(tmp_path) -> None:
     res = fo.research(client(tmp_path, FakeSec(bad_doc="cflt.htm")), sic="7372", peers=[], today=TODAY)
     assert all(not f["company"].startswith("Confluent") for f in res["filings"])

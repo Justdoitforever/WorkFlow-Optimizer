@@ -34,6 +34,7 @@ FORMS = ("DEFM14A", "SC 14D9", "S-4")
 YEARS = 5
 MAX_FILINGS = 6  # documents read per run (each is a few MB)
 MAX_PEERS = 8
+MAX_SICS = 4  # industry codes searched in one run (an industry module can list several)
 SEARCH_MAX_AGE_S = 7 * 24 * 3600
 SOURCE = "SEC EDGAR full-text search (efts.sec.gov), fairness opinions in merger filings"
 HEADING = re.compile(r"^[A-Z][^.:;]{3,95}?\banalys[ie]s(?: of [^.]{1,40})?$", re.I)
@@ -46,11 +47,17 @@ def _url(params: dict[str, str]) -> str:
 
 
 def search_params(today: date, *, sic: str = "", cik: str = "") -> dict[str, str]:
+    start = today - timedelta(days=365 * YEARS)
+    if sic.isdigit():
+        # EDGAR's search caches an answer without regard to ``sics``: the same dates with another SIC code
+        # return the first code's filings. A start date that differs by code (up to 3 months earlier) gives
+        # each code its own cached answer; ``_search`` still checks every hit's SIC.
+        start -= timedelta(days=int(sic) % 89)
     p = {
         "q": QUERY,
         "forms": ",".join(FORMS),
         "dateRange": "custom",
-        "startdt": (today - timedelta(days=365 * YEARS)).isoformat(),
+        "startdt": start.isoformat(),
         "enddt": today.isoformat(),
     }
     if sic:
@@ -81,6 +88,7 @@ def hits(data: Any) -> list[dict[str, Any]]:
             {
                 "company": name,
                 "cik": cik,
+                "ciks": [str(c) for c in ciks],
                 "form": form,
                 "date": str(s.get("file_date") or ""),
                 "adsh": adsh,
@@ -92,9 +100,29 @@ def hits(data: Any) -> list[dict[str, Any]]:
 
 
 def _search(client: SecClient, params: dict[str, str]) -> list[dict[str, Any]]:
+    """The search's main documents that belong to what was asked for. EDGAR can answer with another
+    search's cached filings (see ``search_params``), so a hit is kept only when its own SIC codes include
+    the code asked for (or its CIKs the company asked for); when hits came back and none belongs, that is an
+    error, not "no filings"."""
     url = _url(params)
     key = "fts_" + hashlib.sha1(url.encode()).hexdigest()[:16]
-    return hits(client.get_json(url, key, SEARCH_MAX_AGE_S))
+    path = client.cache_dir / "sec" / f"{key}.json"
+    found = hits(client.get_json(url, key, SEARCH_MAX_AGE_S))
+    sic, cik = params.get("sics", ""), params.get("entityName", "").lstrip("0")
+    if sic:
+        keep = [h for h in found if sic in h["sics"]]
+    elif cik:
+        keep = [h for h in found if cik in {c.lstrip("0") for c in h["ciks"]}]
+    else:
+        keep = found
+    if found and not keep:
+        path.unlink(missing_ok=True)  # do not keep the wrong answer for a week
+        other = sorted({c for h in found for c in h["sics"]})[:3]
+        raise SecError(
+            f"EDGAR's search answered with filings of another industry or company (SIC {', '.join(other)}) "
+            f"instead of {'SIC ' + sic if sic else 'CIK ' + cik}; nothing was used. Try again later."
+        )
+    return keep
 
 
 # ------------------------------------------------------------------ reading one document
@@ -351,14 +379,14 @@ def research(
             {"what": f"peer {p.get('ticker') or p['cik']}", "url": _url(params), "hits": len(found)}
         )
         candidates += [{**h, "peer": h["cik"].lstrip("0") in peer_ciks} for h in found]
-    if sic:
-        params = search_params(today, sic=sic)
+    for code in [c for c in re.split(r"[,;\s]+", sic or "") if re.fullmatch(r"\d{4}", c)][:MAX_SICS]:
+        params = search_params(today, sic=code)
         try:
             found = _search(client, params)
-            searches.append({"what": f"SIC {sic}", "url": _url(params), "hits": len(found)})
+            searches.append({"what": f"SIC {code}", "url": _url(params), "hits": len(found)})
             candidates += [{**h, "peer": h["cik"].lstrip("0") in peer_ciks} for h in found]
         except (SecError, OSError, ValueError) as exc:
-            errors.append(f"SIC {sic}: {exc}")
+            errors.append(f"SIC {code}: {exc}")
     if not searches:
         return {"source": SOURCE, "error": "; ".join(errors) or "no SIC code and no peer CIK to search on"}
     seen: set[str] = set()
