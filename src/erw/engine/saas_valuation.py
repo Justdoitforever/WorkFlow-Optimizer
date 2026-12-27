@@ -336,8 +336,12 @@ def terminal_margin(
     last_sbc_pct: float,
     last_period: str,
 ) -> dict[str, Any]:
-    """The terminal FCF margin after SBC: the analyst's, else mature peers' median FCF margin less SBC (their
-    own SBC where the filings give it, else ours in the final forecast year), else our final-year margin."""
+    """The terminal FCF margin after SBC: the analyst's, else mature peers' median FCF margin less their own
+    SBC (peers growing under ``MATURE_GROWTH`` with a positive FCF margin and an SBC figure: a peer whose
+    filings give no SBC is left out and named, never counted as zero SBC). With fewer than ``MIN_MATURE``
+    such peers there is no terminal margin (``value`` None) and the source says why: the high-growth DCF then
+    waits for one rather than holding the last forecast year's margin, which for a company still scaling
+    is no terminal margin at all. ``last_margin`` is kept for the note."""
     st = settings(inp)
     if st["terminal_margin"] is not None:
         return {"value": st["terminal_margin"], "source": "analyst (Stage 5 SaaS settings)"}
@@ -351,26 +355,33 @@ def terminal_margin(
         and p.get(gkey) is not None
         and p[gkey] < MATURE_GROWTH
     ]
-    if len(mature) >= MIN_MATURE:
-        pre = median(p["fcf_margin"] for p in mature)
-        own = [p["sbc_margin"] for p in mature if p.get("sbc_margin") is not None]
-        sbc = st["terminal_sbc_pct"]
-        how = "analyst's terminal SBC"
-        if sbc is None and len(own) >= MIN_MATURE:
-            sbc, how = median(own), f"their median SBC ({len(own)} peers' filings)"
-        if sbc is None:
-            sbc, how = last_sbc_pct, f"our SBC in {last_period}"
-        names = ", ".join(p["ticker"] for p in mature[:6])
+    no_sbc = [p["ticker"] for p in mature if p.get("sbc_margin") is None]
+    usable = [p for p in mature if p.get("sbc_margin") is not None]
+    left = f"; left out, no SBC in their filings: {', '.join(no_sbc)}" if no_sbc else ""
+    trailing = any(p.get("fcf_margin_basis") == "trailing" for p in usable)
+    basis = "trailing, from the peers' latest 10-Ks" if trailing else "NTM"
+    if len(usable) >= MIN_MATURE:
+        pre = median(p["fcf_margin"] for p in usable)
+        own = median(p["sbc_margin"] for p in usable)
+        sbc, how = (
+            (st["terminal_sbc_pct"], "analyst's terminal SBC")
+            if st["terminal_sbc_pct"] is not None
+            else (own, "their median SBC")
+        )
+        names = ", ".join(p["ticker"] for p in usable[:6])
         return {
             "value": pre - sbc,
             "source": f"mature peers' median FCF margin {pre:.1%} ({names}; growth under "
-            f"{MATURE_GROWTH:.0%}) less {sbc:.1%} SBC ({how})",
-            "peers": [p["ticker"] for p in mature],
+            f"{MATURE_GROWTH:.0%}; {basis}) less {sbc:.1%} SBC ({how}){left}",
+            "peers": [p["ticker"] for p in usable],
         }
+    have = ", ".join(p["ticker"] for p in usable) or "none"
     return {
-        "value": last_margin,
-        "source": f"held at our {last_period} FCF margin after SBC: fewer than {MIN_MATURE} mature peers "
-        "with an FCF margin (import peers or enter a terminal margin)",
+        "value": None,
+        "source": f"no terminal margin: {len(usable)} mature peer{'' if len(usable) == 1 else 's'} with an "
+        f"FCF margin and SBC ({have}; growth under {MATURE_GROWTH:.0%}), at least {MIN_MATURE} needed{left}. "
+        f"Our {last_period} FCF margin after SBC ({last_margin:.1%}) is not a terminal margin for a company "
+        "still scaling: enter one in the SaaS settings, or add mature peers or a terminal export",
     }
 
 
@@ -403,6 +414,14 @@ def saas_dcf(
     if margin_override is not None:
         tm = {"value": margin_override, "source": "sensitivity"}
     high = growth[0] >= HIGH_GROWTH
+    if high and tm["value"] is None:
+        return {"note": f"SaaS DCF not valued: {tm['source']}.", "terminal_margin": tm, "case": case}
+    if tm["value"] is None:  # no fade below HIGH_GROWTH: the terminal value is on the last forecast year
+        tm = {
+            "value": m_last,
+            "source": f"our {periods[-1]} FCF margin after SBC (growth below {HIGH_GROWTH:.0%}: the terminal "
+            "value is on the last Stage 4 year)",
+        }
     n_fade = max(FADE_HORIZON - len(periods), 0) if high else 0
     g_last = growth[-1]
     last_year = int(periods[-1][2:6]) if periods[-1][2:6].isdigit() else None

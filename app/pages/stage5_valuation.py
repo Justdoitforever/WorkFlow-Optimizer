@@ -2491,7 +2491,9 @@ def saas_results(payload: dict[str, Any]) -> Any:
         f"Rule of 40 {_pct(c.get('rule_of_40'))}.",
         f"Growth-adjusted EV/NTM revenue: {reg.get('reason', 'not computed')}",
     ]
-    if d:
+    if d and d.get("per_share") is None and d.get("note"):
+        lines.append(str(d["note"]))
+    elif d:
         lines += [
             f"SaaS DCF {_money(d.get('per_share'))} a share. {d.get('sbc_note', '')}",
             d.get("fade_note", ""),

@@ -242,13 +242,45 @@ def test_sbc_is_counted_once_either_way(models) -> None:
         assert chk["status"] == "pass"
 
 
-def test_without_mature_peers_the_terminal_margin_is_the_models_own(models) -> None:
-    f = models["snow"]
-    inp = inputs(f, "snow", peer_points=peer_points(GROWTH_PEERS[:4]))  # all growing 16%+
-    d = val.compute(f, inp)["saas"]["dcf"]["base"]
-    last = d["rows"][d["explicit_years"] - 1]["fcf_margin"]
-    assert d["terminal_margin"]["value"] == pytest.approx(last)
-    assert "fewer than 3 mature peers" in d["terminal_margin"]["source"]
+def test_without_mature_peers_a_high_growth_dcf_has_no_terminal_margin_and_says_so(models) -> None:
+    # all growing 16%+: holding the last forecast year's margin would value a company still scaling on a
+    # margin it has not reached; the DCF waits for a terminal margin and names what is missing
+    f = models["crwd"]
+    out = val.compute(f, inputs(f, "crwd", peer_points=peer_points(GROWTH_PEERS[:4])))
+    d = out["saas"]["dcf"]["base"]
+    assert d.get("per_share") is None and d["terminal_margin"]["value"] is None
+    assert "no terminal margin: 0 mature peers" in d["note"] and "at least 3 needed" in d["note"]
+    assert "saas_dcf_margin_x_growth" not in out.get("sensitivities", {})
+    # nor does the general five-year DCF stand in for it in the price target
+    row = next(r for r in out["price_target"]["cross_checks"] if r["method"] == "dcf")
+    assert row.get("value") is None and "no terminal margin" in row["note"]
+    assert all(w["method"] != "dcf" for w in out["price_target"].get("weights") or [])
+    # an analyst's terminal margin values it
+    inp = inputs(f, "crwd", peer_points=peer_points(GROWTH_PEERS[:4]))
+    inp["saas"] = {"terminal_margin": 0.2}
+    assert val.compute(f, inp)["saas"]["dcf"]["base"]["per_share"] > 0
+
+
+@pytest.mark.parametrize("pts", [[], None])
+def test_no_peers_read_means_no_terminal_margin(models, pts) -> None:
+    # peers that could not be read (or none at all): no margin comes out of them
+    f = models["crwd"]
+    d = val.compute(f, inputs(f, "crwd", peer_points=pts))["saas"]["dcf"]["base"]
+    assert d.get("per_share") is None and d["terminal_margin"]["value"] is None
+
+
+def test_a_mature_peer_without_sbc_is_left_out_never_zero(models) -> None:
+    pts = peer_points()
+    eee = next(p for p in pts if p["ticker"] == "EEE")
+    eee.pop("sbc_margin", None)
+    tm = sv.terminal_margin(pts, {}, 0.01, 0.2, "FY2030E")
+    assert tm["value"] is None and "left out, no SBC in their filings: EEE" in tm["source"]
+    for p in pts:
+        p["fcf_margin_basis"] = "trailing"
+    pts.append({**eee, "ticker": "HHH", "sbc_margin": 0.08})
+    tm = sv.terminal_margin(pts, {}, 0.01, 0.2, "FY2030E")
+    assert tm["value"] is not None and "EEE" not in tm["peers"] and "HHH" in tm["peers"]
+    assert "trailing, from the peers' latest 10-Ks" in tm["source"]
 
 
 def test_dcf_sensitivity_to_terminal_margin_and_growth(valued) -> None:

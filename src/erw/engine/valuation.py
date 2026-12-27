@@ -1160,8 +1160,11 @@ def price_target_block(
     out: dict[str, Any] = {"method": method, "label": mt.METHODS.get(method, (method,))[0]}
     dcf_v = _dcf_value(result)
     saas = result.get("saas") or {}
+    saas_note = str((((saas.get("dcf") or {}).get("base")) or {}).get("note") or "")
     if sv.dcf_value(saas) is not None:
         dcf_v = sv.dcf_value(saas)  # software: the SaaS DCF (SBC counted once, growth faded)
+    elif saas_note:
+        dcf_v = None  # the SaaS DCF waits for an input (a terminal margin): no general DCF stands in for it
     multiple = _num(t.get("multiple"))
     if method in mt.MULTIPLE_METHODS:
         out.update(tg.price_target(forecast, inp, method, multiple, "base", vd, horizon, add_div))
@@ -1251,6 +1254,8 @@ def price_target_block(
                     ", growth faded)" if saas["dcf"]["base"].get("fade_years") else ")"
                 )
                 row["note"] = saas["dcf"]["base"].get("sbc_note", "")
+            elif saas_note:
+                row["note"] = saas_note
         elif m == "residual_income":
             row["value"] = tg.residual_income(forecast, ke, g).get("per_share")
         elif m == "nav":
@@ -1402,7 +1407,8 @@ def _blend(
                 per_case[case] = c.get("target")
             elif m == "dcf":
                 v = sv.dcf_value(saas, case)
-                if v is None:
+                waits = (((saas.get("dcf") or {}).get(case)) or {}).get("note")  # e.g. no terminal margin
+                if v is None and not waits:
                     v = ((result["cases"].get(case) or {}).get("values") or {}).get("dcf_perpetuity")
                 per_case[case] = v
             elif m in mt.MULTIPLE_METHODS and _num((xrows.get(m) or {}).get("multiple")) is not None:
