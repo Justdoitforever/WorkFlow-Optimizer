@@ -126,6 +126,8 @@ WRITERS: dict[str, Callable[..., Writer]] = {
     "esg": sections.esg,
     "disclosures": sections.disclosures,
 }
+# section topic -> the stage whose justified reasonableness flags it carries as assumption support
+SUPPORT_STAGE = {"estimates": 4, "financials": 4, "valuation": 5}
 
 
 def draft(
@@ -163,6 +165,8 @@ def draft(
             w = sections.esg(c, short=True)  # the optional ESG paragraph of a sell-side note
         else:
             w = WRITERS[spec.topic](c)
+        if spec.topic in SUPPORT_STAGE:  # the analyst's justified reasonableness flags
+            sections.assumption_support(c, w, SUPPORT_STAGE[spec.topic])
         if spec.topic == "thesis" and "debates" not in topics and deb:
             w.lead("Key debates")
             w.end()

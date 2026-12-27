@@ -1048,6 +1048,107 @@ def _rdcf_build(d: ReportData, o: dict[str, Any]) -> Built:
     )
 
 
+# ------------------------------------------------------------------ key assumptions vs benchmarks
+def _kassum_applies(d: ReportData) -> str | None:
+    periods = (d.statement().get("periods")) or []
+    return f"{len(periods) - 1} forecast years" if len(periods) > 1 else None
+
+
+def _kassum_range(b: Any, unit: str) -> str:
+    from erw.engine.sanity import fmt
+
+    if b is None or not b.ok:
+        return "n/a"
+    return f"{fmt(b.low, unit)} to {fmt(b.high, unit)}"
+
+
+def _kassum_build(d: ReportData, o: dict[str, Any]) -> Built:
+    """Each key forecast assumption next to the company's own history, the industry (or peer) range and the
+    Street, with the analyst's reason where it sits outside one. A yardstick that could not be read is
+    "n/a", and the note under the table says which and why."""
+    from erw.engine.sanity import fmt
+    from erw.services import sanity
+
+    try:
+        result = sanity.for_report(d)
+    except Exception as exc:  # noqa: BLE001 - said on the exhibit; no table of guesses
+        return Built(missing=f"The reasonableness check could not be run ({type(exc).__name__}: {exc}).")
+    rows = [r for r in result.rows if r.values]
+    if not rows:
+        return Built(missing="The approved forecast has no key assumptions to compare.")
+    periods = list(dict.fromkeys(p for r in rows for p in r.values))[:3]
+    last = next((r.last_period for r in rows if r.last_period), "")
+    table = [
+        [
+            "Assumption",
+            f"{last} (reported)" if last else "Last reported",
+            *[f"{p}E" for p in periods],
+            "Own history",
+            "Industry / peers",
+            "Street",
+            "Why (where outside a range)",
+        ]
+    ]
+    outside = justified = 0
+    sources: list[str] = []
+    for r in rows:
+        flags = [f for f in result.flags if f.id in r.flag_ids]
+        outside += bool(flags)
+        justified += bool(flags) and all(f.justified for f in flags)
+        why = "; ".join(
+            f"{f.direction or 'outside'} {GROUP_WORD.get(f.group, f.group)}: "
+            + (f.note.strip().rstrip(".") if f.justified else "no reason given")
+            for f in flags
+        )
+        street = r.street or {}
+        street_text = (
+            f"{fmt(street.get('median'), r.unit)} ({street.get('period')}, {street.get('n')} source"
+            f"{'' if street.get('n') == 1 else 's'})"
+            if street.get("median") is not None
+            else "n/a"
+        )
+        table.append(
+            [
+                r.label,
+                fmt(r.last, r.unit) if r.last is not None else "n/a",
+                *[fmt(r.values[p], r.unit) if p in r.values else "" for p in periods],
+                _kassum_range(r.history, r.unit),
+                _kassum_range(r.industry, r.unit),
+                street_text,
+                why,
+            ]
+        )
+        for b in (r.industry,):
+            if b is not None and b.ok and b.basis and b.basis not in sources:
+                sources.append(b.basis)
+    missing = [
+        f"{u['label']}: {u['reason']}"
+        for u in result.unavailable
+        if u.get("group") in ("history", "industry", "street")
+    ]
+    inside = len(rows) - outside
+    text = (
+        f"{inside} of {len(rows)} key assumptions sit inside every range they could be compared with"
+        if outside
+        else f"All {len(rows)} key assumptions sit inside every range they could be compared with"
+    )
+    if outside:
+        text += f"; {justified} of the {outside} outside one carry the analyst's reason"
+    return Built(
+        table=table,
+        takeaway=text,
+        units="% unless stated",
+        source="Approved Stage 4 forecast; company filings (history); "
+        + ("; ".join(sources) if sources else "no industry or peer range could be read"),
+        note=("Not compared (n/a): " + "; ".join(missing[:6]) + ("; ..." if len(missing) > 6 else ""))
+        if missing
+        else "",
+    )
+
+
+GROUP_WORD = {"history": "own history", "industry": "the industry range", "street": "the Street"}
+
+
 def _vsum_applies(d: ReportData) -> str | None:
     if _dcf_excluded(d):  # its rows are the DCF and EV methods the method choice left out
         return None
@@ -2515,6 +2616,18 @@ _DEFS: list[ChartDef] = [
         kind="table",
         order=3,
         front=5,
+    ),
+    ChartDef(
+        "key_assumptions",
+        "Key assumptions and how they compare",
+        "financials",
+        ("estimates",) + FINANCIALS + VALUATION,
+        "an approved Stage 4 forecast",
+        _kassum_applies,
+        _kassum_build,
+        kind="table",
+        size="wide",
+        order=16,
     ),
     ChartDef(
         "football_field",

@@ -256,15 +256,18 @@ def industry_benchmarks(
 # ------------------------------------------------------------------------------------ pieces
 def net_margin_history(history: Mapping[str, Any] | None) -> dict[str, float]:
     """Net margin per reported year from the approved Stage 3 facts ({} when there are none)."""
-    from erw.engine.history import fy_label, history_table
+    from erw.engine.history import history_table
 
     facts = (history or {}).get("facts") or []
-    if not facts:
-        return {}
-    t = history_table(list(facts))
+    return _net_margin(history_table(list(facts))) if facts else {}
+
+
+def _net_margin(table: Any) -> dict[str, float]:
+    from erw.engine.history import fy_label
+
     out: dict[str, float] = {}
-    for end in t.fy_ends:
-        ni, rev = t.flow("net_income", end), t.flow("revenue", end)
+    for end in table.fy_ends:
+        ni, rev = table.flow("net_income", end), table.flow("revenue", end)
         if ni is not None and rev:
             out[fy_label(end)] = ni / rev
     return out
@@ -314,13 +317,48 @@ def review(
 
     ``inherited``: the approved earlier stages by key (brief, business, history, and forecast /
     valuation when ``forecast`` / ``valuation`` are not given)."""
-    from erw.ingest import industry_library
-
     brief = inherited.get(StageId.BRIEF.key) or {}
     business = inherited.get(StageId.BUSINESS.key) or {}
     forecast = forecast if forecast is not None else inherited.get(StageId.FORECAST.key)
     valuation = valuation if valuation is not None else inherited.get(StageId.VALUATION.key)
     ticker = str((brief.get("company") or {}).get("ticker") or "")
+    return _run(
+        business,
+        forecast,
+        valuation,
+        framing=str(brief.get("framing") or ""),
+        view=view,
+        street=street_rows(ticker, run_id),
+        net_margin=net_margin_history(inherited.get(StageId.HISTORY.key)),
+    )
+
+
+def for_report(data: Any) -> eng.Result:
+    """The review from what the Stage 6 report already holds (erw.exhibits.data.ReportData): the approved
+    forecast and valuation, the Street rows loaded for the report, the Stage 3 history table."""
+    return _run(
+        data.business,
+        data.forecast or None,
+        data.valuation or None,
+        framing=str(data.framing or ""),
+        view=data.view,
+        street=list(data.street_rows or []),
+        net_margin=_net_margin(data.hist),
+    )
+
+
+def _run(
+    business: Mapping[str, Any],
+    forecast: Mapping[str, Any] | None,
+    valuation: Mapping[str, Any] | None,
+    *,
+    framing: str,
+    view: Mapping[str, Any] | None,
+    street: list[dict[str, Any]] | None,
+    net_margin: dict[str, float],
+) -> eng.Result:
+    from erw.ingest import industry_library
+
     rows = peer_rows(business, valuation)
     module = str(business.get("industry_pack_id") or "")
     periods = ((((forecast or {}).get("statements") or {}).get("base") or {}).get("periods")) or []
@@ -329,12 +367,12 @@ def review(
         forecast,
         valuation,
         benchmarks=industry_benchmarks(business, rows, year),
-        street_rows=street_rows(ticker, run_id),
+        street_rows=street,
         peers=rows,
         rules=industry_library.reasonableness(module),
         module=industry_library.labels().get(module, module),
-        history={"net_margin": net_margin_history(inherited.get(StageId.HISTORY.key))},
-        **rating_context(str(brief.get("framing") or ""), valuation, view),
+        history={"net_margin": net_margin},
+        **rating_context(framing, valuation, view),
     )
 
 

@@ -73,6 +73,23 @@ class Ctx:
     notes: list[str] = field(default_factory=list)
     used: set[str] = field(default_factory=set)  # filing sentences already in the report
     has_variant_section: bool = False  # the template has its own variant-view section
+    _sanity: Any = field(default=None, repr=False, compare=False)
+
+    def sanity(self) -> Any:
+        """The reasonableness review of the approved forecast and valuation (erw.engine.sanity.Result), or
+        None when it could not be run (said in ``notes``; the report then carries no support sentences)."""
+        if self._sanity is None:
+            try:
+                from erw.services import sanity
+
+                self._sanity = sanity.for_report(self.d)
+            except Exception as exc:  # noqa: BLE001 - the draft is written without it, and says so
+                self._sanity = False
+                self.notes.append(
+                    "Assumption support from the reasonableness check was left out: it could not be run "
+                    f"({type(exc).__name__}: {exc})."
+                )
+        return self._sanity or None
 
     @property
     def d(self) -> Any:
@@ -100,6 +117,29 @@ class Ctx:
     @property
     def price(self) -> float | None:
         return self.d.price
+
+
+def assumption_support(c: Ctx, w: Writer, stage: int) -> None:
+    """Append the analyst's justifications of the reasonableness flags of one stage (4: forecast, 5:
+    valuation) as assumption support: what we assume, the benchmark it sits outside, and why."""
+    result = c.sanity()
+    if result is None:
+        return
+    said = False
+    for flag in result.justified:
+        if flag.stage != stage:
+            continue
+        from erw.engine.sanity import support_sentence
+
+        sentence = support_sentence(flag)
+        if not sentence:
+            continue
+        if not said:
+            w.lead("Assumptions outside their benchmarks")
+            said = True
+        w.say(sentence, ASSUMPTION, c.r(stage), urls=[flag.url] if flag.url else None).cite("key_assumptions")
+    if said:
+        w.end()
 
 
 # ------------------------------------------------------------------ rating (a suggestion, by rule)
