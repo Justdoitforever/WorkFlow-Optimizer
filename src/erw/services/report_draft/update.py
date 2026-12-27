@@ -109,10 +109,20 @@ def results(c: Ctx) -> Writer:
         w.say(text, FACT, urls=[str(f["url"])] if f.get("url") else None)
     res = results_of(c)
     if res is None:
+        statements = any(
+            isinstance(f, dict) and str(f.get("form") or "").upper().startswith(("10-Q", "10-K"))
+            for f in u.get("filings") or []
+        )
         w.note(
             "The approved Stage 3 history holds no period that the earlier run did not have, so no result "
-            "is compared here. When only the earnings release is filed, the figures reach SEC's data with "
-            "the 10-Q or 10-K: add them in Stage 3, approve it, and draft this note again"
+            "is compared here. "
+            + (
+                "The earlier run already held the period this report covers (from the earnings release, or "
+                "typed in), or Stage 3 has not taken the new period yet: check Stage 3"
+                if statements
+                else "Only the earnings release is filed so far: the figures reach SEC's data with the 10-Q "
+                "or 10-K. Add them in Stage 3, approve it, and draft this note again"
+            )
         )
         return w
     w.end()
@@ -266,6 +276,24 @@ def guidance(c: Ctx) -> Writer:
 def estimates(c: Ctx) -> Writer:
     w = Writer()
     before = len(w.claims)
+    u = _u(c)
+    table = c.d.estimate_table() if c.d.estimates is not None else None
+    if u is not None and table is not None and table.rows:
+        from erw.engine import estimate_changes as ec
+
+        if any(s.startswith("These are") for s in ec.sentences(table)):
+            # an update is never a first report: the earlier run's estimates were not read as a version
+            base = u.get("base") or {}
+            head = (
+                ec.headline(base.get("forecast") or {}, base.get("valuation")) if base.get("forecast") else {}
+            )
+            why = (
+                "the estimate history does not hold the earlier run's forecast as an earlier version"
+                if any((head.get("values") or {}).values())
+                else "the earlier run's forecast does not hold the lines the comparison reads (it was not "
+                "built by the forecast model)"
+            )
+            return w.raw(f"_No estimate change is reported: {why}, so old and new are not compared._")
     sections._estimate_changes(c, w)
     w.end()
     if len(w.claims) == before:

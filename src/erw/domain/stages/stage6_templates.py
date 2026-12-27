@@ -475,7 +475,7 @@ def update_note(base: ReportTemplate) -> ReportTemplate:
             topic="update_thesis",
         ),
         SectionSpec(
-            f"{base.rating_label} and price target",
+            f"{base.rating_label.split(' and ')[0]} and price target",
             f"Whether the {base.rating_label.lower()} and the target hold after the results, and why.",
             required=True,
             topic="update_rating",

@@ -62,9 +62,11 @@ MAX_ISSUES = 6
 MAX_INPUTS = 4
 
 # Reasonableness flags from the sanity checks, when that module is installed: (module, function). The
-# function takes (workflow, run_id) and returns items with ``stage``, ``severity`` ("high" | "medium" |
-# "low"), ``what``, ``why`` and optionally ``fix``, ``proposal_id`` or ``target_path`` (attributes or
-# dict keys). A module that is not there, or that fails, adds nothing and never breaks the list.
+# function takes (workflow, run_id) and returns the open flags as dicts or objects with ``stage``, a
+# name (``label``, ``what`` or ``title``), the finding (``text`` or ``why``) and optionally ``benchmark``,
+# ``source``, ``where`` or ``fix`` (where to change the number), ``severity`` and ``proposal_id``.
+# :func:`erw.services.sanity.attention` is that function. A module that is not there, or that fails,
+# adds nothing and never breaks the list.
 FLAG_SOURCES: list[tuple[str, str]] = [
     ("erw.services.sanity", "attention"),
 ]
@@ -302,7 +304,7 @@ def flags(wf: StageWorkflow, run_id: str) -> list[Item]:
                             FLAG,
                             what,
                             _flag_why(f),
-                            str(_get(f, "fix") or "").strip(),
+                            str(_get(f, "fix") or _get(f, "where") or "").strip(),
                             proposal_id=str(_get(f, "proposal_id") or ""),
                             to=TO_SUGGESTIONS if _get(f, "proposal_id") else TO_WORK,
                         ),

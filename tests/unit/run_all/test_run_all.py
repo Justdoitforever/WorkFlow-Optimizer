@@ -232,3 +232,50 @@ def test_attention_says_approve_when_a_stage_is_ready(wf, run_id):
     items = attention.build(wf, run_id)
     assert items[0].stage == 2
     assert [i.kind for i in items if i.stage == 2].count(attention.APPROVE) == 1
+
+
+# ------------------------------------------------------------------ reasonableness flags in the list
+def test_reasonableness_flags_join_the_list_with_their_benchmark(wf, runs, monkeypatch):
+    from erw.services import sanity
+
+    run = runs.start("flags", "ACME")
+    wf.create_draft(run.run_id, StageId.BRIEF)
+    seen = []
+
+    def open_flags(wf_, run_id):
+        seen.append(run_id)
+        return [
+            {
+                "id": "valuation.terminal_growth",
+                "stage": 1,  # the stage in work here: the list ends at the first stage that cannot start
+                "group": "Valuation",
+                "label": "Terminal growth",
+                "text": "Terminal growth of 5.0% is above the 2.0% to 3.0% range.",
+                "where": "Stage 5, Valuation inputs",
+                "value": "5.0%",
+                "benchmark": "2.0% to 3.0%",
+                "source": "long-run nominal growth",
+            },
+            {"id": "odd", "stage": 9, "label": "not a stage"},
+        ]
+
+    monkeypatch.setattr(sanity, "attention", open_flags)
+    items = [i for i in attention.build(wf, run.run_id, None) if i.kind == attention.FLAG]
+    assert seen == [run.run_id] and len(items) == 1
+    flag = items[0]
+    assert (flag.stage, flag.what, flag.fix) == (1, "Terminal growth", "Stage 5, Valuation inputs")
+    assert "above the 2.0% to 3.0% range" in flag.why and "long-run nominal growth" in flag.why
+
+
+def test_a_failing_flag_source_adds_nothing_and_keeps_the_list(wf, runs, monkeypatch):
+    from erw.services import sanity
+
+    run = runs.start("flags", "ACME")
+    wf.create_draft(run.run_id, StageId.BRIEF)
+
+    def boom(wf_, run_id):
+        raise RuntimeError("benchmarks could not be read")
+
+    monkeypatch.setattr(sanity, "attention", boom)
+    items = attention.build(wf, run.run_id, None)
+    assert items and not [i for i in items if i.kind == attention.FLAG]

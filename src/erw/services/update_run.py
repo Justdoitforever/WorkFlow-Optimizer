@@ -211,8 +211,18 @@ def results(
     ends = _fy_ends(history)
     now_q = qt.quarterly(facts, "revenue", ends)
     old_q = qt.quarterly(old, "revenue", _fy_ends(base_history) or ends)
-    new_years = sorted(set(_annual(history, "revenue")) - set(_annual(base_history, "revenue")))
-    new_quarters = sorted((k for k in now_q if k not in old_q), key=qt.qkey)
+    # New = later than anything the earlier run held. A period the earlier run simply did not list (an
+    # older quarter the agent has added since) is not a result to report, and where the earlier run's
+    # periods cannot be read at all nothing is called new.
+    old_years = set(_annual(base_history, "revenue"))
+    last_year = max(old_years, default=None)
+    new_years = sorted(y for y in _annual(history, "revenue") if last_year is not None and y > last_year)
+    last_q = max((qt.qkey(k) for k in old_q), default=None)
+    if last_q is None and last_year is not None:
+        last_q = (last_year, 4)  # no quarters before: a quarter is new when it follows the last full year
+    new_quarters = sorted(
+        (k for k in now_q if last_q is not None and qt.qkey(k) > last_q and k not in old_q), key=qt.qkey
+    )
     street_rows = street_rows or []
     before = released or "9999-12-31"
     head = ec.headline(base_forecast, base_valuation) if base_forecast else {"values": {}}
@@ -367,6 +377,11 @@ def revalued(payload: dict[str, Any], forecast_row: Any) -> tuple[dict[str, Any]
     inputs = payload.get("inputs")
     forecast = dict(forecast_row.payload_json or {}) if forecast_row is not None else {}
     if not inputs or not forecast:
+        if not inputs:
+            return payload, (
+                "valuation carried as approved: it holds no engine inputs (typed by hand), so it was not "
+                "recalculated on the new forecast and is yours to revise"
+            )
         return payload, "valuation carried as approved"
     from erw.engine import valuation as val
 

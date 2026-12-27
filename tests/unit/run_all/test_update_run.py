@@ -496,7 +496,8 @@ def test_the_valuation_is_recalculated_only_from_approved_inputs(monkeypatch):
     from erw.engine import valuation as val
 
     typed = {"methods": [{"name": "DCF", "value_per_share": 100.0}]}
-    assert update_run.revalued(typed, Row({"statements": {}})) == (typed, "valuation carried as approved")
+    out, how = update_run.revalued(typed, Row({"statements": {"base": {}}}))
+    assert out == typed and "typed by hand" in how and "not recalculated" in how  # said, never silent
     engine = {
         "inputs": {"wacc": 0.09},
         "methods": [{"name": "DCF", "value_per_share": 100.0}],
@@ -525,3 +526,23 @@ def test_the_valuation_is_recalculated_only_from_approved_inputs(monkeypatch):
     assert (
         out == engine and "not recalculated" in how and "no revenue line" in how and "press Calculate" in how
     )
+
+
+def test_an_older_period_the_earlier_run_did_not_list_is_not_a_new_result():
+    _inh, base_hist, forecast, new_hist = base_and_new()
+    # the earlier run already held Q2 FY2026 but not the FY2025 quarters: they are added now, and are old
+    earlier = {
+        "facts": [
+            f
+            for f in new_hist["facts"]
+            if not (f["period"].startswith("3M") and f["period"].endswith("2025-12-31"))
+        ]
+    }
+    assert update_run.results(new_hist, earlier, forecast) is None
+
+
+def test_nothing_is_new_when_the_earlier_periods_cannot_be_read():
+    _inh, _base_hist, forecast, new_hist = base_and_new()
+    typed = {"facts": [{"line_item": "Revenue", "period": "FY25", "value": 1464.1, "status": "approved"}]}
+    assert update_run.results(new_hist, typed, forecast) is None
+    assert update_run.results(new_hist, {"facts": []}, forecast) is None
