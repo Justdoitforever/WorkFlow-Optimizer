@@ -178,6 +178,17 @@ def _on(values: dict[str, float], end: str) -> float | None:
     return next((v for d, v in values.items() if _near(d, end)), None)
 
 
+def _yearly(values: dict[str, float], fy_ends: list[str]) -> dict[str, float]:
+    """Balance-date values by fiscal year, fiscal year ends only: a quarter end must not stand in for the
+    year (Oct 2026 and Jan 2026 both start "2026", and the later one used to overwrite the year end)."""
+    out: dict[str, float] = {}
+    for fe in sorted(fy_ends):
+        v = _on(values, fe)
+        if v is not None:
+            out[_fy(fe)] = v
+    return out
+
+
 def _ratio_value(v: float) -> float | None:
     """A retention rate as a fraction: 1.25 or 125 (%) -> 1.25; anything else is not a retention rate."""
     if 0.5 <= v <= 3.0:
@@ -470,7 +481,7 @@ def saas_base(t: Any, facts: list[dict[str, Any]], base: dict[str, Any], company
             out[k] = {
                 "label": kpis[k]["label"],
                 "line": kpis[k]["line"],
-                "by_year": {_fy(e): v for e, v in sorted(kpis[k]["values"].items())},
+                "by_year": _yearly(kpis[k]["values"], list(t.fy_ends)),
                 "base": kpis[k]["values"].get(end),
                 "prior": kpis[k]["values"].get(prior) if prior else None,
             }
@@ -478,7 +489,7 @@ def saas_base(t: Any, facts: list[dict[str, Any]], base: dict[str, Any], company
     if rpo:
         out["rpo"] = {
             "label": "Remaining performance obligations",
-            "by_year": {_fy(e): v for e, v in sorted(rpo.items())},
+            "by_year": _yearly(rpo, list(t.fy_ends)),
             "base": _on(rpo, end),
         }
     elif "rpo_kpi" in out:
@@ -512,8 +523,8 @@ def saas_base(t: Any, facts: list[dict[str, Any]], base: dict[str, Any], company
             "current": round(_on(dc, end) or 0.0, 4),
             "noncurrent": round(_on(dn, end) or 0.0, 4),
             "history": {
-                "current": {_fy(e): v for e, v in sorted(dc.items())},
-                "noncurrent": {_fy(e): v for e, v in sorted(dn.items())},
+                "current": _yearly(dc, list(t.fy_ends)),
+                "noncurrent": _yearly(dn, list(t.fy_ends)),
             },
         }
     else:
@@ -920,6 +931,7 @@ CURRENT_YEAR_DRIVER = {
     "customers": "arpu_growth",
     "subscription": "subscription_growth",
 }
+RATIO_DRIVERS = ("arr_conversion", "crpo_coverage")
 
 
 def calibrate_current_year(
@@ -963,8 +975,8 @@ def apply_current_year(
 ) -> list[dict[str, Any]]:
     """Assumption rows with the first forecast year of each case's build driver set from the current year's
     estimate (``driver_tree.current_estimates``), so the year's revenue is the reported quarters plus the
-    rest, as in the general model. The row's method says so; the analyst turns the current year off to
-    set the year by hand."""
+    rest, as in the general model. A ratio driver also takes that level in later years still at the flat
+    default. The row's method says so; the analyst turns the current year off to set the year by hand."""
     if not estimates or not is_saas(base):
         return rows
     periods = list(base["periods"])
@@ -982,7 +994,16 @@ def apply_current_year(
         key, value = got
         for r in out:
             if r["case"] == case and r["driver"] == key:
-                r["values"] = {**r["values"], periods[0]: value}
+                vals = dict(r["values"])
+                old = vals.get(periods[0])
+                vals[periods[0]] = value
+                if key in RATIO_DRIVERS and old is not None:
+                    # a ratio (ARR conversion, cRPO coverage) keeps the level the year to date shows in the
+                    # later years still at the flat default, so growth does not dip in the second year
+                    for p in periods[1:]:
+                        if vals.get(p) is not None and abs(float(vals[p]) - float(old)) < 1e-9:
+                            vals[p] = value
+                r["values"] = vals
                 r["method"] = f"{driver_tree.CURRENT_METHOD}: {est.get('method') or ''}".strip()
     return out
 

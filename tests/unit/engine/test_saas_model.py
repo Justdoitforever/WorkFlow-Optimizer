@@ -439,6 +439,10 @@ def test_the_current_year_sets_the_first_year_from_the_reported_quarters(models:
     assert _saas(new)["arr"]["ending"] == pytest.approx(arr_before)  # ARR growth stays the lever
     row = next(a for a in new["assumptions"] if a["driver"] == "arr_conversion" and a["case"] == "base")
     assert row["method"].startswith("Current year from reported quarters")
+    conv = list(row["values"].values())
+    assert all(v == pytest.approx(conv[0]) for v in conv)  # the ratio holds: no second-year dip in growth
+    growth = new["statements"]["base"]["saas"]["cash"]["revenue_growth"]
+    assert growth[2] > growth[3] - 0.01
     assert new["schedules"]["quarters"]["base"]["rows"][0]["revenue"] == pytest.approx(q4, rel=1e-4)
     # off: the annual drivers set the year again
     out2 = copy.deepcopy(new)
@@ -446,3 +450,22 @@ def test_the_current_year_sets_the_first_year_from_the_reported_quarters(models:
     assert fc.recalc(out2)["statements"]["base"]["income_statement"]["revenue"][1] == pytest.approx(
         out["statements"]["base"]["income_statement"]["revenue"][1], rel=0.05
     )
+
+
+def test_a_quarter_end_balance_never_stands_in_for_the_fiscal_year() -> None:
+    """CRWD's year ends in January: Oct 2026 (Q3 FY2027) and Jan 2026 (FY2026) both start "2026". The yearly
+    deferred revenue (and RPO, KPI) history keeps the fiscal year end, so the deferred ratio and billings
+    start from the same balance as the base year."""
+    facts = saas_facts("crwd")
+    row = next(
+        x
+        for x in facts
+        if x["line_item"].endswith("contractwithcustomerliabilitycurrent") and "2026-01-31" in x["period"]
+    )
+    facts.append({**row, "period": "at 2026-10-31", "value": 3651.063})
+    out = _model("crwd", facts)
+    d = out["schedules"]["base"]["saas"]["deferred"]
+    assert d["current"] == pytest.approx(3421.051)
+    assert d["history"]["current"]["FY2026"] == pytest.approx(3421.051)
+    rate = out["schedules"]["base_rates"]["deferred_pct"]["by_year"]["FY2026"]
+    assert rate == pytest.approx(3421.051 / out["schedules"]["base"]["revenue"], rel=1e-3)
