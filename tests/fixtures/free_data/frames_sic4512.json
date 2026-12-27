@@ -1,0 +1,795 @@
+{
+ "AllocatedShareBasedCompensationExpense_USD_CY2025": {
+  "taxonomy": "us-gaap",
+  "tag": "AllocatedShareBasedCompensationExpense",
+  "ccp": "CY2025",
+  "uom": "USD",
+  "data": [
+   {
+    "accn": "0000006201-26-000014",
+    "cik": 6201,
+    "entityName": "American Airlines Group Inc.",
+    "loc": "US-TX",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 112000000
+   },
+   {
+    "accn": "0000027904-26-000013",
+    "cik": 27904,
+    "entityName": "DELTA AIR LINES, INC.",
+    "loc": "US-GA",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 313000000
+   },
+   {
+    "accn": "0000092380-26-000004",
+    "cik": 92380,
+    "entityName": "SOUTHWEST AIRLINES CO.",
+    "loc": "US-TX",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 99000000
+   },
+   {
+    "accn": "0000100517-26-000023",
+    "cik": 100517,
+    "entityName": "United Airlines Holdings, Inc.",
+    "loc": "US-IL",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 148000000
+   },
+   {
+    "accn": "0000766421-26-000010",
+    "cik": 766421,
+    "entityName": "ALASKA AIR GROUP, INC.",
+    "loc": "US-WA",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 69000000
+   },
+   {
+    "accn": "0001158463-26-000007",
+    "cik": 1158463,
+    "entityName": "JETBLUE AIRWAYS CORP",
+    "loc": "US-NY",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 40000000
+   },
+   {
+    "accn": "0001670076-26-000020",
+    "cik": 1670076,
+    "entityName": "Frontier Group Holdings, Inc.",
+    "loc": "US-CO",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 21000000
+   }
+  ]
+ },
+ "Assets_USD_CY2025Q4I": {
+  "taxonomy": "us-gaap",
+  "tag": "Assets",
+  "ccp": "CY2025Q4I",
+  "uom": "USD",
+  "data": [
+   {
+    "accn": "0000006201-26-000065",
+    "cik": 6201,
+    "entityName": "American Airlines Group Inc.",
+    "loc": "US-TX",
+    "end": "2025-12-31",
+    "val": 61774000000
+   },
+   {
+    "accn": "0000027904-26-000038",
+    "cik": 27904,
+    "entityName": "DELTA AIR LINES, INC.",
+    "loc": "US-GA",
+    "end": "2025-12-31",
+    "val": 81317000000
+   },
+   {
+    "accn": "0000092380-26-000107",
+    "cik": 92380,
+    "entityName": "SOUTHWEST AIRLINES CO.",
+    "loc": "US-TX",
+    "end": "2025-12-31",
+    "val": 29061000000
+   },
+   {
+    "accn": "0000100517-26-000186",
+    "cik": 100517,
+    "entityName": "United Airlines Holdings, Inc.",
+    "loc": "US-IL",
+    "end": "2025-12-31",
+    "val": 76448000000
+   },
+   {
+    "accn": "0000766421-26-000049",
+    "cik": 766421,
+    "entityName": "ALASKA AIR GROUP, INC.",
+    "loc": "US-WA",
+    "end": "2025-12-31",
+    "val": 20361000000
+   },
+   {
+    "accn": "0001158463-26-000097",
+    "cik": 1158463,
+    "entityName": "JETBLUE AIRWAYS CORP",
+    "loc": "US-NY",
+    "end": "2025-12-31",
+    "val": 16570000000
+   },
+   {
+    "accn": "0001670076-26-000103",
+    "cik": 1670076,
+    "entityName": "Frontier Group Holdings, Inc.",
+    "loc": "US-CO",
+    "end": "2025-12-31",
+    "val": 7220000000
+   },
+   {
+    "accn": "0001062993-26-006081",
+    "cik": 1947016,
+    "entityName": "STARFIGHTERS SPACE, INC.",
+    "loc": "US-FL",
+    "end": "2025-12-31",
+    "val": 28386884
+   }
+  ]
+ },
+ "NetIncomeLoss_USD_CY2025": {
+  "taxonomy": "us-gaap",
+  "tag": "NetIncomeLoss",
+  "ccp": "CY2025",
+  "uom": "USD",
+  "data": [
+   {
+    "accn": "0001193125-26-187096",
+    "cik": 6201,
+    "entityName": "AMERICAN AIRLINES GROUP INC.",
+    "loc": "-",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 111000000
+   },
+   {
+    "accn": "0001308179-26-000345",
+    "cik": 27904,
+    "entityName": "Delta Air Lines, Inc.",
+    "loc": "-",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 5005000000
+   },
+   {
+    "accn": "0000092380-26-000004",
+    "cik": 92380,
+    "entityName": "SOUTHWEST AIRLINES CO.",
+    "loc": "US-TX",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 441000000
+   },
+   {
+    "accn": "0001104659-26-040467",
+    "cik": 100517,
+    "entityName": "United Airlines Holdings,\u00a0Inc.",
+    "loc": "-",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 3353000000
+   },
+   {
+    "accn": "0000766421-26-000010",
+    "cik": 766421,
+    "entityName": "ALASKA AIR GROUP, INC.",
+    "loc": "US-WA",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 100000000
+   },
+   {
+    "accn": "0001158463-26-000007",
+    "cik": 1158463,
+    "entityName": "JETBLUE AIRWAYS CORP",
+    "loc": "US-NY",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": -602000000
+   },
+   {
+    "accn": "0001670076-26-000020",
+    "cik": 1670076,
+    "entityName": "Frontier Group Holdings, Inc.",
+    "loc": "US-CO",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": -137000000
+   },
+   {
+    "accn": "0001062993-26-004648",
+    "cik": 1947016,
+    "entityName": "STARFIGHTERS SPACE, INC.",
+    "loc": "-",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": -16543616
+   }
+  ]
+ },
+ "NotesReceivableNet_USD_CY2025Q4I": {
+  "taxonomy": "us-gaap",
+  "tag": "NotesReceivableNet",
+  "ccp": "CY2025Q4I",
+  "uom": "USD",
+  "data": [
+   {
+    "accn": "0001670076-26-000020",
+    "cik": 1670076,
+    "entityName": "Frontier Group Holdings, Inc.",
+    "loc": "US-CO",
+    "end": "2025-12-31",
+    "val": 1000000
+   }
+  ]
+ },
+ "OperatingIncomeLoss_USD_CY2025": {
+  "taxonomy": "us-gaap",
+  "tag": "OperatingIncomeLoss",
+  "ccp": "CY2025",
+  "uom": "USD",
+  "data": [
+   {
+    "accn": "0000006201-26-000014",
+    "cik": 6201,
+    "entityName": "American Airlines Group Inc.",
+    "loc": "US-TX",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 1467000000
+   },
+   {
+    "accn": "0000027904-26-000013",
+    "cik": 27904,
+    "entityName": "DELTA AIR LINES, INC.",
+    "loc": "US-GA",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 5822000000
+   },
+   {
+    "accn": "0000092380-26-000004",
+    "cik": 92380,
+    "entityName": "SOUTHWEST AIRLINES CO.",
+    "loc": "US-TX",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 428000000
+   },
+   {
+    "accn": "0000100517-26-000023",
+    "cik": 100517,
+    "entityName": "United Airlines Holdings, Inc.",
+    "loc": "US-IL",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 4713000000
+   },
+   {
+    "accn": "0000766421-26-000010",
+    "cik": 766421,
+    "entityName": "ALASKA AIR GROUP, INC.",
+    "loc": "US-WA",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 303000000
+   },
+   {
+    "accn": "0001158463-26-000007",
+    "cik": 1158463,
+    "entityName": "JETBLUE AIRWAYS CORP",
+    "loc": "US-NY",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": -368000000
+   },
+   {
+    "accn": "0001670076-26-000020",
+    "cik": 1670076,
+    "entityName": "Frontier Group Holdings, Inc.",
+    "loc": "US-CO",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": -149000000
+   }
+  ]
+ },
+ "PaymentsToAcquireProductiveAssets_USD_CY2025": {
+  "taxonomy": "us-gaap",
+  "tag": "PaymentsToAcquireProductiveAssets",
+  "ccp": "CY2025",
+  "uom": "USD",
+  "data": [
+   {
+    "accn": "0000006201-26-000014",
+    "cik": 6201,
+    "entityName": "American Airlines Group Inc.",
+    "loc": "US-TX",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 3779000000
+   },
+   {
+    "accn": "0000027904-26-000013",
+    "cik": 27904,
+    "entityName": "DELTA AIR LINES, INC.",
+    "loc": "US-GA",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 4499000000
+   },
+   {
+    "accn": "0000092380-26-000004",
+    "cik": 92380,
+    "entityName": "SOUTHWEST AIRLINES CO.",
+    "loc": "US-TX",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 2673000000
+   },
+   {
+    "accn": "0000100517-26-000023",
+    "cik": 100517,
+    "entityName": "United Airlines Holdings, Inc.",
+    "loc": "US-IL",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 5874000000
+   },
+   {
+    "accn": "0001158463-26-000007",
+    "cik": 1158463,
+    "entityName": "JETBLUE AIRWAYS CORP",
+    "loc": "US-NY",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 1078000000
+   },
+   {
+    "accn": "0001670076-26-000020",
+    "cik": 1670076,
+    "entityName": "Frontier Group Holdings, Inc.",
+    "loc": "US-CO",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 75000000
+   }
+  ]
+ },
+ "PaymentsToAcquirePropertyPlantAndEquipment_USD_CY2025": {
+  "taxonomy": "us-gaap",
+  "tag": "PaymentsToAcquirePropertyPlantAndEquipment",
+  "ccp": "CY2025",
+  "uom": "USD",
+  "data": [
+   {
+    "accn": "0001062993-26-004648",
+    "cik": 1947016,
+    "entityName": "STARFIGHTERS SPACE, INC.",
+    "loc": "-",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 150763
+   }
+  ]
+ },
+ "ProfitLoss_USD_CY2025": {
+  "taxonomy": "us-gaap",
+  "tag": "ProfitLoss",
+  "ccp": "CY2025",
+  "uom": "USD",
+  "data": [
+   {
+    "accn": "0001062993-26-004648",
+    "cik": 1947016,
+    "entityName": "STARFIGHTERS SPACE, INC.",
+    "loc": "-",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": -16543616
+   }
+  ]
+ },
+ "ResearchAndDevelopmentExpense_USD_CY2025": {
+  "taxonomy": "us-gaap",
+  "tag": "ResearchAndDevelopmentExpense",
+  "ccp": "CY2025",
+  "uom": "USD",
+  "data": [
+   {
+    "accn": "0001062993-26-004648",
+    "cik": 1947016,
+    "entityName": "STARFIGHTERS SPACE, INC.",
+    "loc": "-",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 1027203
+   }
+  ]
+ },
+ "RevenueFromContractWithCustomerExcludingAssessedTax_USD_CY2024": {
+  "taxonomy": "us-gaap",
+  "tag": "RevenueFromContractWithCustomerExcludingAssessedTax",
+  "ccp": "CY2024",
+  "uom": "USD",
+  "data": [
+   {
+    "accn": "0000006201-26-000014",
+    "cik": 6201,
+    "entityName": "American Airlines Group Inc.",
+    "loc": "US-TX",
+    "start": "2024-01-01",
+    "end": "2024-12-31",
+    "val": 54211000000
+   },
+   {
+    "accn": "0000027904-26-000013",
+    "cik": 27904,
+    "entityName": "DELTA AIR LINES, INC.",
+    "loc": "US-GA",
+    "start": "2024-01-01",
+    "end": "2024-12-31",
+    "val": 61643000000
+   },
+   {
+    "accn": "0000092380-26-000004",
+    "cik": 92380,
+    "entityName": "SOUTHWEST AIRLINES CO.",
+    "loc": "US-TX",
+    "start": "2024-01-01",
+    "end": "2024-12-31",
+    "val": 27483000000
+   },
+   {
+    "accn": "0000100517-26-000023",
+    "cik": 100517,
+    "entityName": "United Airlines Holdings, Inc.",
+    "loc": "US-IL",
+    "start": "2024-01-01",
+    "end": "2024-12-31",
+    "val": 57063000000
+   },
+   {
+    "accn": "0000766421-26-000010",
+    "cik": 766421,
+    "entityName": "ALASKA AIR GROUP, INC.",
+    "loc": "US-WA",
+    "start": "2024-01-01",
+    "end": "2024-12-31",
+    "val": 11735000000
+   },
+   {
+    "accn": "0001158463-26-000007",
+    "cik": 1158463,
+    "entityName": "JETBLUE AIRWAYS CORP",
+    "loc": "US-NY",
+    "start": "2024-01-01",
+    "end": "2024-12-31",
+    "val": 9279000000
+   },
+   {
+    "accn": "0001670076-26-000020",
+    "cik": 1670076,
+    "entityName": "Frontier Group Holdings, Inc.",
+    "loc": "US-CO",
+    "start": "2024-01-01",
+    "end": "2024-12-31",
+    "val": 3775000000
+   }
+  ]
+ },
+ "RevenueFromContractWithCustomerExcludingAssessedTax_USD_CY2025": {
+  "taxonomy": "us-gaap",
+  "tag": "RevenueFromContractWithCustomerExcludingAssessedTax",
+  "ccp": "CY2025",
+  "uom": "USD",
+  "data": [
+   {
+    "accn": "0000006201-26-000014",
+    "cik": 6201,
+    "entityName": "American Airlines Group Inc.",
+    "loc": "US-TX",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 54633000000
+   },
+   {
+    "accn": "0000027904-26-000013",
+    "cik": 27904,
+    "entityName": "DELTA AIR LINES, INC.",
+    "loc": "US-GA",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 63364000000
+   },
+   {
+    "accn": "0000092380-26-000004",
+    "cik": 92380,
+    "entityName": "SOUTHWEST AIRLINES CO.",
+    "loc": "US-TX",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 28063000000
+   },
+   {
+    "accn": "0000100517-26-000023",
+    "cik": 100517,
+    "entityName": "United Airlines Holdings, Inc.",
+    "loc": "US-IL",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 59070000000
+   },
+   {
+    "accn": "0000766421-26-000010",
+    "cik": 766421,
+    "entityName": "ALASKA AIR GROUP, INC.",
+    "loc": "US-WA",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 14239000000
+   },
+   {
+    "accn": "0001158463-26-000007",
+    "cik": 1158463,
+    "entityName": "JETBLUE AIRWAYS CORP",
+    "loc": "US-NY",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 9062000000
+   },
+   {
+    "accn": "0001670076-26-000020",
+    "cik": 1670076,
+    "entityName": "Frontier Group Holdings, Inc.",
+    "loc": "US-CO",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 3724000000
+   }
+  ]
+ },
+ "Revenues_USD_CY2024": {
+  "taxonomy": "us-gaap",
+  "tag": "Revenues",
+  "ccp": "CY2024",
+  "uom": "USD",
+  "data": [
+   {
+    "accn": "0001062993-26-004648",
+    "cik": 1947016,
+    "entityName": "STARFIGHTERS SPACE, INC.",
+    "loc": "-",
+    "start": "2024-01-01",
+    "end": "2024-12-31",
+    "val": 0
+   }
+  ]
+ },
+ "Revenues_USD_CY2025": {
+  "taxonomy": "us-gaap",
+  "tag": "Revenues",
+  "ccp": "CY2025",
+  "uom": "USD",
+  "data": [
+   {
+    "accn": "0001062993-26-004648",
+    "cik": 1947016,
+    "entityName": "STARFIGHTERS SPACE, INC.",
+    "loc": "-",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 0
+   }
+  ]
+ },
+ "SellingAndMarketingExpense_USD_CY2025": {
+  "taxonomy": "us-gaap",
+  "tag": "SellingAndMarketingExpense",
+  "ccp": "CY2025",
+  "uom": "USD",
+  "data": [
+   {
+    "accn": "0000006201-26-000014",
+    "cik": 6201,
+    "entityName": "American Airlines Group Inc.",
+    "loc": "US-TX",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 1997000000
+   },
+   {
+    "accn": "0000027904-26-000013",
+    "cik": 27904,
+    "entityName": "DELTA AIR LINES, INC.",
+    "loc": "US-GA",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 2485000000
+   },
+   {
+    "accn": "0000766421-26-000010",
+    "cik": 766421,
+    "entityName": "ALASKA AIR GROUP, INC.",
+    "loc": "US-WA",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 443000000
+   },
+   {
+    "accn": "0001158463-26-000007",
+    "cik": 1158463,
+    "entityName": "JETBLUE AIRWAYS CORP",
+    "loc": "US-NY",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 305000000
+   },
+   {
+    "accn": "0001670076-26-000020",
+    "cik": 1670076,
+    "entityName": "Frontier Group Holdings, Inc.",
+    "loc": "US-CO",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 159000000
+   }
+  ]
+ },
+ "ShareBasedCompensation_USD_CY2025": {
+  "taxonomy": "us-gaap",
+  "tag": "ShareBasedCompensation",
+  "ccp": "CY2025",
+  "uom": "USD",
+  "data": [
+   {
+    "accn": "0000006201-26-000014",
+    "cik": 6201,
+    "entityName": "American Airlines Group Inc.",
+    "loc": "US-TX",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 57000000
+   },
+   {
+    "accn": "0000766421-26-000010",
+    "cik": 766421,
+    "entityName": "ALASKA AIR GROUP, INC.",
+    "loc": "US-WA",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 10000000
+   },
+   {
+    "accn": "0001158463-26-000007",
+    "cik": 1158463,
+    "entityName": "JETBLUE AIRWAYS CORP",
+    "loc": "US-NY",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 40000000
+   },
+   {
+    "accn": "0001670076-26-000020",
+    "cik": 1670076,
+    "entityName": "Frontier Group Holdings, Inc.",
+    "loc": "US-CO",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 21000000
+   },
+   {
+    "accn": "0001062993-26-004648",
+    "cik": 1947016,
+    "entityName": "STARFIGHTERS SPACE, INC.",
+    "loc": "-",
+    "start": "2025-01-01",
+    "end": "2025-12-31",
+    "val": 6069560
+   }
+  ]
+ },
+ "StockholdersEquity_USD_CY2025Q4I": {
+  "taxonomy": "us-gaap",
+  "tag": "StockholdersEquity",
+  "ccp": "CY2025Q4I",
+  "uom": "USD",
+  "data": [
+   {
+    "accn": "0000006201-26-000065",
+    "cik": 6201,
+    "entityName": "American Airlines Group Inc.",
+    "loc": "US-TX",
+    "end": "2025-12-31",
+    "val": -3727000000
+   },
+   {
+    "accn": "0000027904-26-000038",
+    "cik": 27904,
+    "entityName": "DELTA AIR LINES, INC.",
+    "loc": "US-GA",
+    "end": "2025-12-31",
+    "val": 20853000000
+   },
+   {
+    "accn": "0000092380-26-000107",
+    "cik": 92380,
+    "entityName": "SOUTHWEST AIRLINES CO.",
+    "loc": "US-TX",
+    "end": "2025-12-31",
+    "val": 7981000000
+   },
+   {
+    "accn": "0000100517-26-000186",
+    "cik": 100517,
+    "entityName": "United Airlines Holdings, Inc.",
+    "loc": "US-IL",
+    "end": "2025-12-31",
+    "val": 15282000000
+   },
+   {
+    "accn": "0000766421-26-000049",
+    "cik": 766421,
+    "entityName": "ALASKA AIR GROUP, INC.",
+    "loc": "US-WA",
+    "end": "2025-12-31",
+    "val": 4118000000
+   },
+   {
+    "accn": "0001158463-26-000097",
+    "cik": 1158463,
+    "entityName": "JETBLUE AIRWAYS CORP",
+    "loc": "US-NY",
+    "end": "2025-12-31",
+    "val": 2120000000
+   },
+   {
+    "accn": "0001670076-26-000103",
+    "cik": 1670076,
+    "entityName": "Frontier Group Holdings, Inc.",
+    "loc": "US-CO",
+    "end": "2025-12-31",
+    "val": 491000000
+   },
+   {
+    "accn": "0001062993-26-006081",
+    "cik": 1947016,
+    "entityName": "STARFIGHTERS SPACE, INC.",
+    "loc": "US-FL",
+    "end": "2025-12-31",
+    "val": 24900552
+   }
+  ]
+ },
+ "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest_USD_CY2025Q4I": {
+  "taxonomy": "us-gaap",
+  "tag": "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+  "ccp": "CY2025Q4I",
+  "uom": "USD",
+  "data": [
+   {
+    "accn": "0001062993-26-006081",
+    "cik": 1947016,
+    "entityName": "STARFIGHTERS SPACE, INC.",
+    "loc": "US-FL",
+    "end": "2025-12-31",
+    "val": 24900552
+   }
+  ]
+ }
+}

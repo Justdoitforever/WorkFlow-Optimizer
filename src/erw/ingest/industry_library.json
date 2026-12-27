@@ -947,5 +947,47 @@
     {"key": "kpi.pipeline", "label": "Pipeline", "pattern": "pipeline (?:assets|programs|milestones)|phase (?:i|ii|iii|1|2|3) (?:trials|readouts)", "industries": ["pharma_biotech"]},
     {"key": "kpi.headcount", "label": "Headcount", "pattern": "headcount|employees|\\bfte\\b", "industries": ["any"]},
     {"key": "kpi.customers", "label": "Customers", "pattern": "(?:total |large |enterprise )?customers(?: count)?|customer count", "industries": ["any"]}
-  ]
+  ],
+  "benchmarks": {
+    "about": "Industry benchmarks from SEC XBRL frames (erw.ingest.industry_benchmarks). items: a named amount = us-gaap concepts in order of preference (line: a key of erw.ingest.xbrl.LINE_ITEMS, so Stage 3 and the benchmarks read the same concepts; concepts: listed here; sum / minus: derived from other items; instant: a balance at the calendar year end). revenue_item: which item is revenue for a module (default for the rest). metrics: ratio = num / den, growth = this year / last year - 1; signed: the ratio may be negative (a negative cost ratio is a tagging error and is dropped); only / exclude list the module ids a metric applies to (absent = every industry).",
+    "items": {
+      "revenue": {"line": "revenue"},
+      "gross_profit": {"line": "gross_profit", "else_minus": ["revenue", "cogs"]},
+      "cogs": {"line": "cogs"},
+      "operating_income": {"line": "operating_income"},
+      "net_income": {"line": "net_income"},
+      "rd": {"line": "rd"},
+      "sm": {"concepts": ["SellingAndMarketingExpense"]},
+      "sga": {"line": "sga"},
+      "sbc": {"line": "sbc"},
+      "capex": {"line": "capex"},
+      "equity": {"line": "equity", "instant": true},
+      "total_assets": {"line": "total_assets", "instant": true},
+      "net_interest_income": {"concepts": ["InterestIncomeExpenseNet", "InterestIncomeExpenseAfterProvisionForLoanLoss"]},
+      "noninterest_income": {"concepts": ["NoninterestIncome"]},
+      "noninterest_expense": {"concepts": ["NoninterestExpense"]},
+      "bank_revenue": {"sum": ["net_interest_income", "noninterest_income"]},
+      "loans": {"concepts": ["LoansAndLeasesReceivableNetReportedAmount", "FinancingReceivableExcludingAccruedInterestAfterAllowanceForCreditLoss", "NotesReceivableNet"], "instant": true},
+      "deposits": {"concepts": ["Deposits"], "instant": true},
+      "provision": {"concepts": ["ProvisionForLoanLeaseAndOtherLosses", "ProvisionForCreditLossExpenseReversal", "ProvisionForLoanAndLeaseLosses", "ProvisionForLoanLossesExpensed"]}
+    },
+    "revenue_item": {"default": "revenue", "banks": "bank_revenue"},
+    "metrics": [
+      {"key": "revenue_growth", "label": "Revenue growth", "growth": "@revenue"},
+      {"key": "gross_margin", "signed": true, "label": "Gross margin", "num": "gross_profit", "den": "@revenue", "exclude": ["banks", "insurance", "reits", "asset_managers", "managed_care", "payments"], "why_excluded": "no cost of goods sold in this industry's income statement"},
+      {"key": "operating_margin", "signed": true, "label": "Operating margin", "num": "operating_income", "den": "@revenue", "exclude": ["banks", "insurance"], "why_excluded": "banks and insurers report no operating income line; see the industry's own ratios"},
+      {"key": "net_margin", "signed": true, "label": "Net margin", "num": "net_income", "den": "@revenue"},
+      {"key": "rd_pct_revenue", "label": "R&D as % of revenue", "num": "rd", "den": "@revenue", "only": ["software_saas", "semis_accelerated_compute", "internet_platforms", "pharma_biotech", "autos", "industrials", "generic"], "why_excluded": "R&D is not a reported cost line in this industry"},
+      {"key": "sm_pct_revenue", "label": "Sales & marketing as % of revenue", "num": "sm", "den": "@revenue", "only": ["software_saas", "internet_platforms", "generic"], "why_excluded": "sales and marketing is not reported as its own line in this industry"},
+      {"key": "sga_pct_revenue", "label": "SG&A as % of revenue", "num": "sga", "den": "@revenue", "exclude": ["banks", "insurance", "reits"], "why_excluded": "SG&A is not how this industry reports its costs"},
+      {"key": "sbc_pct_revenue", "label": "Stock-based compensation as % of revenue", "num": "sbc", "den": "@revenue"},
+      {"key": "capex_pct_revenue", "label": "Capex as % of revenue", "num": "capex", "den": "@revenue", "exclude": ["banks", "insurance", "asset_managers"], "why_excluded": "capital expenditure is not a driver for a financial company"},
+      {"key": "return_on_equity", "signed": true, "label": "Return on equity (year-end equity)", "num": "net_income", "den": "equity"},
+      {"key": "efficiency_ratio", "label": "Efficiency ratio (non-interest expense / revenue)", "num": "noninterest_expense", "den": "bank_revenue", "only": ["banks"], "why_excluded": "a bank ratio"},
+      {"key": "return_on_assets", "signed": true, "label": "Return on assets (year-end assets)", "num": "net_income", "den": "total_assets", "only": ["banks", "insurance"], "why_excluded": "a balance-sheet-business ratio"},
+      {"key": "loans_to_deposits", "label": "Loans to deposits", "num": "loans", "den": "deposits", "only": ["banks"], "why_excluded": "a bank ratio"},
+      {"key": "fee_income_share", "label": "Non-interest income as % of revenue", "num": "noninterest_income", "den": "bank_revenue", "only": ["banks"], "why_excluded": "a bank ratio"},
+      {"key": "provision_pct_loans", "label": "Credit provision as % of loans", "num": "provision", "den": "loans", "only": ["banks"], "signed": true, "why_excluded": "a bank ratio"}
+    ]
+  }
 }
