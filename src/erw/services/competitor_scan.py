@@ -8,8 +8,13 @@
    commentary, prepared remarks, and the transcript where the company furnishes it), Regulation FD 8-Ks
    and Form 425s that carry a transcript or prepared remarks.
 
-No transcript website is read: the free ones forbid automated collection in their terms of use, and
-paid transcript APIs need a key the owner has not approved. Years with no call text are stated as gaps.
+3. The company's own investor-relations site (:mod:`erw.ingest.ir_site`): transcripts and prepared
+   remarks it posts, read only where its robots.txt and its terms of use allow automated access. A site
+   that blocks or forbids it is skipped and the reason is noted (``ERW_IR_SITE=0`` turns this source off).
+
+No third-party transcript website is read: the free ones forbid automated collection in their terms of
+use, and paid transcript APIs need a key the owner has not approved. Years with no call text are stated
+as gaps.
 
 **What counts as a competitor named.** A company named in a sentence about competition: after a cue
 ("compete with", "versus", "share from", "displacing", "win rates against", "takeouts of", "replacing"),
@@ -49,7 +54,7 @@ from erw.ingest import earnings_release as er
 from erw.nlp import call_analysis as ca
 from erw.services import doc_screen
 
-VERSION = 1
+VERSION = 2
 HALF_LIFE_YEARS = 2.0
 STALE_S = 7 * 86400
 SPEAKER_WEIGHT = {"management": 1.0, "company": 0.8, "analyst": 0.35}
@@ -412,6 +417,7 @@ QUOTE_KEYS = (
     "url",
     "ref",
     "kind",
+    "origin",
 )
 
 
@@ -486,6 +492,8 @@ def _label(mat: er.Material) -> str:
             if "earnings call" in mat.source
             else f"Transcript {mat.call_date}"
         )
+    if mat.origin == "ir":
+        return f"{er.KIND_LABEL.get(mat.kind, 'Call material')} {mat.call_date} (investor-relations site)"
     return f"{er.KIND_LABEL.get(mat.kind, 'Call material')} {mat.call_date} (SEC)"
 
 
@@ -557,6 +565,7 @@ def scan(
                 url=mat.url,
                 ref=mat.accession or mat.doc_id,
                 kind=mat.kind,
+                origin=mat.origin,
             )
             rows.append(r)
     newest = max((m.call_date for m in materials if m.call_date), default="")
@@ -585,11 +594,14 @@ def gather(
     docs_base: Path | None = None,
     years: int = ch.YEARS,
     today: date | None = None,
+    ir: Any = None,
 ) -> tuple[list[er.Material], list[str], str]:
-    """(materials, notes, the window's first day): uploads, then EDGAR. Never raises."""
+    """(materials, notes, the window's first day): uploads, then EDGAR, then the company's investor-relations
+    site when ``ir`` (an :class:`erw.ingest.ir_site.IrReader`) is given. Never raises."""
     notes: list[str] = []
     since = ch.since_date(years, today)
     mats: list[er.Material] = []
+    sub: dict[str, Any] = {}
     if run_id:
         try:
             mats += uploaded(run_id, company, docs_base)
@@ -616,6 +628,9 @@ def gather(
                 f"SEC EDGAR could not be read ({exc}), so no filed call material was used. That is not the "
                 "same as the company filing none."
             )
+    if ir is not None:
+        found = _ir_materials(ir, sub, mats, company or ticker, since, notes, client, cik)
+        mats = merge_ir(mats, found)
     # an upload and an EDGAR transcript of the same call: the upload stands
     up_days = {m.call_date for m in mats if m.origin == "upload" and m.kind == er.TRANSCRIPT}
     out = [
@@ -625,6 +640,89 @@ def gather(
         and (m.origin == "upload" or not m.call_date or m.call_date >= since)
     ]
     return sorted(out, key=lambda m: m.call_date, reverse=True), notes, since
+
+
+_RANK = {er.TRANSCRIPT: 3, er.REMARKS: 2}
+
+
+def release_html(client: Any, cik: str, mats: list[er.Material], limit: int = 4) -> list[str]:
+    """The HTML of the company's latest filed exhibits, from the SEC cache the history just filled: their
+    links name the company's investor-relations site. Exhibits that cannot be read are left out."""
+    out: list[str] = []
+    if client is None or not cik:
+        return out
+    for m in [m for m in mats if m.origin == "edgar" and m.accession][:limit]:
+        for part in m.parts[:2]:
+            name = part.url.rsplit("/", 1)[-1]
+            try:
+                out.append(er._get(client, cik, m.accession, name))
+            except Exception:  # noqa: BLE001 - a missing exhibit only means one fewer place to look
+                continue
+    return out
+
+
+def _ir_materials(
+    ir: Any,
+    sub: dict[str, Any],
+    mats: list[er.Material],
+    company: str,
+    since: str,
+    notes: list[str],
+    client: Any = None,
+    cik: str = "",
+) -> list[er.Material]:
+    """Transcripts and prepared remarks from the company's IR site; what was skipped goes in ``notes``."""
+    from erw.ingest import ir_site
+
+    try:
+        texts = release_html(client, cik, mats) + [m.text for m in mats if m.origin == "edgar"]
+        res = ir_site.transcripts(ir, ir_site.ir_candidates(sub, texts), company=company, since=since)
+    except Exception as exc:  # noqa: BLE001 - one source failing never stops the scan
+        notes.append(f"The investor-relations site could not be read ({exc}); nothing was taken from it.")
+        return []
+    notes.append(ir_site.summary(res))
+    notes += res.notes
+    return res.materials
+
+
+def _one_per_day(extra: list[er.Material]) -> list[er.Material]:
+    """IR documents of one day (an investor day's sessions, a call's remarks and its transcript) as one
+    material, so that day counts once and nothing read is lost."""
+    days: dict[str, list[er.Material]] = {}
+    for m in extra:
+        days.setdefault(m.call_date, []).append(m)
+    out = []
+    for group in days.values():
+        group.sort(key=lambda x: -_RANK.get(x.kind, 1))
+        head = group[0]
+        if len(group) > 1:
+            head = er.Material(
+                kind=head.kind,
+                call_date=head.call_date,
+                source=f"{head.source} and {len(group) - 1} more document(s) that day",
+                parts=[p for g in group for p in g.parts],
+                period=head.period,
+                url=head.url,
+                origin=head.origin,
+            )
+        out.append(head)
+    return sorted(out, key=lambda x: -_RANK.get(x.kind, 1))
+
+
+def merge_ir(mats: list[er.Material], extra: list[er.Material]) -> list[er.Material]:
+    """Add IR-site documents without counting one call twice: on a day that already has material at least
+    as complete (an upload, an SEC transcript), the IR copy is dropped; an IR transcript replaces SEC
+    prepared remarks or a press release of the same day, since it holds them and the Q&A."""
+    out = list(mats)
+    for m in _one_per_day(extra):
+        same = [
+            o for o in out if o.call_date == m.call_date and (o.origin != "upload" or o.kind == er.TRANSCRIPT)
+        ]
+        if any(_RANK.get(o.kind, 1) >= _RANK.get(m.kind, 1) for o in same):
+            continue
+        out = [o for o in out if not (o in same and o.origin != "upload")]
+        out.append(m)
+    return out
 
 
 def run(
@@ -638,10 +736,11 @@ def run(
     cache_base: Path | None = None,
     years: int = ch.YEARS,
     today: date | None = None,
+    ir: Any = None,
 ) -> dict[str, Any]:
     """Gather, scan, cache. Synchronous; :func:`ensure` runs it in the background."""
     today = today or date.today()
-    mats, notes, since = gather(ticker, cik, company, client, run_id, docs_base, years, today)
+    mats, notes, since = gather(ticker, cik, company, client, run_id, docs_base, years, today, ir)
     book = pm.book_for(client) if client is not None else None
     if book is None and client is None and mats:
         book = _offline_book()
@@ -707,6 +806,11 @@ def due(ticker: str, run_id: str, docs_base: Path | None = None, cache_base: Pat
 _RUNS: dict[str, tuple[str, str, str]] = {}  # run id -> (ticker, cik, company), read once per process
 
 
+def ir_enabled() -> bool:
+    """Read the company's investor-relations site too (``ERW_IR_SITE=0`` turns it off)."""
+    return os.environ.get("ERW_IR_SITE", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
 def run_company(run_id: str, session_factory: Any, fresh: bool = False) -> tuple[str, str, str]:
     """(ticker, cik, company) of a run, from the database (no network)."""
     if fresh or run_id not in _RUNS:
@@ -737,7 +841,12 @@ def ensure(run_id: str | None, session_factory: Any, force: bool = False) -> dic
         from erw.ingest.sec import default_client
 
         try:
-            res = run(ticker, cik=cik, company=company, client=default_client(), run_id=run_id)
+            ir = None
+            if ir_enabled():
+                from erw.ingest import ir_site
+
+                ir = ir_site.default_reader()
+            res = run(ticker, cik=cik, company=company, client=default_client(), run_id=run_id, ir=ir)
             n = len(res["competitors"])
             _set(ticker, "done", f"Competitor scan: {n} named across {len(res['materials'])} call documents.")
         except Exception as exc:  # noqa: BLE001 - shown on the page; the page keeps working
@@ -767,8 +876,14 @@ def source_ref(q: dict[str, Any]) -> SourceRef:
         who = f"Analyst question{' (' + who + ')' if who else ''}"
     where = " · ".join(x for x in (who, q.get("section") or "", "named as a competitor") if x)
     upload = not q.get("url")
+    if q.get("kind") == er.TRANSCRIPT or upload:
+        kind = "earnings_call"
+    elif q.get("origin") == "ir":
+        kind = "url"  # prepared remarks posted on the company's own site, not a filing
+    else:
+        kind = "8-K"
     return SourceRef(
-        source_type="earnings_call" if q.get("kind") == er.TRANSCRIPT or upload else "8-K",
+        source_type=kind,
         title=str(q.get("source") or ""),
         url=str(q.get("url") or ""),
         ref=str(q.get("ref") or ""),

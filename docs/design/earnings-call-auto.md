@@ -100,3 +100,28 @@ score, cache, background job), `app/components/competitor_scan_view.py` (card un
   transcripts (Adobe 2022, CrowdStrike 2026), management names no competitor company: Adobe calls Microsoft
   and Google partners, CrowdStrike says "a competitor" and is acquiring Zscaler. Coverage of five years of
   calls needs the transcripts uploaded, or a paid transcript source the owner approves.
+
+## The company's own investor-relations site
+
+Code: `erw/ingest/ir_site.py`; used by `competitor_scan.gather` as the third source (after uploads and EDGAR).
+
+- **Finding the site**: EDGAR's `investorWebsite` / `website` fields, then the IR links in the company's
+  own filed releases (`ir.`, `investors.` hosts, `/investor-relations` paths), then the corporate home
+  page's "Investors" link. Standards bodies, regulators, webcast hosts and press wires are never taken
+  for the company's site.
+- **Only where automated access is allowed**: every host's `robots.txt` is read first. A path it
+  disallows is never fetched; a robots.txt that answers 401/403 or cannot be read stops the reader for
+  that host (unknown is not "allowed"); a comment forbidding robots or automated means counts as a
+  prohibition, and its crawl delay is kept (2 s minimum). Then the site's terms of use, linked from the IR
+  or home page: a sentence forbidding robots, spiders, scraping, crawling, data mining or automated means
+  (including an item in a "you agree not to:" list) stops it, and the note quotes that sentence. Terms
+  that cannot be found or read stop it too. Nothing works around a block.
+- **What is read**: links whose text or address says transcript, prepared remarks or call script, from
+  the IR home page and pages of results, earnings, events or archives on the company's own domain (two
+  links deep, at most 30 pages; archives for years before the window are skipped). Each document must
+  read as a call (operator, Q&A, prepared remarks) and carry a date; undated ones are left out and counted
+  in the notes. Documents of one day are one call. An IR copy of a call already read from an upload or SEC
+  is not counted twice.
+- **Cache**: `data/cache/ir/<host>/`, pages for a day, documents for 30 days. `ERW_IR_SITE=0` turns it off.
+- **Gaps** are stated by the scan's coverage line ("Call transcripts found for 2025, 2026 … No call
+  transcript for 2022 to 2024"); nothing is proposed for those years.
