@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import json
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from app.registry import TABS
 from erw.engine import mna
 from erw.export.mna_xlsx import workbook
 from erw.ingest import fairness_opinions as fo
+from erw.services import mna_load, peer_data
 
 FIX = Path(__file__).resolve().parents[2] / "fixtures" / "sec"
 
@@ -361,3 +363,110 @@ def test_an_analysis_is_saved_replaced_opened_and_deleted(session_factory) -> No
     assert reopened is not None and reopened["inputs"]["d_offer"] == 33 and reopened["research"] is None
     assert mna_store.delete(session_factory, aid) and not mna_store.delete(session_factory, aid)
     assert mna_store.load(session_factory, aid) is None and mna_store.listing(session_factory) == []
+
+
+# ------------------------------------------------------------------ premiums paid, read from filings
+PREMIUM_TEXT = """Opinion of the Financial Adviser
+
+Premiums Paid Analysis
+
+Using publicly available information, Northgate Partners reviewed selected all-cash transactions. The
+25th percentile, median and 75th percentile premiums observed were approximately 16%, 30% and 42%,
+respectively. Based on the results of this analysis and its professional judgment and experience,
+Northgate Partners applied a premium range of 20% to 40% to the closing price per share of Company
+common stock of $50.00. This analysis indicated a range of implied equity values per share of $60.00 to
+$70.00.
+
+Miscellaneous
+
+Nothing further.
+"""
+
+
+def test_the_advisers_stated_premium_range_is_read_and_observed_medians_are_not() -> None:
+    prem = [a for a in fo.analyses(PREMIUM_TEXT) if a["kind"] == "premiums_paid"]
+    assert len(prem) == 1 and prem[0]["details"] == {"premium": [0.2, 0.4]}
+    assert "applied a premium range of 20% to 40%" in prem[0]["quote"]
+    for wording, expected in (
+        ("selected a range of premia to unaffected stock price of 20% to 60%.", [0.2, 0.6]),
+        (
+            "used an illustrative reference range of approximately 15% to 40% applied to the Company's "
+            "closing price of $5.47.",
+            [0.15, 0.4],
+        ),
+    ):
+        got = fo._premium_range(f"Based on its judgment, the adviser {wording}")
+        assert got is not None and got[0] == expected
+    # quartiles of past deals, or a range of something else: nothing is read
+    assert fo._premium_range("The 25th and 75th percentile premiums observed were 16% and 42%.") is None
+    assert fo._premium_range("Revenue growth was in a range of 10% to 20% over the period.") is None
+    # a real filing's table: "Representative Premium Ranges ... Premia to 1-Day Spot Share Price 15% - 45%"
+    confluent = fo.analyses(fo.text_of((FIX / "fairness_confluent.htm").read_bytes()))
+    assert [a["details"]["premium"] for a in confluent if a["kind"] == "premiums_paid"] == [[0.15, 0.45]]
+
+
+def test_premium_ranges_reach_the_reference_and_fill_the_form() -> None:
+    filings = [
+        {"company": name, "analyses": [{"kind": "premiums_paid", "details": {"premium": rng}}]}
+        for name, rng in (("A", [0.2, 0.4]), ("B", [0.15, 0.4]), ("C", [0.2, 0.6]))
+    ]
+    ranges = fo.reference_ranges(filings)
+    assert ranges["premiums"]["premium"]["low"] == 0.2 and ranges["premiums"]["premium"]["high"] == 0.4
+    assert ranges["premiums"]["premium"]["n"] == 3
+    filled = page.fills({"ranges": ranges})
+    assert filled == {"prem_lo": 20.0, "prem_hi": 40.0} and {"prem_lo", "prem_hi"} <= set(page.FILL_KEYS)
+    assert page.fills({"ranges": fo.reference_ranges([])}) == {}  # no stated range: the fields stay yours
+
+
+# ------------------------------------------------------------------ load by ticker
+def _prices(last: float = 60.0, days: int = 260) -> dict[str, Any]:
+    start = date(2026, 11, 20)
+    pts = [((start - timedelta(days=i)).isoformat(), 40.0 + (i % 30)) for i in range(days)]
+    return {"last": last, "last_date": "2026-11-20", "source": "Yahoo Finance (unofficial)", "points": pts}
+
+
+def test_a_ticker_loads_the_reported_figures_price_and_52_week_range(edgar, monkeypatch) -> None:
+    client, _ = edgar
+    monkeypatch.setattr(peer_data, "_price", lambda ticker: _prices())
+    got = mna_load.company("nwt", "target", client, today=date(2026, 11, 20))
+    v = got["values"]
+    assert v["t_name"] and v["t_price"] == 60.0 and v["t_shares"] == 150.0
+    assert v["t_revenue_ltm"] == 1500.0 and v["t_net_debt"] == -300.0 and v["t_book_equity"] == 1200.0
+    assert v["t_ebitda_ltm"] == pytest.approx(450.0)  # operating income 375 + D&A 75
+    assert (v["t_low"], v["t_high"]) == (40.0, 69.0) and "Yahoo Finance" in got["source"]
+    assert set(v) <= set(page.LOAD_KEYS["t"]) and not any("ntm" in k or "tax" in k for k in v)
+    a = mna_load.company("NWT", "acquirer", client, today=date(2026, 11, 20))["values"]
+    assert set(a) == set(page.LOAD_KEYS["a"]) and a["a_ebitda"] == pytest.approx(450.0)
+    values, msg = page.load_company("t", "NWT")
+    assert values["t_price"] == 60.0 and "last fiscal year" in msg
+
+
+def test_no_price_or_a_short_history_fills_no_price_figures_and_says_so(edgar, monkeypatch) -> None:
+    client, _ = edgar
+    got = mna_load.company("NWT", "target", client)  # the fixture's price source gives nothing
+    assert "t_price" not in got["values"] and "t_high" not in got["values"]
+    assert got["values"]["t_shares"] == 150.0 and any("no share price" in n for n in got["notes"])
+    monkeypatch.setattr(peer_data, "_price", lambda ticker: _prices(days=40))
+    short = mna_load.company("NWT", "target", client, today=date(2026, 11, 20))
+    assert short["values"]["t_price"] == 60.0 and "t_high" not in short["values"]
+    assert any("52-week" in n for n in short["notes"])
+
+
+def test_a_ticker_that_cannot_be_checked_or_read_loads_nothing(edgar) -> None:
+    client, transport = edgar
+    assert "Enter a ticker" in mna_load.company("  ", "target", client)["error"]
+    unknown = mna_load.company("ZZZZ", "target", client)
+    assert "values" not in unknown and "not in SEC's list" in unknown["error"]
+    foreign = mna_load.company("ALPS", "target", client)  # euro statements on a 20-F
+    assert "values" not in foreign and "EUR" in foreign["error"]
+    no_xbrl = mna_load.company("KYRBY", "target", client)
+    assert "values" not in no_xbrl and "no XBRL annual statements" in no_xbrl["error"]
+    timed_out = mna_load.company("HFL", "target", client)
+    assert "values" not in timed_out and "timed out" in timed_out["error"]
+    peer_data.reset()
+    transport.down = True  # the ticker list itself cannot be read: "could not be checked", not "not listed"
+    down = mna_load.company("NWT", "target", client)
+    assert "values" not in down and "not in SEC's list" not in down["error"]
+    assert "could not be" in down["error"] or "could not be read" in down["error"]
+    values, msg = page.load_company("t", "")
+    assert values == {} and "Enter a ticker" in msg.children

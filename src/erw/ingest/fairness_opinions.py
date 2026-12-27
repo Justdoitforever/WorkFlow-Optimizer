@@ -172,6 +172,39 @@ RANGE = re.compile(
 )
 
 
+_PCT_RANGE = r"(?:approximately\s+)?(\d+(?:\.\d+)?)%\s*(?:to|-|–|—)\s*(\d+(?:\.\d+)?)%"
+PREMIUMS = (
+    # "selected a range of premia to unaffected stock price of 20% to 60%",
+    # "applied a premium range of 20% to 40%"
+    re.compile(
+        r"(?:range of (?:implied )?premi(?:a|ums?)|premi(?:a|ums?) (?:reference )?range"
+        r"|reference range of (?:implied )?premi(?:a|ums?))[^.;]{0,160}?" + _PCT_RANGE,
+        re.I,
+    ),
+    # "used an illustrative reference range of approximately 15% to 40% applied to the ... closing price"
+    re.compile(
+        r"reference range of " + _PCT_RANGE + r"\s+(?:and\s+)?applied to [^.;]{0,120}?"
+        r"(?:closing|share|stock) price",
+        re.I,
+    ),
+)
+PARSER_VERSION = 2  # in the per-filing cache name: a filing read by an older parser is read again
+
+
+def _premium_range(body: str) -> tuple[list[float], str] | None:
+    """The premium range the adviser chose over the unaffected share price, and its sentence. Only a
+    stated range counts: observed medians or quartiles of past deals are not the adviser's range."""
+    flat = re.sub(r"\s*\n\s*", " ", body)
+    for rx in PREMIUMS:
+        m = rx.search(flat)
+        if m:
+            start = max(flat.rfind(". ", 0, m.start()) + 2, 0)
+            end = flat.find(". ", m.end())
+            sentence = flat[start : end + 1 if end > 0 else m.end()]
+            return [float(m.group(1)) / 100, float(m.group(2)) / 100], _clip(sentence)
+    return None
+
+
 def _metric(text: str) -> dict[str, str] | None:
     for d in mo.library()["deal_metrics"]:
         if re.search(d["pattern"], text, re.I):
@@ -306,9 +339,31 @@ def analyses(text: str) -> list[dict[str, Any]]:
             a["why_selected"] = _clip(why) if why else ""
         if kind == "dcf":
             a["details"] = _dcf_details(body)
+        if kind == "premiums_paid":
+            got = _premium_range(body)
+            if got:
+                a["details"], a["quote"] = {"premium": got[0]}, got[1]
         if kind == "trading_comps" and not a.get("multiples"):
             continue  # a comparables analysis whose multiples cannot be read adds nothing
         out.append(a)
+    if not any((x.get("details") or {}).get("premium") for x in out):
+        # a premium range stated outside a section with "premium" in its heading (e.g. under "Other
+        # information"): the same strict patterns over the whole document
+        got = _premium_range(text)
+        if got:
+            who = re.search(
+                r"([A-Z][A-Za-z&.'\-]+(?: [A-Z][A-Za-z&.'\-]+){0,3}) (?:applied|selected|used)\b", got[1]
+            )
+            out.append(
+                {
+                    "heading": "Premiums paid",
+                    "method": "premiums_paid",
+                    "kind": "premiums_paid",
+                    "advisor": who.group(1) if who else "",
+                    "quote": got[1],
+                    "details": {"premium": got[0]},
+                }
+            )
     # one entry per (adviser, heading): proxies repeat a heading in the table of contents
     seen: set[tuple[str, str]] = set()
     named = {a["heading"].lower() for a in out if a["advisor"]}
@@ -329,7 +384,7 @@ def read_filing(client: SecClient, hit: dict[str, Any]) -> dict[str, Any]:
     path = (
         client.cache_dir
         / "sec"
-        / f"fairness_{hit['adsh']}_{hashlib.sha1(hit['url'].encode()).hexdigest()[:8]}.json"
+        / f"fairness{PARSER_VERSION}_{hit['adsh']}_{hashlib.sha1(hit['url'].encode()).hexdigest()[:8]}.json"
     )
     if path.is_file():
         cached: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
@@ -458,7 +513,8 @@ def summary_text(res: dict[str, Any]) -> str:
 
 def reference_ranges(filings: list[dict[str, Any]]) -> dict[str, Any]:
     """The middle of the ranges the advisers chose, per analysis and multiple, across the filings read:
-    {"comps" | "precedents": {multiple key: {low, high, n, companies}}, "dcf": {"wacc" | "growth": {...}}}.
+    {"comps" | "precedents": {multiple key: {low, high, n, companies}}, "dcf": {"wacc" | "growth": {...}},
+    "premiums": {"premium": {...}}}.
 
     Multiple keys are ``ev_revenue`` / ``ev_ebitda`` / ``ev_fcf`` / ``pe`` + ``_ltm`` (trailing) or ``_ntm``
     (any forward period: next twelve months or a calendar-year estimate). A reference to start from, not a
@@ -466,7 +522,12 @@ def reference_ranges(filings: list[dict[str, Any]]) -> dict[str, Any]:
     from statistics import median
 
     names = {"ev_sales": "ev_revenue", "ev_ebitda": "ev_ebitda", "ev_fcf": "ev_fcf", "pe": "pe"}
-    got: dict[str, dict[str, list[tuple[float, float, str]]]] = {"comps": {}, "precedents": {}, "dcf": {}}
+    got: dict[str, dict[str, list[tuple[float, float, str]]]] = {
+        "comps": {},
+        "precedents": {},
+        "dcf": {},
+        "premiums": {},
+    }
     for f in filings:
         for a in f.get("analyses") or []:
             group = {"trading_comps": "comps", "precedent_transactions": "precedents"}.get(str(a.get("kind")))
@@ -483,6 +544,9 @@ def reference_ranges(filings: list[dict[str, Any]]) -> dict[str, Any]:
                 for src, key in (("discount_rate", "wacc"), ("terminal_growth", "growth")):
                     if d.get(src):
                         got["dcf"].setdefault(key, []).append((d[src][0], d[src][1], f["company"]))
+            prem = (a.get("details") or {}).get("premium")
+            if a.get("kind") == "premiums_paid" and prem:
+                got["premiums"].setdefault("premium", []).append((prem[0], prem[1], f["company"]))
     return {
         group: {
             key: {

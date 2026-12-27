@@ -196,7 +196,7 @@
     {"pattern": "discounted cash flow", "method": "dcf"},
     {"pattern": "sum[- ]of[- ](?:the[- ])?parts", "method": "sotp"},
     {"pattern": "precedent|selected (?:public )?(?:company )?transactions|transactions? (?:multiples )?analys", "method": "precedent_transactions"},
-    {"pattern": "premium", "method": "premiums_paid"},
+    {"pattern": "premi(?:um|a)", "method": "premiums_paid"},
     {"pattern": "leveraged buyout|\\blbo\\b", "method": "lbo"},
     {"pattern": "dividend discount", "method": "ddm"},
     {"pattern": "discounted equity value|future (?:share|stock) price|present value of (?:future|implied)", "method": "future_share_price"},

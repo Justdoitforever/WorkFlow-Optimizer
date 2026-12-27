@@ -23,7 +23,7 @@ from app.services import session_factory
 from erw.engine import mna
 from erw.export.mna_xlsx import workbook
 from erw.ingest import industry_library as lib
-from erw.services import mna_store
+from erw.services import mna_load, mna_store
 
 P = "mna"
 
@@ -446,6 +446,9 @@ def research_view(res: dict[str, Any] | None) -> Any:
                 )
             if det.get("sbc"):
                 bits.append(str(det["sbc"]))
+            if det.get("premium"):
+                lo, hi = det["premium"]
+                bits.append(f"premium {lo:.0%} to {hi:.0%} over the unaffected price")
             rows.append(
                 [
                     html.A(
@@ -463,13 +466,17 @@ def research_view(res: dict[str, Any] | None) -> Any:
     for group, title in (
         ("comps", "Selected companies"),
         ("precedents", "Precedent transactions"),
+        ("premiums", "Premiums paid"),
         ("dcf", "DCF"),
     ):
         for key, r in (res.get("ranges") or {}).get(group, {}).items():
-            pct = group == "dcf"
-            label = {"wacc": "discount rate", "growth": "perpetuity growth"}.get(key) or mna.MULTIPLES.get(
-                key, (key,)
-            )[0]
+            pct = group in ("dcf", "premiums")
+            names = {
+                "wacc": "discount rate",
+                "growth": "perpetuity growth",
+                "premium": "over the unaffected price",
+            }
+            label = names.get(key) or mna.MULTIPLES.get(key, (key,))[0]
             rng = f"{r['low']:.1%} to {r['high']:.1%}" if pct else f"{r['low']:g}x to {r['high']:g}x"
             ref.append(
                 html.Li(
@@ -488,7 +495,8 @@ def research_view(res: dict[str, Any] | None) -> Any:
             html.Small(
                 f"{res.get('note', '')} Ranges depend on each target's growth and size: choose the sales "
                 "that "
-                "resemble yours. Premiums paid are not read from the filings yet: enter them yourself.",
+                "resemble yours. A premium range is read only where the adviser states the range it "
+                "applied.",
                 className="erw-hint d-block",
             ),
             html.Small(
@@ -511,10 +519,57 @@ def fills(res: dict[str, Any] | None) -> dict[str, float]:
                 out[f"{prefix}{key}_lo"], out[f"{prefix}{key}_hi"] = r["low"], r["high"]
     for key, r in ranges.get("dcf", {}).items():
         out[f"{key}_lo"], out[f"{key}_hi"] = round(r["low"] * 100, 2), round(r["high"] * 100, 2)
+    prem = ranges.get("premiums", {}).get("premium")
+    if prem:
+        out["prem_lo"], out["prem_hi"] = round(prem["low"] * 100, 2), round(prem["high"] * 100, 2)
     return out
 
 
-FILL_KEYS = [f"{k}_{e}" for k, _, _ in [*RANGES[:-1], *DCF_RANGES] for e in ("lo", "hi")]
+FILL_KEYS = [f"{k}_{e}" for k, _, _ in [*RANGES, *DCF_RANGES] for e in ("lo", "hi")]
+
+
+# ------------------------------------------------------------------ load by ticker
+LOAD_KEYS = {
+    "t": ["t_name", "t_price", "t_shares", "t_net_debt", "t_high", "t_low", "t_revenue_ltm", "t_ebitda_ltm"]
+    + ["t_book_equity"],
+    "a": ["a_name", "a_price", "a_shares", "a_ebitda", "a_net_debt"],
+}
+
+
+def _loader(side: str, label: str) -> dbc.Row:
+    return dbc.Row(
+        [
+            dbc.Col(dbc.Input(id=f"{P}-{side}-ticker", size="sm", placeholder=label, debounce=True), md=2),
+            dbc.Col(
+                dbc.Button(
+                    [html.I(className="bi bi-cloud-download me-1"), "Load reported figures"],
+                    id=f"{P}-{side}-load",
+                    size="sm",
+                    color="secondary",
+                    outline=True,
+                ),
+                md="auto",
+            ),
+            dbc.Col(dcc.Loading(html.Small(id=f"{P}-{side}-load-msg", className="erw-hint"), type="dot")),
+        ],
+        className="mb-2 align-items-center",
+    )
+
+
+def load_company(side: str, ticker: str | None) -> tuple[dict[str, Any], Any]:
+    """(form values to set, message) for one side's Load button. On any failure the values are empty."""
+    try:
+        got = mna_load.company(ticker or "", "target" if side == "t" else "acquirer")
+    except Exception as exc:  # an unexpected failure fills nothing
+        return {}, html.Span(f"Not loaded: {type(exc).__name__}: {exc}", className="text-warning")
+    if got.get("error"):
+        return {}, html.Span(got["error"], className="text-warning")
+    notes = f" Not filled: {'; '.join(got['notes'])}." if got["notes"] else ""
+    return got["values"], (
+        f"Loaded {got['values'].get(f'{side}_name', '')} from {got['source']}. Revenue, EBITDA, net debt "
+        "and book equity are the last fiscal year's, not the last twelve months'; forward figures, "
+        f"forecasts and the tax rate are yours to enter.{notes}"
+    )
 
 
 # ------------------------------------------------------------------ saved analyses
@@ -668,6 +723,7 @@ def layout() -> html.Div:
                 "2. The target",
                 "bi-bullseye",
                 [
+                    _loader("t", "Target's ticker"),
                     _fields(TARGET),
                     html.Div(html.Strong("Multiple and premium ranges"), className="mt-2"),
                     html.Small(
@@ -694,7 +750,7 @@ def layout() -> html.Div:
             _section(
                 "3. The deal and the acquirer",
                 "bi-arrow-left-right",
-                [_fields(DEAL), _fields(ACQUIRER)],
+                [_fields(DEAL), _loader("a", "Acquirer's ticker"), _fields(ACQUIRER)],
                 "Leave the acquirer empty for a target-only valuation.",
             ),
             html.Div(
@@ -742,6 +798,25 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             )
         res = run_research(str(sic))
         return res, research_view(res)
+
+    for side in ("t", "a"):
+
+        @app.callback(
+            *[Output(f"{P}-{k}", "value", allow_duplicate=True) for k in LOAD_KEYS[side]],
+            Output(f"{P}-{side}-load-msg", "children"),
+            Input(f"{P}-{side}-load", "n_clicks"),
+            State(f"{P}-{side}-ticker", "value"),
+            prevent_initial_call=True,
+        )
+        def _load(n, ticker, side=side):  # type: ignore[no-untyped-def]
+            keys = LOAD_KEYS[side]
+            if not n:
+                return (*[no_update] * len(keys), no_update)
+            values, msg = load_company(side, ticker)
+            if not values:  # nothing could be loaded: the form stays as it is
+                return (*[no_update] * len(keys), msg)
+            # a field the sources did not give is emptied, so no figure of a company loaded before stays
+            return (*[values.get(k) for k in keys], msg)
 
     @app.callback(
         Output(f"{P}-saved", "options"),
