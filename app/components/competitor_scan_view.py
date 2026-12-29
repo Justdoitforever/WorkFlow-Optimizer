@@ -83,8 +83,50 @@ def _row(entry: dict[str, Any], first: int, last: int) -> html.Tr:
     )
 
 
-def card(shown: dict[str, Any] | None) -> Any:
-    """The card; "" when the company has never been scanned and no scan is running."""
+AV_FETCH_ID = "cs-av-fetch"
+AV_CONFIRM_ID = "cs-av-confirm"
+
+
+def av_fetch(res: dict[str, Any], st: dict[str, Any], left_today: int | None) -> list[Any]:
+    """The "Fetch from Alpha Vantage" button: shown only when quarters wait for the analyst's go-ahead.
+    Pressing it opens a confirmation (the free key allows 25 requests a day); nothing is requested before."""
+    from erw.ingest import alpha_vantage as avm
+
+    info = res.get("alpha_vantage") or {}
+    pending = list(info.get("pending") or [])
+    if not info.get("configured") or not pending:
+        return []
+    working = st.get("status") == "working"
+    used_up = left_today is not None and left_today <= 0
+    n = len(pending) if left_today is None else min(len(pending), max(left_today, 0))
+    label = f"{avm.FETCH_LABEL} ({len(pending)} quarter{'s' if len(pending) != 1 else ''})"
+    hint = (
+        "Today's free Alpha Vantage requests are used up: try again tomorrow."
+        if used_up
+        else f"Uses up to {n} of today's {avm.DAILY_LIMIT if left_today is None else left_today} remaining "
+        "free requests. You are asked to confirm first."
+    )
+    return [
+        html.Div(
+            [
+                dbc.Button(
+                    [html.I(className="bi bi-cloud-download"), label],
+                    id=AV_FETCH_ID,
+                    n_clicks=0,
+                    color="outline-primary",
+                    size="sm",
+                    disabled=working or used_up,
+                ),
+                html.Span(hint, className="erw-muted small"),
+            ],
+            className="d-flex flex-wrap gap-2 align-items-center mt-2",
+        )
+    ]
+
+
+def card(shown: dict[str, Any] | None, av_left: int | None = None) -> Any:
+    """The card; "" when the company has never been scanned and no scan is running. ``av_left``: the
+    Alpha Vantage requests left today (None when unknown)."""
     if not shown:
         return ""
     res, st = shown.get("result"), shown.get("state") or {}
@@ -99,6 +141,7 @@ def card(shown: dict[str, Any] | None) -> Any:
     body: list[Any] = [
         title,
         html.Div((res.get("coverage") or {}).get("summary") or "", className="small"),
+        *av_fetch(res, st, av_left),
     ]
     rows = (res.get("competitors") or [])[:MAX_ROWS]
     if rows:

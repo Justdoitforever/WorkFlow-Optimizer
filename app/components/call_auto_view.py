@@ -48,6 +48,7 @@ def status_bar() -> html.Div:
     return html.Div(
         [
             dcc.Store(id="call-auto-state"),
+            dcc.ConfirmDialog(id=competitor_scan_view.AV_CONFIRM_ID),
             dcc.Interval(id="call-auto-poll", interval=POLL_MS, disabled=True),
             html.Div(id="call-auto-status", className="erw-hint erw-call-status"),
         ]
@@ -344,6 +345,14 @@ def status_text(st: dict[str, Any]) -> Any:
     return st.get("msg", "")
 
 
+def _av_left() -> int | None:
+    """Alpha Vantage requests left today, or None when no key is set (the button is not shown then)."""
+    from erw.ingest import alpha_vantage
+
+    client = alpha_vantage.default_client()
+    return client.left_today() if client is not None else None
+
+
 # ------------------------------------------------------------------ callbacks
 def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     @app.callback(
@@ -393,10 +402,52 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             tone = strip_view(stage, call_auto.view(session_factory(), run_id))
             if stage != StageId.BUSINESS:
                 return tone
-            rivals = competitor_scan_view.card(competitor_scan.view_for_run(run_id, session_factory()))
+            rivals = competitor_scan_view.card(
+                competitor_scan.view_for_run(run_id, session_factory()), av_left=_av_left()
+            )
             return [*(tone if isinstance(tone, list) else [tone]), rivals]
         except Exception as exc:  # noqa: BLE001 - never break the stage page
             return html.Div(f"Earnings call tone could not be shown: {exc}", className="erw-muted")
+
+    @app.callback(
+        Output(competitor_scan_view.AV_CONFIRM_ID, "displayed"),
+        Output(competitor_scan_view.AV_CONFIRM_ID, "message"),
+        Input(competitor_scan_view.AV_FETCH_ID, "n_clicks"),
+        State("research-run", "value"),
+        prevent_initial_call=True,
+    )
+    def _av_ask(n, run_id):  # type: ignore[no-untyped-def]
+        if not n or not run_id:
+            raise PreventUpdate
+        shown = competitor_scan.view_for_run(run_id, session_factory()) or {}
+        pending = list(((shown.get("result") or {}).get("alpha_vantage") or {}).get("pending") or [])
+        left = _av_left()
+        if not pending:
+            raise PreventUpdate
+        use = len(pending) if left is None else min(len(pending), left)
+        quarters = ", ".join(pending[:6]) + (" …" if len(pending) > 6 else "")
+        return True, (
+            f"Fetch earnings-call transcripts from Alpha Vantage for {len(pending)} quarter(s) "
+            f"({quarters})?\n\n"
+            f"This uses up to {use} of the {left if left is not None else 25} free requests left today "
+            "(25 a day). Newest quarters first; anything left over can be fetched tomorrow."
+        )
+
+    @app.callback(
+        Output("call-auto-status", "children", allow_duplicate=True),
+        Output("call-auto-poll", "disabled", allow_duplicate=True),
+        Input(competitor_scan_view.AV_CONFIRM_ID, "submit_n_clicks"),
+        State("research-run", "value"),
+        prevent_initial_call=True,
+    )
+    def _av_fetch(n, run_id):  # type: ignore[no-untyped-def]
+        if not n or not run_id:
+            raise PreventUpdate
+        try:
+            st = competitor_scan.ensure(run_id, session_factory(), av_requests=True)
+        except Exception as exc:  # noqa: BLE001 - said on the page
+            return f"Alpha Vantage fetch could not start: {exc}", True
+        return status_text(st), False
 
     @app.callback(
         Output("call-auto-send-msg", "children"),

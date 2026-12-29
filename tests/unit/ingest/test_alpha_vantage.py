@@ -188,3 +188,42 @@ def test_a_word_of_a_company_name_used_as_a_modifier_is_not_that_company():
     names = {c["name"] for c in res["competitors"]}
     assert "PayPal Holdings Inc" in names
     assert not names & {"American Express Co", "Basel Medical Group Ltd"}
+
+
+# ------------------------------------------------------------------ only when the analyst asks
+def test_the_agents_client_reads_the_cache_and_never_sends_a_request(tmp_path, monkeypatch):
+    fetch, asked = fetcher({"2026Q2": {"transcript": CALL}})
+    online = client(tmp_path, fetch)
+    online.transcript("NWD", "2026Q2")  # fetched once, after the analyst confirmed
+    n = len(asked)
+    quiet = client(tmp_path, fetch)
+    quiet.cache_only = True
+    res = av.history(quiet, "NWD", [("2026Q2", "2026-06-01"), ("2026Q1", "2026-03-01")])
+    assert len(asked) == n  # nothing requested
+    assert [m.call_date for m in res.materials] == ["2026-06-01"]  # what was fetched before is used
+    assert res.pending == ["2026Q1"] and res.unchecked == [] and res.none == []
+    assert av.FETCH_LABEL in " ".join(res.notes)
+    assert quiet.used_today() == n  # the budget is untouched
+    monkeypatch.setenv(av.KEY_ENV, KEY)
+    assert av.default_client().cache_only is True
+    assert av.default_client(requests=True).cache_only is False
+
+
+def test_the_scan_offers_the_quarters_waiting_and_the_card_asks_first(tmp_path):
+    from app.components import competitor_scan_view as view
+
+    fetch, asked = fetcher()
+    quiet = client(tmp_path, fetch)
+    quiet.cache_only = True
+    info: dict = {}
+    notes: list[str] = []
+    mats = [edgar("2026-06-01", "Q2 FY2026"), edgar("2026-03-01", "Q1 FY2026")]
+    assert cs._av_materials(quiet, "NWD", mats, "Northwind", "2021-09-01", notes, info) == []
+    assert asked == [] and info["pending"] == ["2026Q2", "2026Q1"]
+    res = {"alpha_vantage": info}
+    button = view.av_fetch(res, {"status": "done"}, left_today=25)
+    assert button and view.AV_FETCH_ID in str(button) and "You are asked to confirm first" in str(button)
+    used_up = view.av_fetch(res, {"status": "done"}, left_today=0)
+    assert "'disabled': True" in str(used_up) or "disabled=True" in str(used_up)
+    assert view.av_fetch({"alpha_vantage": {"configured": True, "pending": []}}, {}, 25) == []
+    assert view.av_fetch({"alpha_vantage": {"configured": False, "pending": ["2026Q2"]}}, {}, 25) == []

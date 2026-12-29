@@ -638,6 +638,7 @@ def gather(
     today: date | None = None,
     ir: Any = None,
     av: Any = None,
+    av_info: dict[str, Any] | None = None,
 ) -> tuple[list[er.Material], list[str], str]:
     """(materials, notes, the window's first day): uploads, then EDGAR, then the company's investor-relations
     site when ``ir`` (an :class:`erw.ingest.ir_site.IrReader`) is given, and Alpha Vantage transcripts for
@@ -674,7 +675,7 @@ def gather(
                 "same as the company filing none."
             )
     if av is not None:
-        mats = merge_ir(mats, _av_materials(av, ticker, mats, company, since, notes))
+        mats = merge_ir(mats, _av_materials(av, ticker, mats, company, since, notes, av_info))
     if ir is not None:
         found = _ir_materials(ir, sub, mats, company or ticker, since, notes, client, cik)
         mats = merge_ir(mats, found)
@@ -693,7 +694,13 @@ _RANK = {er.TRANSCRIPT: 3, er.REMARKS: 2}
 
 
 def _av_materials(
-    av: Any, ticker: str, mats: list[er.Material], company: str, since: str, notes: list[str]
+    av: Any,
+    ticker: str,
+    mats: list[er.Material],
+    company: str,
+    since: str,
+    notes: list[str],
+    info: dict[str, Any] | None = None,
 ) -> list[er.Material]:
     """Alpha Vantage transcripts for the fiscal quarters the company's own SEC results filings name, each
     dated by its filing. Quarters with no named period are not asked about (Alpha Vantage gives no date)."""
@@ -717,12 +724,14 @@ def _av_materials(
         notes.append(f"Alpha Vantage could not be read ({type(exc).__name__}); nothing was taken from it.")
         return []
     notes += res.notes
-    if res.unchecked:
-        notes.append(_INCOMPLETE)
+    if info is not None:  # what the Stage 2 card's "Fetch" button offers
+        info.update(
+            configured=True,
+            pending=sorted({*res.pending, *res.unchecked}, reverse=True),
+            read=len(res.materials),
+            none=sorted(res.none),
+        )
     return res.materials
-
-
-_INCOMPLETE = "Some quarters were not checked yet; the scan runs again tomorrow."
 
 
 def release_html(client: Any, cik: str, mats: list[er.Material], limit: int = 4) -> list[str]:
@@ -823,7 +832,10 @@ def run(
     """Gather, scan, cache. Synchronous; :func:`ensure` runs it in the background. With ``rivals``, also
     the other SEC filers whose own 10-K names the company as a competitor (:func:`named_by_rivals`)."""
     today = today or date.today()
-    mats, notes, since = gather(ticker, cik, company, client, run_id, docs_base, years, today, ir, av)
+    av_info: dict[str, Any] = {"configured": av is not None, "pending": []}
+    mats, notes, since = gather(
+        ticker, cik, company, client, run_id, docs_base, years, today, ir, av, av_info
+    )
     book = pm.book_for(client) if client is not None else None
     if book is None and client is None and mats:
         book = _offline_book()
@@ -839,6 +851,7 @@ def run(
     )
     result["since"] = since
     result["uploads"] = upload_signature(run_id, docs_base) if run_id else ""
+    result["alpha_vantage"] = av_info
     if rivals and client is not None:
         result["named_by_rivals"] = named_by_rivals(
             client, cik or str(result.get("cik") or ""), company, book
@@ -953,8 +966,6 @@ def due(ticker: str, run_id: str, docs_base: Path | None = None, cache_base: Pat
         age = time.time() - datetime.fromisoformat(old["scanned_at"]).timestamp()
     except (KeyError, ValueError):
         return True
-    if _INCOMPLETE in (old.get("notes") or []) and age > 86400:
-        return True  # quarters a daily limit left unchecked
     return age > STALE_S or (bool(run_id) and upload_signature(run_id, docs_base) != old.get("uploads", ""))
 
 
@@ -976,8 +987,14 @@ def run_company(run_id: str, session_factory: Any, fresh: bool = False) -> tuple
     return _RUNS[run_id]
 
 
-def ensure(run_id: str | None, session_factory: Any, force: bool = False) -> dict[str, Any]:
-    """Start the scan for the run's company in the background when it is due; return its state at once."""
+def ensure(
+    run_id: str | None, session_factory: Any, force: bool = False, av_requests: bool = False
+) -> dict[str, Any]:
+    """Start the scan for the run's company in the background when it is due; return its state at once.
+
+    Alpha Vantage is only read from its cache, unless ``av_requests`` (the analyst confirmed "Fetch from
+    Alpha Vantage" on the page): then the scan runs now and may spend the free daily requests, and the
+    latest-call reader is rechecked afterwards so it picks up the new transcript."""
     if not run_id or not enabled():
         return {"status": "none", "msg": "", "version": 0}
     ticker, _cik, _company = run_company(run_id, session_factory)
@@ -988,9 +1005,15 @@ def ensure(run_id: str | None, session_factory: Any, force: bool = False) -> dic
     ticker, cik, company = run_company(run_id, session_factory, fresh=True)  # the brief may have changed
     if not ticker:
         return {"status": "none", "msg": "", "version": 0}
-    if not force and not due(ticker, run_id):
+    if not (force or av_requests) and not due(ticker, run_id):
         return state(ticker)
-    _set(ticker, "working", "Reading five years of earnings-call material for competitors named…")
+    _set(
+        ticker,
+        "working",
+        "Fetching earnings-call transcripts from Alpha Vantage…"
+        if av_requests
+        else "Reading five years of earnings-call material for competitors named…",
+    )
 
     def work() -> None:
         from erw.ingest.sec import default_client
@@ -1003,7 +1026,7 @@ def ensure(run_id: str | None, session_factory: Any, force: bool = False) -> dic
                 ir = ir_site.default_reader()
             from erw.ingest import alpha_vantage
 
-            av = alpha_vantage.default_client()
+            av = alpha_vantage.default_client(requests=av_requests)
             res = run(
                 ticker,
                 cik=cik,
@@ -1015,7 +1038,18 @@ def ensure(run_id: str | None, session_factory: Any, force: bool = False) -> dic
                 rivals=True,
             )
             n = len(res["competitors"])
-            _set(ticker, "done", f"Competitor scan: {n} named across {len(res['materials'])} call documents.")
+            msg = f"Competitor scan: {n} named across {len(res['materials'])} call documents."
+            if av_requests:
+                got = int((res.get("alpha_vantage") or {}).get("read") or 0)
+                left = len((res.get("alpha_vantage") or {}).get("pending") or [])
+                msg = f"Alpha Vantage: {got} transcript(s) on hand, {left} quarter(s) still to fetch. " + msg
+                try:  # the latest-call reader reads the new transcript from the cache
+                    from erw.services import call_auto
+
+                    call_auto.ensure(run_id, session_factory, force=True)
+                except Exception:  # noqa: BLE001 - the scan's result stands
+                    pass
+            _set(ticker, "done", msg)
         except Exception as exc:  # noqa: BLE001 - shown on the page; the page keeps working
             _set(ticker, "failed", f"Competitor scan failed: {exc}")
 

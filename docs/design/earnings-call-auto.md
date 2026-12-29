@@ -135,10 +135,15 @@ is off.
 - **Which quarters**: Alpha Vantage indexes calls by fiscal quarter ("2024Q2" = Adobe's "Q2 FY 2024" call)
   and gives no date, so only quarters the company's own SEC results filings name are asked for, each dated
   by that filing (the first, when an amendment names the quarter again). Nothing else is guessed.
+- **Only when the analyst asks**: the background jobs (competitor scan, latest-call reader) read Alpha
+  Vantage's cache only and never send a request. Quarters not fetched yet are listed on the Stage 2
+  competitor card with a "Fetch from Alpha Vantage (N quarters)" button; pressing it opens a confirmation
+  that says how many of today's free requests it uses. Only after OK does a fetch run (newest quarters
+  first), then the scan and the latest-call reader read the new transcripts.
 - **Budget**: free tier 25 requests a day, about one a second. Requests are counted per day in
   `data/cache/alphavantage/_usage.json`; transcripts are cached for good, "no transcript" for 30 days. A
-  "slow down" or limit reply stops the run, the quarters left are noted as not checked (never as having no
-  transcript), and the competitor scan runs again the next day. Five years of one company is about 20
+  "slow down" or limit reply stops the run, and the quarters left stay on the button (never noted as having
+  no transcript) for another day. Five years of one company is about 20
   requests, so a new company takes a day or two the first time and nothing after.
 - **Precedence**: an uploaded transcript of the same call wins; an Alpha Vantage transcript replaces the SEC
   press release or prepared remarks of that day; an IR-site copy of the same call is dropped.

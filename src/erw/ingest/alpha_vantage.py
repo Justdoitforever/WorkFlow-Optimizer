@@ -48,9 +48,10 @@ SOURCE = "Alpha Vantage"
 class AvError(RuntimeError):
     """Alpha Vantage could not answer. ``limit`` is True for the daily limit or a "slow down" reply."""
 
-    def __init__(self, message: str, limit: bool = False) -> None:
+    def __init__(self, message: str, limit: bool = False, pending: bool = False) -> None:
         super().__init__(message)
         self.limit = limit
+        self.pending = pending  # not asked: the analyst has not pressed "Fetch" (cache-only client)
 
 
 Fetcher = Callable[[str], bytes]
@@ -83,6 +84,7 @@ class AvClient:
     today: Callable[[], date] = date.today
     daily_limit: int = DAILY_LIMIT
     min_interval: float = MIN_INTERVAL_S
+    cache_only: bool = False  # read what was fetched before; never send a request (the default for jobs)
     _last: float | None = field(default=None, repr=False)
 
     @property
@@ -131,6 +133,8 @@ class AvClient:
         hit = self.cached(symbol, quarter)
         if hit is not None:
             return hit
+        if self.cache_only:
+            raise AvError("not fetched yet", pending=True)
         if self.left_today() <= 0:
             raise AvError(
                 f"the daily limit of {self.daily_limit} Alpha Vantage requests is used up", limit=True
@@ -177,14 +181,18 @@ def key() -> str:
     return os.environ.get(KEY_ENV, "").strip()
 
 
-def default_client() -> AvClient | None:
-    """A client with the owner's key, or None when no key is set."""
+FETCH_LABEL = "Fetch from Alpha Vantage"
+
+
+def default_client(requests: bool = False) -> AvClient | None:
+    """A client with the owner's key, or None when no key is set. It only reads the cache unless
+    ``requests`` is True: a request is sent only after the analyst confirms it on the page."""
     k = key()
     if not k:
         return None
     from erw.config import settings
 
-    return AvClient(key=k, cache_dir=settings().cache_dir)
+    return AvClient(key=k, cache_dir=settings().cache_dir, cache_only=not requests)
 
 
 # ------------------------------------------------------------------ to call material
@@ -237,6 +245,7 @@ class AvResult:
     asked: int = 0
     none: list[str] = field(default_factory=list)  # quarters Alpha Vantage has no transcript for
     unchecked: list[str] = field(default_factory=list)  # quarters not asked (limit, error)
+    pending: list[str] = field(default_factory=list)  # not fetched yet: waiting for the analyst's go-ahead
 
 
 def history(client: AvClient, symbol: str, wanted: list[tuple[str, str]], company: str = "") -> AvResult:
@@ -254,6 +263,9 @@ def history(client: AvClient, symbol: str, wanted: list[tuple[str, str]], compan
         try:
             entries = client.transcript(symbol, quarter)
         except AvError as exc:
+            if exc.pending:
+                res.pending.append(quarter)
+                continue
             res.unchecked.append(quarter)
             stop = str(exc)
             continue
@@ -265,6 +277,11 @@ def history(client: AvClient, symbol: str, wanted: list[tuple[str, str]], compan
         res.notes.append(f"{SOURCE}: {len(res.materials)} call transcript(s) read.")
     if res.none:
         res.notes.append(f"{SOURCE} has no transcript for {', '.join(sorted(res.none))}.")
+    if res.pending:
+        res.notes.append(
+            f"{SOURCE}: {len(res.pending)} quarter(s) not fetched yet ({', '.join(sorted(res.pending))}). "
+            f"Nothing is requested without you: press “{FETCH_LABEL}” on the Stage 2 card to fetch them."
+        )
     if res.unchecked:
         res.notes.append(
             f"{SOURCE} was not checked for {len(res.unchecked)} quarter(s) "
@@ -276,6 +293,7 @@ def history(client: AvClient, symbol: str, wanted: list[tuple[str, str]], compan
 
 __all__ = [
     "DAILY_LIMIT",
+    "FETCH_LABEL",
     "KEY_ENV",
     "AvClient",
     "AvError",

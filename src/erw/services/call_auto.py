@@ -11,6 +11,7 @@
 
 3. Alpha Vantage, when the owner's key is set (``ERW_ALPHA_VANTAGE_KEY``): the full transcript of the
    latest release's call, same fiscal quarter, dated by the filing (:mod:`erw.ingest.alpha_vantage`).
+   Read from its cache only: transcripts are fetched when the analyst confirms "Fetch from Alpha Vantage".
 
 No transcript website is read: the free ones forbid automated collection in their terms of use (see
 ``docs/design/earnings-call-auto.md``).
@@ -230,7 +231,14 @@ def _av_call(av: Any, ctx: RunContext, release: er.Material, notes: list[str]) -
     try:
         entries = av.transcript(ctx.ticker.upper(), quarter)
     except avm.AvError as exc:
-        notes.append(f"Alpha Vantage could not be asked for the {release.period} call ({exc}).")
+        if exc.pending:
+            notes.append(
+                f"The full transcript of the {release.period} call (Q&A included) may be on Alpha Vantage: "
+                "press "
+                f"“{avm.FETCH_LABEL}” on the Stage 2 competitor card to fetch it."
+            )
+        else:
+            notes.append(f"Alpha Vantage could not be asked for the {release.period} call ({exc}).")
         return None
     if not entries:
         return None
