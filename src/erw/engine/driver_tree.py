@@ -839,10 +839,12 @@ def _default_path(
     growth_range: tuple[float, float] = (-0.2, 0.5),
     spread: float = 0.0,
     level0: float | None = None,
+    acquired: float | None = None,
 ) -> tuple[list[float] | None, str]:
     """(values per forecast year, how they were set) for one input node. ``spread``: the case offset on
     the lever's growth (spread_of); ``level0``: the level a flow lever adds to (opening ARR for net new ARR),
-    so the case moves the level's growth by the spread."""
+    so the case moves the level's growth by the spread. ``acquired``: how much of the base year's level (or
+    of its change, for a flow) deals added, as the annual report states it: the default starts without it."""
     n = len(periods)
     v0 = _f(hist.get(base_fy))
     years = [y for y in _sorted_years(hist) if fy(y) <= base_fy]
@@ -860,13 +862,20 @@ def _default_path(
         return None, "No base-year value: enter one"
     if spec.default == "fade":
         g = last_growth(hist, base_fy)
+        organic = (
+            last_growth({**hist, base_fy: v0 - acquired}, base_fy) if acquired and g is not None else None
+        )
+        said = "last year"
+        if organic is not None and g is not None:
+            said = f"last year without {acquired:,.0f} acquired; {g:.1%} as reported"
+            g = organic
         g0 = _clip(g if g is not None else TERMINAL_GROWTH, -0.3, 0.5)
         gs = [g + case_shift(case, i, n, spread) for i, g in enumerate(fade(g0, n))]
         out, level = [], v0
         for g in gs:
             level *= 1 + g
             out.append(round(level, 4))
-        return out, f"{fy(base_fy)} level growing {g0:.1%} (last year), fading to {TERMINAL_GROWTH:.0%}"
+        return out, f"{fy(base_fy)} level growing {g0:.1%} ({said}), fading to {TERMINAL_GROWTH:.0%}"
     # hold: a ratio held at its last (or 3-yr average for margins) level
     if spec.unit == "pct" and spec.key in MARGIN_NODES and len(years) >= 3:
         v = sum(hist[y] for y in years[-3:]) / 3
@@ -876,6 +885,9 @@ def _default_path(
         method = f"Held at {fy(base_fy)} level" + (" (implied)" if spec.series not in ("market",) else "")
     if spec.key in MARGIN_NODES:
         v = v + CASE_MARGIN_SHIFT.get(case, 0.0)
+    if acquired and spec.lever and spec.unit == "usd_m":
+        v -= acquired
+        method += f", less {acquired:,.0f} added by acquisitions"
     if spec.lever and spec.unit == "usd_m":  # a flow lever (net new ARR): the level's growth +/- the spread
         return flow_path([v] * n, level0, case, spread), method
     return [round(v, 6)] * n, method
@@ -956,10 +968,11 @@ def build(
         elif s.role == "input":
             spread = lever_spread(t, s, hist) if s.lever else None
             level0 = node_base_of(hist, LEVEL_OF_FLOW.get(s.key), base_fy)
+            deal = _f((t.get("acquired") or {}).get(LEVEL_OF_FLOW.get(s.key) or s.series or s.key))
             for case in CASES:
                 rng = (-0.2, 0.5) if t.get("target") == TOTAL_TARGET or s.key != "growth" else (-0.5, 1.5)
                 vals, method = _default_path(
-                    s, h, base_fy, periods, case, rng, float(spread["value"]) if spread else 0.0, level0
+                    s, h, base_fy, periods, case, rng, float(spread["value"]) if spread else 0.0, level0, deal
                 )
                 if vals is not None:
                     node["values"][case] = dict(zip(periods, vals, strict=True))
@@ -983,6 +996,11 @@ def build(
                         for c in CASES
                     }
                     node["method"] = f"{rr:,.0f} a year from {how}, held in $ after (ARR growth then slows)"
+                    if deal:
+                        node["method"] += (
+                            f"; the fiscal year's balance includes {deal:,.0f} acquired, and the filings do "
+                            "not say in which quarter, so nothing was taken out"
+                        )
             if spread:
                 node["spread"] = spread
                 if node["values"]:

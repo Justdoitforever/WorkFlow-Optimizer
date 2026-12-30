@@ -185,11 +185,32 @@ def acquired_measures(module_id: str | None) -> list[dict[str, Any]]:
     """The measures of a module's industry that an acquisition or divestiture changes besides revenue
     (erw.ingest.acquisitions): a bank's loans and deposits, software's remaining performance obligation and
     ARR, a retailer's stores. Each has a key, a label, the wordings filings use, whether it is a balance,
-    its unit and the forecast driver its growth feeds. [] for a module without any: revenue only."""
+    its unit and the forecast driver its growth feeds. ``part_of``: the larger measure it is a part of
+    (current RPO of RPO), so a figure for the whole bounds it. ``series``: the driver-tree series it is the
+    level of (a retailer's stores). [] for a module without any: revenue only."""
     for m in _raw().get("modules") or []:
         if module_id and m.get("id") == module_id:
             return [dict(r) for r in m.get("acquired_measures") or [] if isinstance(r, dict)]
     return []
+
+
+def whole_of(measure: str) -> str:
+    """The measure another one is a part of (``part_of`` in any module's ``acquired_measures``), or ""."""
+    for m in _raw().get("modules") or []:
+        for r in m.get("acquired_measures") or []:
+            if isinstance(r, dict) and r.get("key") == measure and r.get("part_of"):
+                return str(r["part_of"])
+    return ""
+
+
+def acquired_series() -> dict[str, list[str]]:
+    """Driver-tree series -> the acquired measures that are its level (stores: stores, restaurants)."""
+    out: dict[str, list[str]] = {}
+    for m in _raw().get("modules") or []:
+        for r in m.get("acquired_measures") or []:
+            if isinstance(r, dict) and r.get("series") and r["key"] not in out.get(str(r["series"]), []):
+                out.setdefault(str(r["series"]), []).append(str(r["key"]))
+    return out
 
 
 def operating_leverage(module_id: str | None) -> dict[str, Any]:

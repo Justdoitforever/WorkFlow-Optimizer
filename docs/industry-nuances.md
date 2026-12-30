@@ -143,9 +143,20 @@ terminal export or the brokers' notes the analyst uploads.
   stock deal (cash acquired exceeds cash paid): size is read as an absolute value.
 - **Effect.** Stage 4 starts each growth driver from the organic rate when the latest year has one
   (`history.prefer_organic`); the history keeps growth as reported, and the note shows both.
+- **A figure for the whole only.** Some filings give what a deal added to a larger balance and not to the part
+  a driver grows: total remaining performance obligation, not the current part. Nothing is taken out. The
+  driver is flagged (⚑ in the Stage 4 table, and under Reasonableness check) with the amount and the range
+  its growth is in: at the lowest if all of the balance fell in the part, as reported if none did. Which
+  measure is a part of which is `part_of` in `acquired_measures`. A material deal with no figure at all flags
+  the driver too. The flag goes when the analyst sets the driver.
+- **Balances in a revenue build.** A build that grows a level (stores, restaurants, ARR, loans, deposits)
+  starts from the growth without what was bought, and keeps the bought part in the opening level. The
+  measure's `series` in the library says which level it is. A quarterly run-rate of net new ARR is not
+  netted, because the annual report does not say in which quarter the balance came; its method says so.
 - **Limits.** Only the latest two annual reports are read. Acquired balances that appear only in a
   purchase-price table are not read. Constant-currency growth is shown, not used as the default.
-- **Found on:** CRM: revenue growth of 9.6% included $399m from an acquisition (8.5% organic).
+- **Found on:** CRM: revenue growth of 9.6% included $399m from an acquisition (8.5% organic). Its
+  current RPO growth of 16.2% includes an unknown part of $2.2bn acquired in total RPO: 8.9% to 16.2%.
 
 ### Units in imported files
 

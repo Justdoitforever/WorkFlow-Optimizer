@@ -650,10 +650,8 @@ def saas_rates(t: Any, saas: dict[str, Any]) -> dict[str, dict[str, Any]]:
     whole = saas.get("revenue_line") != "sub"  # what deals added to revenue is not what they added to a part
 
     def organic(measure: str, rate: str, y: str, cur: float, prior: float) -> None:
-        found = _h.organic(t, measure, ends[y], cur, prior) if y in ends else None
-        if found:
-            put(rate + _h.ORGANIC, y, found[0])
-            put(rate + _h.ACQUIRED, y, found[1])
+        if y in ends:
+            _h.put_organic(lambda name, _end, v: put(name, y, v), t, measure, rate, ends[y], cur, prior)
 
     for i, y in enumerate(years):
         p = years[i - 1] if i else None

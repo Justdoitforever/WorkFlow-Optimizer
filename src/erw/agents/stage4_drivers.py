@@ -25,6 +25,7 @@ from typing import Any
 from erw.agents.base import AgentContext, register_extra
 from erw.domain.models import ClaimType, Evidence, Proposal, StageId
 from erw.engine import driver_tree as dt
+from erw.engine import history as history_rules
 from erw.engine.history import (
     SEGMENT_PREFIX,
     HistoryTable,
@@ -874,6 +875,29 @@ class DriverTreeAgent:
                         or "growth"
                     )
                 continue
+            from erw.ingest import industry_library
+
+            deal_txt = ""
+            level = dt.LEVEL_SERIES.get(chosen, chosen)  # the stores pattern's level is its own series
+            # the report's figure is the company's: one segment takes it only when no other has this KPI
+            holders = sum(any(k["kind"] == level for k in tg[6]) for tg in targets)
+            if level in series and level in industry_library.acquired_series():
+                added = (
+                    history_rules.acquired_level(t, level, series[level].label, base_end)
+                    if whole or holders == 1
+                    else None
+                )
+                if added and added < (dt._f(series[level].values.get(base_fy)) or 0.0):
+                    tree["acquired"] = {level: added}
+                    deal_txt = (
+                        f" {series[level].label} at {base_fy} includes {added:,.0f} added by acquisitions "
+                        "(annual report): the default growth starts without them."
+                    )
+                elif history_rules.material_deals(t, base_end):
+                    deal_txt = (
+                        f" {base_fy} includes a material acquisition or divestiture, and the filings read do "
+                        f"not say what it did to {series[level].label.lower()}: that growth is as reported."
+                    )
             tree = dt.build(tree, chosen, periods)
             for n in tree["nodes"]:
                 # a driver with no series of its own (net new ARR in an ARR build): brokers' line by its name
@@ -956,14 +980,14 @@ class DriverTreeAgent:
             if covered:
                 brokers = sorted({b for m in covered for b in street[m]})
                 why += f" Street values shown from {', '.join(brokers)}."
-            tree["reason"] = why.strip()
+            tree["reason"] = f"{why}{deal_txt}".strip()
             tree["alternatives"] = alternatives
             tree["evidence"] = [e.model_dump(mode="json") for e in evidence]
             prop = Proposal(
                 agent_id=self.agent_id,
                 target_path=f"schedules.driver_trees.{key}",
                 proposed_value=tree,
-                rationale=f"Revenue build for {label}: {dt.PATTERNS[chosen].label}. {why}".strip(),
+                rationale=f"Revenue build for {label}: {dt.PATTERNS[chosen].label}. {why}{deal_txt}".strip(),
                 evidence=evidence,
                 claim_type=ClaimType.ANALYST_ASSUMPTION,
                 confidence=0.6 if chosen != "growth" else 0.4,

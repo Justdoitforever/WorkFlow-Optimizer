@@ -212,7 +212,11 @@ class ForecastAgent:
         # the filings give it; where they don't, growth stays as reported and the note says a deal is in it
         from erw.engine import history as history_engine
 
-        growth_notes = history_engine.prefer_organic(rates) + history_engine.deal_notes(table, rates)
+        growth_notes = (
+            history_engine.prefer_organic(rates)
+            + history_engine.mark_deals(table, rates)
+            + history_engine.deal_notes(table, rates)
+        )
         if growth_notes:
             base["growth_notes"] = growth_notes
             ctx.notes.extend(growth_notes)

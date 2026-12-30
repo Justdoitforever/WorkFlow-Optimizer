@@ -576,6 +576,51 @@ def jump_checks(result: Result, forecast: Mapping[str, Any]) -> None:
         )
 
 
+def deal_checks(result: Result, forecast: Mapping[str, Any]) -> None:
+    """A growth driver whose default starts from a year that includes an acquisition or divestiture the
+    filings do not let the app take out (``history.mark_deals``). Base case, drivers the model uses; a driver
+    the analyst has set is theirs."""
+    schedules = forecast.get("schedules") or {}
+    base, rates = schedules.get("base") or {}, schedules.get("base_rates") or {}
+    used = _used_drivers(forecast)
+    for a in forecast.get("assumptions") or []:
+        driver = str(a.get("driver") or "")
+        deal = (rates.get(driver) or {}).get("deal")
+        if a.get("case") != "base" or driver not in used or not deal:
+            continue
+        if str(a.get("method") or "").startswith("Analyst input"):
+            continue
+        sp = model3.spec(driver, base)
+        first = next(iter(a.get("values") or {}), "")
+        value = _f((a.get("values") or {}).get(first))
+        low = _f(deal.get("low"))
+        result.flags.append(
+            Flag(
+                id=f"{HISTORY}.deal.{driver}",
+                stage=4,
+                group=HISTORY,
+                label=f"{sp.label}: includes a deal",
+                text=(
+                    f"{deal['text']} The forecast starts from the reported rate"
+                    + (f" ({fmt(value, 'pct')} in {first})" if value is not None else "")
+                    + ". Set the driver to the growth you expect without the deal, or say why the reported "
+                    "rate is right."
+                ),
+                value=value,
+                unit="pct",
+                period=str(first),
+                benchmark=(
+                    f"growth in {deal['year']} without the acquired balance, {fmt(low, 'pct')} at the lowest"
+                    if low is not None
+                    else f"growth in {deal['year']} as reported, deal included"
+                ),
+                source="the annual report and the deal sizes it files (Stage 3, Segments & KPIs)",
+                where=f"Stage 4: assumptions table, {sp.label}",
+                direction="above" if low is not None and value is not None and value > low else "",
+            )
+        )
+
+
 def _used_drivers(forecast: Mapping[str, Any]) -> set[str]:
     """The drivers the model is built from (a stored driver the template ignores is not checked)."""
     from erw.engine.forecast import required_drivers
@@ -1473,6 +1518,7 @@ def review(
         return result
     history_checks(result, forecast, history)
     jump_checks(result, forecast)
+    deal_checks(result, forecast)
     industry_checks(result, forecast, benchmarks)
     street_checks(result, forecast, valuation, street_rows)
     guidance_checks(result, forecast)

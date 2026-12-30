@@ -270,6 +270,9 @@ def base_rates(t: HistoryTable) -> dict[str, dict[str, Any]]:
 # "acquired.divested" (the year's deal sizes from XBRL).
 ORGANIC = "_organic"
 ACQUIRED = "_acquired"
+# a filing that gives what deals added to the whole (RPO) and not to the part a driver grows (current RPO):
+# the part's growth if all of it fell in the part, and the amount
+DEAL_LOW, DEAL_WHOLE = "_deal_low", "_deal_whole"
 DEAL_KEYS = {
     "cash_paid": "cash paid for acquisitions",
     "goodwill": "goodwill acquired",
@@ -309,11 +312,21 @@ def organic(
 def put_organic(
     put: Any, t: HistoryTable, measure: str, rate: str, end: str, cur: float | None, prior: float | None
 ) -> None:
-    """Add ``<rate>_organic`` (and ``<rate>_acquired``, the amount) to a rates table being built."""
+    """Add ``<rate>_organic`` (and ``<rate>_acquired``, the amount) to a rates table being built. When the
+    filings give only what deals added to the measure this one is a part of, nothing is netted out:
+    ``<rate>_deal_low`` and ``<rate>_deal_whole`` say how far the growth could fall (:func:`mark_deals`)."""
+    from erw.ingest import industry_library
+
     found = organic(t, measure, end, cur, prior)
     if found:
         put(rate + ORGANIC, end, found[0])
         put(rate + ACQUIRED, end, found[1])
+        return
+    whole = industry_library.whole_of(measure)
+    amount = tagged_value(t, f"acquired.{whole}", end) if whole else None
+    if amount and amount > 0 and cur is not None and prior:
+        put(rate + DEAL_LOW, end, (cur - min(amount, cur)) / prior - 1)
+        put(rate + DEAL_WHOLE, end, amount)
 
 
 def prefer_organic(rates: dict[str, dict[str, Any]]) -> list[str]:
@@ -346,6 +359,72 @@ def prefer_organic(rates: dict[str, dict[str, Any]]) -> list[str]:
     return notes
 
 
+WHOLE_LABELS = {"crpo_growth": "total remaining performance obligation"}
+
+
+def material_deals(t: HistoryTable, end: str) -> dict[str, float]:
+    """The year's deal sizes ($ millions, by :data:`DEAL_KEYS`) that are material against revenue."""
+    rev = t.flow("revenue", end)
+    sizes = {k: tagged_value(t, f"acquired.{k}", end) for k in DEAL_KEYS}
+    return {k: v for k, v in sizes.items() if v and rev and abs(v) / rev >= MATERIAL_DEAL}
+
+
+def acquired_level(t: HistoryTable, series: str, label: str, end: str) -> float | None:
+    """What deals added to the level a driver tree is built on (stores, ARR, loans), as the annual report
+    states it, or None. ``series``: the tree's series; ``label``: the KPI's own name, which must name the
+    measure when the series covers several (a balance can be loans or deposits)."""
+    from erw.ingest import industry_library
+
+    keys = industry_library.acquired_series().get(series) or []
+    if series == "balance":
+        keys = [k for k in keys if k.rstrip("s") in label.lower()]
+    found = [v for k in keys if (v := tagged_value(t, f"acquired.{k}", end)) and v > 0]
+    return found[0] if len(found) == 1 else None
+
+
+def mark_deals(t: HistoryTable, rates: dict[str, dict[str, Any]]) -> list[str]:
+    """Put ``rates[<driver>]["deal"]`` on each growth driver whose latest year includes a deal that could not
+    be netted out: ``{year, text, amount, low}``. Two cases: the filing gives the acquired amount for the
+    whole of which the driver is a part (``low``: the growth if all of it were in the part), or a material
+    deal has no figure for the driver at all. The default stays the reported growth; the reasonableness check
+    and the driver table show the mark until the analyst sets the driver. Returns the notes for the first
+    case; :func:`deal_notes` writes the one sentence for the second."""
+    if not t.fy_ends:
+        return []
+    end = t.fy_ends[-1]
+    year = fy_label(end)
+    notes: list[str] = []
+    big = material_deals(t, end)
+    for name, label in GROWTH_LABELS.items():
+        h = rates.get(name)
+        if not h or h.get("basis") == "organic" or list(h.get("by_year") or {"": 0})[-1] != year:
+            continue
+        low = ((rates.get(name + DEAL_LOW) or {}).get("by_year") or {}).get(year)
+        amount = ((rates.get(name + DEAL_WHOLE) or {}).get("by_year") or {}).get(year)
+        if low is not None and amount:
+            text = (
+                f"{label} {year} of {h['last']:+.1%} includes acquired balances. The annual report gives "
+                f"{amount:,.0f}m acquired in {WHOLE_LABELS.get(name, 'the whole balance')} and not the part "
+                f"that belongs here, so nothing was taken out: without it the growth is between {low:+.1%} "
+                f"(if all of it belongs here) and {h['last']:+.1%} (if none does)."
+            )
+            h["deal"] = {"year": year, "text": text, "amount": amount, "low": low}
+            notes.append(text)
+        elif big:
+            what = ", ".join(f"{DEAL_KEYS[k]} {abs(v):,.0f}m" for k, v in big.items())
+            h["deal"] = {
+                "year": year,
+                "text": (
+                    f"{label} {year} of {h['last']:+.1%} includes "
+                    f"{'a divestiture' if set(big) == {'divested'} else 'an acquisition'} ({what}), and the "
+                    "filings read do not say how much of it came from the deal: it is as reported."
+                ),
+                "amount": None,
+                "low": None,
+            }
+    return notes
+
+
 def deal_notes(t: HistoryTable, rates: dict[str, dict[str, Any]]) -> list[str]:
     """For the latest year: a sentence when it includes a material acquisition or divestiture whose effect
     on a growth driver the filings do not quantify (growth is then left as reported), and the company's
@@ -355,14 +434,14 @@ def deal_notes(t: HistoryTable, rates: dict[str, dict[str, Any]]) -> list[str]:
     end = t.fy_ends[-1]
     year, rev = fy_label(end), t.flow("revenue", end)
     out: list[str] = []
-    sizes = {k: tagged_value(t, f"acquired.{k}", end) for k in DEAL_KEYS}
-    big = {k: v for k, v in sizes.items() if v and rev and abs(v) / rev >= MATERIAL_DEAL}
+    big = material_deals(t, end)
     if big and rev:
         open_ = [
             GROWTH_LABELS[k].lower()
             for k in GROWTH_LABELS
             if k in rates
             and rates[k].get("basis") != "organic"
+            and (rates[k].get("deal") or {}).get("amount") is None  # said on its own by mark_deals
             and list(rates[k].get("by_year") or {"": 0})[-1] == year
         ]
         what = ", ".join(

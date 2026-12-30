@@ -174,10 +174,19 @@ def _tree_owned(a: dict[str, Any]) -> bool:
     return str(a.get("method") or "").startswith(TREE_METHOD)
 
 
+def _deal_in(rates: dict[str, Any], a: dict[str, Any]) -> bool:
+    """The driver starts from a year whose growth includes a deal that was not taken out
+    (``history.mark_deals``), and the analyst has not set it."""
+    return bool((rates.get(a.get("driver")) or {}).get("deal")) and not str(a.get("method") or "").startswith(
+        "Analyst input"
+    )
+
+
 def grid_rows(payload: dict[str, Any], case: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """DataTable rows (display units: % for rates, days, $M, $) and columns for one case, ordered as the
     model is built (revenue, costs, capital assets, working capital, financing)."""
     base = (payload.get("schedules") or {}).get("base") or {}
+    rates = (payload.get("schedules") or {}).get("base_rates") or {}
     periods: list[str] = base.get("periods", [])
     by_driver = {a["driver"]: a for a in payload.get("assumptions", []) if a.get("case") == case}
     need = required_drivers(base) if base else []
@@ -200,6 +209,7 @@ def grid_rows(payload: dict[str, Any], case: str) -> tuple[list[dict[str, Any]],
             "driver": d,
             "group": model3.GROUP_LABELS.get(sp.group, ""),
             "label": ("⚠ " if a.get("is_outlier") else "")
+            + ("⚑ " if _deal_in(rates, a) else "")
             + sp.label
             + (" (set in the revenue build)" if _tree_owned(a) else ""),
             "unit": UNIT.get(sp.kind, "%"),
@@ -1492,7 +1502,9 @@ def work_area() -> html.Div:
                 [
                     html.Span(className="erw-fc-key-input"),
                     "Inputs: edit the blue cells (in the unit shown). Every statement line is calculated "
-                    "from them. ⚠ marks a value far outside history, which needs a reason before approval.",
+                    "from them. ⚠ marks a value far outside history, which needs a reason before approval. "
+                    "⚑ marks growth starting from a year with an acquisition or divestiture the filings do "
+                    "not let the app take out: the figure is under Reasonableness check.",
                 ],
                 className="erw-hint erw-fc-key mb-1",
             ),

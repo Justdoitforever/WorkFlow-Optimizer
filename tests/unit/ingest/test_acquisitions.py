@@ -7,10 +7,14 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from erw.agents.base import AgentContext
 from erw.agents.stage3_history import HistoryAgent
 from erw.domain.models import StageId, StageInput
+from erw.engine import driver_tree as dt
 from erw.engine import history as h
+from erw.engine import sanity
 from erw.ingest import acquisitions as aq
 from erw.ingest.sec import SecClient, SecError
 
@@ -280,3 +284,112 @@ def test_stated_organic_growth_wins_and_balances_use_the_acquired_balance() -> N
     assert (round(g, 6), added, basis) == (0.15, 100.0, "derived")
     assert h.organic(t, "revenue", "2025-12-31", 1150.0, 1000.0) == (0.07, 50.0, "stated")
     assert h.organic(t, "deposits", "2025-12-31", 500.0, 400.0) is None
+
+
+def deal_table(**stocks: dict[str, float]) -> h.HistoryTable:
+    t = h.HistoryTable(fy_ends=["2024-12-31", "2025-12-31"])
+    t.flows = {"revenue": {"2024-12-31": 1000.0, "2025-12-31": 1200.0}}
+    t.stocks = {k.replace("__", "."): v for k, v in stocks.items()}
+    return t
+
+
+def growth(driver: str, last: float) -> dict[str, dict[str, Any]]:
+    return {driver: {"by_year": {"FY2025": last}, "last": last}}
+
+
+def test_a_figure_for_the_whole_bounds_the_part_and_nets_nothing() -> None:
+    t = deal_table(acquired__rpo={"2025-12-31": 60.0})
+    rates: dict[str, dict[str, Any]] = {}
+
+    def put(name: str, end: str, v: float) -> None:
+        rates[name] = {"by_year": {h.fy_label(end): v}, "last": v}
+
+    put("crpo_growth", "2025-12-31", 0.2)
+    h.put_organic(put, t, "crpo", "crpo_growth", "2025-12-31", 600.0, 500.0)
+    assert "crpo_growth_organic" not in rates
+    assert h.prefer_organic(rates) == [] and rates["crpo_growth"]["last"] == 0.2  # nothing taken out
+    note = h.mark_deals(t, rates)[0]
+    deal = rates["crpo_growth"]["deal"]
+    assert deal["amount"] == 60.0 and round(deal["low"], 6) == 0.08
+    assert "60m acquired" in note and "between +8.0%" in note and "+20.0%" in note
+    # a figure for the part itself is netted out, and nothing is left to flag
+    t.stocks["acquired.crpo"] = {"2025-12-31": 50.0}
+    rates.clear()
+    put("crpo_growth", "2025-12-31", 0.2)
+    h.put_organic(put, t, "crpo", "crpo_growth", "2025-12-31", 600.0, 500.0)
+    h.prefer_organic(rates)
+    assert round(rates["crpo_growth"]["last"], 6) == 0.1
+    assert h.mark_deals(t, rates) == [] and "deal" not in rates["crpo_growth"]
+
+
+def test_a_material_deal_without_a_figure_marks_each_balance_driver() -> None:
+    t = deal_table()
+    t.flows["acquired.cash_paid"] = {"2025-12-31": 300.0}
+    for driver in ("loan_growth", "deposit_growth", "arr_growth", "crpo_growth", "revenue_growth"):
+        rates = growth(driver, 0.3)
+        h.mark_deals(t, rates)
+        assert "300m" in rates[driver]["deal"]["text"], driver
+        assert rates[driver]["deal"]["low"] is None and rates[driver]["last"] == 0.3
+    small = deal_table()
+    small.flows["acquired.cash_paid"] = {"2025-12-31": 5.0}
+    rates = growth("loan_growth", 0.3)
+    assert h.mark_deals(small, rates) == [] and "deal" not in rates["loan_growth"]
+
+
+def test_the_level_a_tree_grows_takes_only_its_own_measure() -> None:
+    end = "2025-12-31"
+    t = deal_table(acquired__loans={end: 90.0}, acquired__stores={end: 12.0}, acquired__arr={end: 40.0})
+    assert h.acquired_level(t, "balance", "Average loans", end) == 90.0
+    assert h.acquired_level(t, "balance", "Total deposits", end) is None  # loans are not deposits
+    assert h.acquired_level(t, "balance", "Assets under management", end) is None
+    assert h.acquired_level(t, "stores", "Stores at year end", end) == 12.0
+    assert h.acquired_level(t, "arr", "Ending ARR", end) == 40.0
+    assert h.acquired_level(t, "subscribers", "Paid members", end) is None
+
+
+@pytest.mark.parametrize(
+    ("pattern", "level", "driver", "unit"),
+    [
+        ("stores", "stores", "stores", "count"),
+        ("balance_yield", "balance", "balance", "usd_m"),
+        ("arr", "arr", "net_new_arr", "usd_m"),
+    ],
+)
+def test_a_driver_tree_grows_without_the_acquired_part(
+    pattern: str, level: str, driver: str, unit: str
+) -> None:
+    series = {
+        "revenue": dt.Series("revenue", "Revenue", "usd_m", {"FY2024": 1000.0, "FY2025": 1200.0}),
+        level: dt.Series(level, level, unit, {"FY2024": 100.0, "FY2025": 130.0}),
+    }
+    tree = dt.new_tree("total", "revenue_growth", "Revenue", "FY2025", 1200.0, series, 0, [], None)
+
+    def node(t: dict[str, Any]) -> dict[str, Any]:
+        built = dt.build(t, pattern, ["FY2026E", "FY2027E"])
+        return next(n for n in built["nodes"] if n["key"] == driver)
+
+    reported, organic = node(tree), node({**tree, "acquired": {level: 20.0}})
+    first = {k: n["values"]["base"]["FY2026E"] for k, n in (("r", reported), ("o", organic))}
+    # the opening level keeps what was bought (130); only its growth starts from 10%, not 30%
+    # (halfway to the 3% long-run rate in the first of two years: 6.5% against 16.5%)
+    want = {"r": 30.0, "o": 10.0} if driver == "net_new_arr" else {"r": 151.45, "o": 138.45}
+    assert first == pytest.approx(want)
+    assert "acqui" in organic["method"] and "acqui" not in reported["method"]
+    assert organic["history"] == reported["history"]
+
+
+def test_the_flag_shows_on_the_driver_until_the_analyst_sets_it() -> None:
+    deal = {"year": "FY2025", "text": "Loan growth FY2025 includes a deal.", "amount": 60.0, "low": 0.08}
+    a = {"driver": "revenue_growth", "case": "base", "values": {"FY2026E": 0.2}, "method": "Last year"}
+    forecast: dict[str, Any] = {
+        "schedules": {"base": {}, "base_rates": {"revenue_growth": {"last": 0.2, "deal": deal}}},
+        "assumptions": [a],
+    }
+    r = sanity.Result()
+    sanity.deal_checks(r, forecast)
+    assert [f.id for f in r.flags] == ["history.deal.revenue_growth"]
+    assert "20.0% in FY2026E" in r.flags[0].text and "8.0%" in r.flags[0].benchmark
+    a["method"] = "Analyst input: organic"
+    r = sanity.Result()
+    sanity.deal_checks(r, forecast)
+    assert r.flags == []
