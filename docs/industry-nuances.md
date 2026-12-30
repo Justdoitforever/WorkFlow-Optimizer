@@ -134,6 +134,52 @@ terminal export or the brokers' notes the analyst uploads.
   (`erw.ingest.user_import.parse_unit`); percentages and basis points are stored as fractions. A single
   letter in brackets is a footnote, not a unit.
 
+### Earnings releases: what is read before the 10-K or 10-Q is filed
+
+- **Practice.** Analysts update the model from the release on the day, then true it up to the filing.
+  The release is unaudited and often recast, so its figures are marked and the filing replaces them.
+- **Statements** (`erw.ingest.release_tables`). A release row becomes a Stage 3 fact only when one of its
+  comparative columns equals a figure the company has filed (to half a printed unit). That proves which
+  line the row is, without matching labels. Then only the new periods are proposed: the quarter, and the
+  fiscal year when the release closes it. Source text: "earnings release, unaudited".
+  - A row whose comparatives equal no filed figure (a recast prior year), or equal two filed lines, is
+    left out and listed. Rows with one label (current and long-term "Debt") are read as their sum when
+    the filed line is the sum.
+  - Releases print the fourth quarter and the year for the income statement, but usually only the year
+    to date for cash flow. A fiscal-year cash flow line missing from the release is the filed nine months
+    plus the release's fourth quarter, and says so.
+  - When the 10-K / 10-Q arrives, its figures replace the release's, and one flag lists every figure that
+    differs (medium above 1%).
+- **Guidance** (`erw.ingest.release_guidance`). Three layouts cover the releases checked: a column per
+  period; one period named in the sentence above the table; label and figure side by side under each
+  period. Basis (GAAP / non-GAAP) comes from the label or from a prefix inside the cell. A figure without
+  a printed scale, or a table whose period cannot be read, is left out and listed.
+  - "Full year" in a release that closes the fiscal year can mean the year just ended or the next one:
+    it is read only when the year is printed.
+  - A fiscal year with no reported quarter is set from the guided revenue range (mid, top and bottom
+    for the three cases) and split by last year's quarters; the reasonableness check then flags a base
+    case outside the range. Non-GAAP EPS guidance is never compared with a GAAP line.
+- **Not read.** Financial supplements above 1.5 MB (large banks file them as a second exhibit),
+  infographic cells, and guidance given only on the call.
+
+### Industry measures: read with the library's wordings
+
+- **One reader** (`erw.ingest.kpi_values`) reads every measure of the company's module from release text
+  and tables and from the MD&A of the latest 10-K and 10-Qs. A new name for a measure is a wording in
+  the library, never code.
+- **Period rules.** A level needs a date or a document period ("as of", or the release's own quarter
+  end). A flow in a release that closes the year must say quarter or year. "Currently" and "to date"
+  are the day of the release, not a period end: not read.
+- **What is never the measure.** A part of it ("AI-first ARR", "customers over $100k"), a segment's
+  figure, a product's figure ("$100 million in ARR"), an amount "of" it that moved ("$5.6 billion of
+  loans were realigned"), guidance, a definition, an earlier period given for comparison, a growth rate
+  for a measure that is a level, and an adjusted version in a table of adjusted figures.
+- **Two different figures for one measure and period: neither is used.** This is common where a segment
+  repeats a firmwide label; passing the segment names lets the reader keep them apart.
+- **Units in row labels** are read: "(cents)", "(millions)", "MBoed", "MMBoe", "($ per Bbl)".
+- **Not read yet.** Tables inside the 10-K / 10-Q (text only), and a measure given only as a growth
+  rate ("cRPO grew 11%").
+
 ## Cyclical industries (airlines, autos, oil and gas, semiconductors, industrials, transport)
 
 - **Practice.** Analysts value a cyclical company on mid-cycle earnings, not on the year the forecast
@@ -162,6 +208,14 @@ terminal export or the brokers' notes the analyst uploads.
 - **Retention figures arrive as 126 or as 1.26.** The import now reads the stated unit; the template still
   reads a plain number between 50 and 300 as a percentage, because runs already hold such figures.
 
+- **ARR is a year-end level, read at each period end.** Releases state it as "ARR was $X as of <date>";
+  the 10-K repeats the year-end figure. Read at fiscal year ends, it lets the ARR bridge run again
+  (found on ADBE: 25.2bn and 28.1bn, where the model had fallen back to subscription growth).
+- **Names differ.** "Total <Company> ARR", "ending ARR", "annualized recurring revenue": the company's
+  own name is read past; other qualifiers make it a part. Net new ARR is a flow of the quarter or year.
+- **Guidance often includes ARR or net new ARR**, not only revenue and EPS. It is stored under the
+  library measure's key and is not compared with a statement line.
+
 ## Banks (`banks`)
 
 - **No unlevered DCF.** Deposits and debt are the bank's raw material, so there is no WACC and no cost of
@@ -174,6 +228,15 @@ terminal export or the brokers' notes the analyst uploads.
   measure. Found on COF: $108.2bn of acquired loans; 2025 revenue growth of 36.6% is flagged, not adjusted,
   because the filing does not state what the deal added to revenue.
 
+- **Releases repeat one label per segment.** "Net charge-offs", "provision" and "net interest income"
+  appear for the firm and for each line of business. Unless the segment names are known, the figures
+  conflict and none is used.
+- **Capital ratios are often in an infographic or the supplement**, not in a sentence: CET1 was not
+  readable from the release checked (JPM). XBRL does not tag it either. It stays a typed input.
+- **"Client assets" is not AUM.** The wording was removed from `kpi.aum`.
+- **Release statements are short.** A bank's release gives a summary income statement; most balance
+  sheet lines are in the supplement. Few rows tie, and the rest wait for the 10-Q.
+
 ## Pharma & biotech (`pharma_biotech`)
 
 - **Early-stage companies have no revenue to normalise.** A pre-revenue biotech has no margin and no
@@ -185,4 +248,32 @@ terminal export or the brokers' notes the analyst uploads.
 
 - **Deals add stores or restaurants.** `acquired_measures` reads a sentence such as "the acquisition of X
   added 120 stores" as a count. No forecast driver uses it yet: it is shown on Segments & KPIs.
+- **Comparable sales is a change, not a level.** "Comparable sales increased 6.4%" is the measure; a
+  decrease is negative. Releases give it in a small table with no dated heading ("12 Weeks", "Fiscal
+  Year"): the first column is the release's own period.
+- **Two versions.** Reported, and excluding gasoline prices and foreign exchange. The reported one is
+  read; the adjusted table is listed as not read.
+- **Fiscal quarters are not three months.** Some retailers report 12, 12, 12 and 16 or 17 weeks. Periods
+  keep the real dates.
+- **Store counts stated "currently"** are as of the release date, not the quarter end: not read.
+
+## Airlines (`airlines`)
+
+- **Operating statistics come as a table** with the unit in the label: ASMs and RPMs in millions, yield,
+  TRASM and CASM in cents, load factor in percent. The reader applies the unit.
+- **CASM is not CASM-ex.** "CASM" was removed from `kpi.casm_ex_fuel`; "non-fuel CASM" was added.
+  Adjusted TRASM and CASM-ex sit in a reconciliation table and are listed as not read.
+- **Guidance is given as growth and margin** (revenue growth, operating margin, EPS, free cash flow),
+  often without stating GAAP or non-GAAP. The basis is left empty, and EPS guidance without a basis is
+  not compared with the GAAP line.
+
+## Oil & gas E&P (`oil_gas_ep`)
+
+- **Volumes and prices come in a statistics table** by quarter and year ("1st Qtr ... Year" under a
+  year), with a section heading that is the measure and a "Total" row under it. Units: MBbld, MMcfd,
+  MBoed. The total in barrels of oil equivalent is read as production.
+- **Names differ.** "Crude oil equivalent volumes" and "average crude oil and condensate prices" were
+  added to the library.
+- **The release's statements did not tie** on the company checked (EOG), as of the day before its
+  10-Q. Nothing was read from them. Why they do not tie has not been established.
 
