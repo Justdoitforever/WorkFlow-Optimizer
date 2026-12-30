@@ -357,7 +357,7 @@ def deal_notes(t: HistoryTable, rates: dict[str, dict[str, Any]]) -> list[str]:
     out: list[str] = []
     sizes = {k: tagged_value(t, f"acquired.{k}", end) for k in DEAL_KEYS}
     big = {k: v for k, v in sizes.items() if v and rev and abs(v) / rev >= MATERIAL_DEAL}
-    if big:
+    if big and rev:
         open_ = [
             GROWTH_LABELS[k].lower()
             for k in GROWTH_LABELS
