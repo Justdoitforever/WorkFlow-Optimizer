@@ -621,6 +621,43 @@ def deal_checks(result: Result, forecast: Mapping[str, Any]) -> None:
         )
 
 
+def one_off_checks(result: Result, forecast: Mapping[str, Any]) -> None:
+    """A reported quarter of the current year that stands apart from the others (``quarters.one_offs``: a
+    gain on a stake, a legal charge). It is in the year as reported, and later years grow from that year."""
+    from erw.engine import quarters
+
+    block = (forecast.get("schedules") or {}).get("current_year") or {}
+    if not block.get("apply"):
+        return
+    lines = {**(block.get("parts") or {}), **((block.get("bank") or {}).get("lines") or {})}
+    for key, sub in lines.items():
+        for o in quarters.one_offs(sub):
+            label, more = str(sub.get("label") or key), o["excess"] > 0
+            result.flags.append(
+                Flag(
+                    id=f"{HISTORY}.one_off.{key}.{o['quarter'].replace(' ', '_')}",
+                    stage=4,
+                    group=HISTORY,
+                    label=f"{label}: a quarter that stands apart",
+                    text=(
+                        f"{label} in {o['quarter']} was {o['value']:,.0f}m, {o['growth']:+.1%} on a year "
+                        f"earlier, against {o['median']:+.1%} for the median quarter so far: about "
+                        f"{abs(o['excess']):,.0f}m {'more' if more else 'less'} than that pace. It is not "
+                        f"carried into the rest of {block.get('period')}, but it is in the year's total, and "
+                        "later years grow from that total. If it was a one-off (the release or the 10-Q says "
+                        "what it was), take it out of the next year's growth."
+                    ),
+                    value=o["growth"],
+                    unit="pct",
+                    period=str(block.get("period") or ""),
+                    benchmark=f"median growth of the reported quarters, {o['median']:+.1%}",
+                    source="the reported quarters (Stage 3)",
+                    where=f"Stage 4: current year, {label}",
+                    direction="above" if more else "below",
+                )
+            )
+
+
 def _used_drivers(forecast: Mapping[str, Any]) -> set[str]:
     """The drivers the model is built from (a stored driver the template ignores is not checked)."""
     from erw.engine.forecast import required_drivers
@@ -1519,6 +1556,7 @@ def review(
     history_checks(result, forecast, history)
     jump_checks(result, forecast)
     deal_checks(result, forecast)
+    one_off_checks(result, forecast)
     industry_checks(result, forecast, benchmarks)
     street_checks(result, forecast, valuation, street_rows)
     guidance_checks(result, forecast)

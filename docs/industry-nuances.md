@@ -378,8 +378,19 @@ representative, not exhaustive, and belong in the library file, not in code.
   margin, the net charge-off rate and the credit cost (library defaults, wide on purpose).
 - **The report says which build is on**: net interest income built from the balance sheet (yields and
   funding costs on average balances), or average earning assets times an assumed margin, plus fee income.
-- **Not done:** a bank's year in progress is not set from reported quarters (the general and software
-  templates do this); the first forecast year is the model's own.
+- **The year in progress has several lines, each read its own way** (`erw.engine.bank_year`). Net interest
+  income, interest income and interest expense: the latest quarter's run-rate for what is left. Fees and
+  noninterest expense: last year's quarter at the median growth of the reported quarters. Provision: the
+  average reported quarter. Loans and deposits: the latest quarter-end balance, then the default pace. The
+  model solves the yields, funding costs, fee growth, efficiency ratio and charge-offs that give those
+  figures. A line without every quarter so far keeps its annual default and is named.
+- **One quarter's gain is not a pace.** The median keeps it out of the quarters still to come, and a flag
+  names the quarter and the amount, because later years grow from a year that includes it. Found on JPM:
+  noninterest income of $31.8bn in Q2 2026, about $7.7bn above the pace of the other quarters.
+- **Many banks file no revenue total.** They tag net interest income and noninterest income only, and an old
+  revenue tag (or fee revenue under the revenue-from-customers standard) stays in the company file. Revenue
+  is then the sum of the two, and a tag the company stopped using does not set the fiscal years. Found on RF
+  (its "latest" year was 2021), WFC (2019) and MS (2014).
 
 ## Pharma & biotech (`pharma_biotech`)
 

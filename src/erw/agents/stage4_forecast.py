@@ -389,9 +389,17 @@ def _current_year(
                 confidence=0.8,
             )
         ]
-    if have.get("quarters") == block["quarters"] and have.get("prior") == block["prior"]:
+    if block.get("parts") and (block.get("bank") or {}).get("missing"):
+        notes.append(
+            f"{block['fy']} so far: not read by quarter, so these drivers keep the annual default: "
+            + "; ".join(block["bank"]["missing"])
+            + "."
+        )
+    if all(have.get(k) == block.get(k) for k in ("quarters", "prior", "parts", "bank")):
         return []
-    if have and "apply" in have:
+    # a block the app itself left off (it could not use the quarters then) is not the analyst's switch
+    app_off = not have.get("apply") and have.get("reason") and not have.get("guided")
+    if have and "apply" in have and not app_off:
         block["apply"] = bool(have["apply"]) and block["apply"]
     est = quarters.estimate(block, current.get("guidance_track") or [], "base") or {}
     q_txt = ", ".join(f"{q} {v:,.0f}" for q, v in block["quarters"].items())

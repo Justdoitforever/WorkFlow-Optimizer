@@ -514,6 +514,18 @@ def recalc(payload: dict[str, Any]) -> dict[str, Any]:
             base, assumptions, driver_tree.current_estimates(out, list(by_case))
         )
         by_case = _drivers_by_case(assumptions)
+    if bank_model.is_bank(base):  # a bank's own lines: interest, fees, costs, provisions and balances
+        from erw.engine import bank_year
+
+        assumptions = bank_year.apply_current_year(
+            base,
+            assumptions,
+            schedules.get("current_year") or {},
+            out.get("guidance_track") or [],
+            rates,
+            schedules.get("bank_capital") or {},
+        )
+        by_case = _drivers_by_case(assumptions)
     settings = settings_of(schedules)
     if bank_model.is_bank(base):
         settings["capital"] = schedules.get("bank_capital") or {}

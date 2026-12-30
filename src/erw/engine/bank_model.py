@@ -711,6 +711,15 @@ WHY = {
 }
 
 
+def first_growth(rates: dict[str, Any], key: str, fallback: float = 0.04) -> tuple[float, str]:
+    """(last year's growth a volume starts from, how it was set)."""
+    h = rates.get(key)
+    if not h:
+        return fallback, f"no history: {fallback:.0%}"
+    v = _clip(float(h["last"]), -0.15, 0.30)
+    return v, f"last year {v:+.1%}"
+
+
 def _flat(driver: str, rates: dict[str, Any]) -> tuple[float, str]:
     fallback, lo, hi, key = DEFAULTS[driver]
     hist = rates.get(driver)
@@ -752,13 +761,6 @@ def default_cases(
     n = len(periods)
     bank = base.get("bank") or {}
 
-    def g0(key: str, fallback: float = 0.04) -> tuple[float, str]:
-        h = rates.get(key)
-        if not h:
-            return fallback, f"no history: {fallback:.0%}"
-        v = _clip(float(h["last"]), -0.15, 0.30)
-        return v, f"last year {v:+.1%}"
-
     loan_spread = fc.revenue_spread(rates)
     ls = float(loan_spread["value"])
     fs = ls
@@ -773,8 +775,8 @@ def default_cases(
     from erw.ingest import industry_library
 
     ranges = industry_library.driver_ranges(base.get("template_from"))
-    loan_g0, loan_m = g0("loan_growth")
-    dep_g0, dep_m = g0("deposit_growth")
+    loan_g0, loan_m = first_growth(rates, "loan_growth")
+    dep_g0, dep_m = first_growth(rates, "deposit_growth")
     for case in ("base", "upside", "downside"):
         sg = sign[case]
         note = (
@@ -1179,12 +1181,8 @@ def base_column(base: dict[str, Any], capital: dict[str, Any] | None = None) -> 
     return col
 
 
-def project(
-    base: dict[str, Any], drivers: dict[str, dict[str, float]], settings: dict[str, Any] | None = None
-) -> dict[str, Any]:
-    """One case. ``settings["capital"]``: {cet1_ratio, rwa, source} (``schedules.bank_capital``)."""
-    capital = (settings or {}).get("capital") or {}
-    periods: list[str] = list(base["periods"])
+def opening_year(base: dict[str, Any], capital: dict[str, Any] | None = None) -> dict[str, float]:
+    """The base year as the first forecast year's "previous year": opening balances, fees and shares."""
     bank = base.get("bank") or {}
     prev: dict[str, float] = dict(opening(base))
     prev["fee_income"] = _f(bank.get("fee_income")) or 0.0
@@ -1194,9 +1192,24 @@ def project(
     shares0 = _f(base.get("diluted_shares"))
     if shares0:
         prev["shares"] = shares0
-    if has_capital(capital):
+    if capital and has_capital(capital):
         prev["rwa"] = float(capital["rwa"])
         prev["cet1_capital"] = float(capital["cet1_ratio"]) * float(capital["rwa"])
+    return prev
+
+
+project_year = _year  # one forecast year from the year before it (erw.engine.bank_year sets drivers with it)
+
+
+def project(
+    base: dict[str, Any], drivers: dict[str, dict[str, float]], settings: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """One case. ``settings["capital"]``: {cet1_ratio, rwa, source} (``schedules.bank_capital``)."""
+    capital = (settings or {}).get("capital") or {}
+    periods: list[str] = list(base["periods"])
+    bank = base.get("bank") or {}
+    prev = opening_year(base, capital)
+    shares0 = _f(base.get("diluted_shares"))
     open_bs = dict(prev)
     b0 = base_column(base, capital)
     prior = bank.get("prior") or {}

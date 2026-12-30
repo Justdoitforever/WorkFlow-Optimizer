@@ -120,6 +120,7 @@ def history_table(facts: list[dict[str, Any]]) -> HistoryTable:
             tagged.setdefault((mk, stock), {}).setdefault(item, {})[end] = value
             tagged_labels[item] = str(f.get("line_label") or item)
     _fill_from_tagged(t, tagged, tagged_labels)
+    _fill_bank_revenue(t)
     # total debt from its parts when only the parts are reported
     if "debt" not in t.stocks:
         parts = [t.stocks.get(k, {}) for k in ("current_debt", "long_term_debt")]
@@ -136,6 +137,18 @@ def history_table(facts: list[dict[str, Any]]) -> HistoryTable:
         del t.flows["gross_profit"]
     t.fy_ends = sorted(t.flows.get("revenue", {}))
     return t
+
+
+def _fill_bank_revenue(t: HistoryTable) -> None:
+    """Revenue of a company that reports net interest income and noninterest income: their sum, for a year
+    without a revenue total, or where the figure tagged as revenue is less than net interest income alone (it
+    is a part: a bank's fee revenue under the revenue-from-customers standard)."""
+    nii, fees = t.flows.get("net_interest_income", {}), t.flows.get("noninterest_income", {})
+    for end in set(nii) & set(fees):
+        own = t.flows.get("revenue", {}).get(end)
+        if own is None or (nii[end] > 0 and fees[end] > 0 and own < nii[end]):
+            t.flows.setdefault("revenue", {})[end] = nii[end] + fees[end]
+            t.sources[f"revenue@{end}"] = "derived: net interest income + noninterest income"
 
 
 def _fill_from_tagged(

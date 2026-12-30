@@ -197,6 +197,7 @@ def _period(row: dict[str, Any], kind: str) -> tuple[str, str] | None:
     return None
 
 
+STALE_DAYS = 350  # a whole fiscal year behind the latest annual report
 FILING_FORMS = ("10-K", "10-Q", "10-K/A", "10-Q/A", "20-F", "40-F")
 QUARTERLY_FORMS = ("10-Q", "10-Q/A")
 
@@ -259,16 +260,27 @@ def _chosen(
 
 
 def calendar(companyfacts: dict[str, Any], years: int = 4, quarters: int = 4) -> tuple[list[str], list[str]]:
-    """The company's latest ``years`` fiscal year ends (from the first flow line item that has any, i.e.
-    revenue) and latest ``quarters`` quarter ends (from 10-Q facts of all flow items)."""
+    """The company's latest ``years`` fiscal year ends (from the first flow line item that is still filed,
+    normally revenue) and latest ``quarters`` quarter ends (from 10-Q facts of all flow items).
+
+    A line item whose last fiscal year is more than a year behind the latest annual report is one the company
+    stopped tagging: many banks file no revenue total, only net interest income and noninterest income, and
+    their old revenue tags would give fiscal years that are years out of date."""
     cik = companyfacts.get("cik", 0)
     gaap = companyfacts.get("facts", {}).get("us-gaap", {})
+    ends: list[list[str]] = []
+    latest = ""
     for key, label, concepts, kind, unit in LINE_ITEMS:
         if kind != "flow":
             continue
         cands = [(c, gaap.get(c, {}).get("units", {}).get(unit, [])) for c in concepts]
-        fy = [f.end for f in _chosen(cands, key, label, kind, unit, cik) if f.period_type == "FY"]
-        if fy:
+        years_of = [f for f in _chosen(cands, key, label, kind, unit, cik) if f.period_type == "FY"]
+        ends.append([f.end for f in years_of])
+        # twelve months ending on a quarter (some 10-Qs give them) are not a fiscal year
+        latest = max([latest, *[f.end for f in years_of if f.form.startswith("10-K")]])
+    for fy in ends:
+        fy = [e for e in fy if not latest or e <= latest]
+        if fy and (not latest or _days(fy[-1], latest) < STALE_DAYS):
             return fy[-years:], _whole_years(
                 _quarter_ends(gaap, quarters), _quarter_ends(gaap, 0, all_=True), fy
             )
