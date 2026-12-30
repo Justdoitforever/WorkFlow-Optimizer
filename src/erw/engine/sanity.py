@@ -34,10 +34,12 @@ from erw.engine import calibration, model3
 from erw.engine.benchmarks import LABELS, MEASURES, BenchmarkRange, unavailable
 
 HISTORY, INDUSTRY, STREET, VALUATION, TEMPLATE = "history", "industry", "street", "valuation", "template"
+GUIDANCE = "guidance"
 GROUPS = {
     HISTORY: "Against the company's own history",
     INDUSTRY: "Against the industry",
     STREET: "Against the Street",
+    GUIDANCE: "Against the company's own guidance",
     VALUATION: "Valuation",
     TEMPLATE: "Industry-specific",
 }
@@ -809,6 +811,96 @@ def street_checks(
                     row.flag_ids.append(fid)
 
 
+# ------------------------------------------------------------------------------------ 3b. guidance
+# how far outside the company's own range a base-case figure may sit before it is flagged (rounding), and
+# how far from a single guided figure (a point, not a range)
+GUIDANCE_SLACK = {"usd_m": 0.002, "usd": 0.005, "pct": 0.001}
+GUIDANCE_POINT = {"usd_m": 0.02, "usd": 0.04, "pct": 0.01}
+
+
+def _guided(rows: list[Any], metric: str, basis: str, unit: str, year: int) -> dict[str, Any] | None:
+    """The latest accepted company guidance for (metric, basis, fiscal year), None when there is none.
+    EPS and margin guidance without a stated basis is not set against either basis."""
+    best: dict[str, Any] | None = None
+    for g in rows:
+        if not isinstance(g, Mapping) or str(g.get("metric") or "") != metric:
+            continue
+        if str(g.get("period") or "").replace(" ", "").upper() != f"FY{year}":
+            continue
+        if str(g.get("unit") or "usd_m") != unit or str(g.get("status") or "approved") == "rejected":
+            continue
+        if basis and str(g.get("basis") or "") != basis:
+            continue
+        lo, hi, mid = _f(g.get("low")), _f(g.get("high")), _f(g.get("value"))
+        if lo is None or hi is None:
+            lo = hi = mid
+        if lo is None or hi is None:
+            continue
+        row = {**g, "low": min(lo, hi), "high": max(lo, hi)}
+        if best is None or str(row.get("report_date") or "") > str(best.get("report_date") or ""):
+            best = row
+    return best
+
+
+def guidance_checks(result: Result, forecast: Mapping[str, Any]) -> None:
+    """The base case of the guided years against the company's own guidance (``guidance_track``, the rows
+    the analyst accepted): a forecast outside the range the company gave is flagged, whichever side. A
+    line the company did not guide is not checked and not reported as missing."""
+    from erw.engine.estimate_changes import headline
+
+    rows = [g for g in forecast.get("guidance_track") or [] if isinstance(g, Mapping)]
+    if not rows:
+        return
+    head = headline(dict(forecast), None)
+    years = list(head.get("years") or [])[:STREET_YEARS]
+    for key, label, line, metric, basis, unit, _limit in STREET_LINES:
+        ours = (head.get("values") or {}).get(line) or {}
+        for year in years:
+            if year not in ours:
+                continue
+            g = _guided(rows, metric, basis, unit, year)
+            if g is None:
+                continue
+            v, lo, hi = float(ours[year]), float(g["low"]), float(g["high"])
+            point = lo == hi
+            slack = (GUIDANCE_POINT if point else GUIDANCE_SLACK)[unit]
+            room_lo = slack if unit == "pct" else abs(lo) * slack
+            room_hi = slack if unit == "pct" else abs(hi) * slack
+            if lo - room_lo <= v <= hi + room_hi:
+                continue
+            side = "above" if v > hi else "below"
+            period = f"FY{year}E"
+            who = str(g.get("doc_title") or g.get("cited_by") or "accepted guidance")
+            when = f", {g['report_date']}" if g.get("report_date") else ""
+            rng = fmt(lo, unit) if point else f"{fmt(lo, unit)} to {fmt(hi, unit)}"
+            bench_text = (
+                f"the company's own guidance of {rng}"
+                f"{' (' + bs.label(basis) + ')' if basis else ''} ({who}{when})"
+            )
+            edge = hi if v > hi else lo
+            gap = abs(v - edge) if unit == "pct" else (abs(v / edge - 1) if edge else 0.0)
+            how = f"{gap * 100:.1f} points" if unit == "pct" else f"{gap:.1%}"
+            end = "the guided figure" if point else f"the {'top' if v > hi else 'bottom'} of the range"
+            result.flags.append(
+                Flag(
+                    id=f"{GUIDANCE}.{key}.{year}",
+                    stage=4,
+                    group=GUIDANCE,
+                    label=f"{label} {period}",
+                    text=f"{label} of {fmt(v, unit)} in {period} is {how} {side} {end} in {bench_text}.",
+                    value=v,
+                    unit=unit,
+                    period=period,
+                    benchmark=bench_text,
+                    source="Company guidance accepted in Stage 4 (guidance_track)",
+                    where="Stage 4: the drivers behind it (assumptions table)",
+                    low=lo,
+                    high=hi,
+                    direction=side,
+                )
+            )
+
+
 # ------------------------------------------------------------------------------------ 4. valuation
 def _dcf_applies(valuation: Mapping[str, Any]) -> bool:
     from erw.engine import methods as mt
@@ -1383,6 +1475,7 @@ def review(
     jump_checks(result, forecast)
     industry_checks(result, forecast, benchmarks)
     street_checks(result, forecast, valuation, street_rows)
+    guidance_checks(result, forecast)
     template_checks(result, forecast, rules, module)
     valuation_checks(
         result,
@@ -1424,6 +1517,7 @@ def _lc(text: str) -> str:
 
 __all__ = [
     "GROUPS",
+    "GUIDANCE",
     "NOTES_KEY",
     "Flag",
     "Result",

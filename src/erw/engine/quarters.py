@@ -171,10 +171,17 @@ def basis_check(facts: list[dict[str, Any]], item: str, fy_ends: list[str]) -> s
 
 
 def current_year_block(
-    facts: list[dict[str, Any]], base: dict[str, Any], fy_ends: list[str]
+    facts: list[dict[str, Any]],
+    base: dict[str, Any],
+    fy_ends: list[str],
+    guidance: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """``schedules.current_year``: the first forecast year's reported quarters (revenue) and last year's,
-    or {"fy": ..., "quarters": {}, "reason": ...} when the current year has no reported quarter yet."""
+    or {"fy": ..., "quarters": {}, "reason": ...} when the current year has no reported quarter yet.
+
+    A year with no reported quarter that the company has guided (accepted full-year revenue guidance in
+    ``guidance``, e.g. the targets in the release that closed the year before) is set from that guidance:
+    the block comes back with ``guided`` and ``apply`` on, and :func:`estimate` gives the guided year."""
     periods = list(base.get("periods") or [])
     if not periods:
         return {}
@@ -202,10 +209,18 @@ def current_year_block(
         )
         block["apply"] = False
     elif not this:
-        block["reason"] = (
-            f"No quarter of FY{fy} is reported in Stage 3 yet: the year is set by the annual drivers."
-        )
-        block["apply"] = False
+        g = _guidance(guidance or [], f"FY{fy}")
+        if g is not None and g.get("mid") is not None:
+            block["guided"] = True
+            block["reason"] = (
+                f"No quarter of FY{fy} is reported in Stage 3 yet: the year is set from the company's "
+                f"FY{fy} revenue guidance {_rng(g)} ({g['source']})."
+            )
+        else:
+            block["reason"] = (
+                f"No quarter of FY{fy} is reported in Stage 3 yet: the year is set by the annual drivers."
+            )
+            block["apply"] = False
     elif done != list(range(1, len(done) + 1)):
         block["reason"] = (
             f"FY{fy} quarters reported out of sequence ({', '.join(sorted(this))}): year-to-date cannot be "
@@ -284,8 +299,10 @@ def estimate(
     """The current year for one case: {total, ytd, remaining {quarter: value}, methods {quarter: text},
     method}. None when the block is off; ``total`` None with a ``reason`` when a remaining quarter has no
     basis (no guidance and last year's quarter not reported): nothing is guessed."""
-    if not block or not block.get("apply") or not block.get("quarters"):
+    if not block or not block.get("apply"):
         return None
+    if not block.get("quarters"):
+        return _guided_year(block, guidance, case) if block.get("guided") else None
     fy = int(str(block["fy"])[2:6])
     reported = {k: float(v) for k, v in block["quarters"].items()}
     prior = {k: float(v) for k, v in (block.get("prior") or {}).items()}
@@ -360,6 +377,42 @@ def estimate(
             f"{block['fy']}E = {span} reported {ytd:,.0f}"
             + (f" + {', '.join(remaining)} {sum(out_rem.values()):,.0f} ({how})" if remaining else "")
         ),
+    }
+
+
+def _guided_year(
+    block: dict[str, Any], guidance: list[dict[str, Any]] | None, case: str
+) -> dict[str, Any] | None:
+    """A year with no reported quarter, from the company's full-year revenue guidance: base = the midpoint,
+    upside / downside = the top / bottom of the range, the quarters split like last year's. None when the
+    guidance is no longer among the accepted rows: nothing is guessed in its place."""
+    fy = int(str(block["fy"])[2:6])
+    g = _guidance(guidance or [], f"FY{fy}")
+    pick = {"base": "mid", "upside": "high", "downside": "low"}.get(case, "mid")
+    if g is None or g.get(pick) is None:
+        return None
+    total = float(g[pick])
+    prior = {k: float(v) for k, v in (block.get("prior") or {}).items()}
+    labels = [qlabel(q, fy) for q in range(1, 5)]
+    weights = [prior.get(qlabel(q, fy - 1)) for q in range(1, 5)]
+    remaining: dict[str, float] = {}
+    tot_w = sum(float(w or 0.0) for w in weights)
+    if all(w is not None for w in weights) and tot_w:
+        remaining = {
+            q: round(total * float(w or 0.0) / tot_w, 4) for q, w in zip(labels, weights, strict=True)
+        }
+    where = {"base": "the midpoint", "upside": "the top of the range", "downside": "the bottom of the range"}
+    how = f"company guidance {_rng(g)} ({g['source']}), {where.get(case, 'the midpoint')}"
+    return {
+        "fy": block["fy"],
+        "period": block.get("period"),
+        "ytd": 0.0,
+        "done": 0,
+        "reported": {},
+        "remaining": remaining,
+        "methods": {q: f"FY{fy} {how}, split like FY{fy - 1}'s quarters" for q in remaining},
+        "total": round(total, 4),
+        "method": f"{block['fy']}E = {how}; no quarter of the year is reported yet",
     }
 
 

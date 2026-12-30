@@ -352,13 +352,37 @@ def _current_year(
 ) -> list[Proposal]:
     """``schedules.current_year`` when Stage 3 has quarters of the first forecast year (and the block differs
     from the accepted one); otherwise a note saying why the year is left to the annual drivers."""
-    block = quarters.current_year_block(facts, base, table.fy_ends)
+    guidance = current.get("guidance_track") or []
+    block = quarters.current_year_block(facts, base, table.fy_ends, guidance)
     if not block:
         return []
+    have = (current.get("schedules") or {}).get("current_year") or {}
     if not block.get("quarters"):
         notes.append(str(block.get("reason") or ""))
-        return []
-    have = (current.get("schedules") or {}).get("current_year") or {}
+        if not block.get("guided") or (have.get("guided") and have.get("prior") == block["prior"]):
+            return []
+        # no quarter reported yet, but the company guided the year (accepted guidance): the year is the
+        # guidance, not last year's growth rate carried on
+        if have and "apply" in have:
+            block["apply"] = bool(have["apply"])
+        est = quarters.estimate(block, guidance, "base") or {}
+        return [
+            Proposal(
+                agent_id=ForecastAgent.agent_id,
+                target_path="schedules.current_year",
+                proposed_value=block,
+                rationale=(
+                    f"{block['fy']} has no reported quarter yet, and the company has guided it. The model "
+                    f"sets {block['period']} revenue from the accepted guidance: "
+                    f"{str(est.get('method') or block.get('reason') or '').rstrip('.')}. Upside and downside "
+                    "take the top and bottom of the range. Switch it off on the driver page to leave the "
+                    "year to the annual drivers."
+                ),
+                evidence=evidence[:1],
+                claim_type=ClaimType.GUIDANCE,
+                confidence=0.8,
+            )
+        ]
     if have.get("quarters") == block["quarters"] and have.get("prior") == block["prior"]:
         return []
     if have and "apply" in have:

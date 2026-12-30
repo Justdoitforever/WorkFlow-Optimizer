@@ -13,7 +13,7 @@ from typing import Any
 from erw.agents.base import AgentContext, register
 from erw.domain.models import ClaimType, Evidence, Proposal, StageId
 from erw.engine import gap_audit as gaps
-from erw.engine.statements import already_present
+from erw.engine.statements import already_present, existing_values
 from erw.ingest import share_splits as ss
 from erw.ingest.company_lines import CompanyLine, CompanyStatements, company_statements
 from erw.ingest.model_tags import model_key
@@ -83,7 +83,10 @@ class HistoryAgent:
                 "filled in from another source; run the agent again when EDGAR answers."
             )
             return []
-        current = list((ctx.current_payload or {}).get("facts", []))
+        every = list((ctx.current_payload or {}).get("facts", []))
+        # figures read from an earnings release stand only until the 10-Q or 10-K is filed: the filed
+        # figure is proposed over them (the later fact wins a cell), and differences are flagged below
+        current = _filed_only(every)
         already = {(r.get("line_item"), r.get("period")) for r in current}
         # the same cell in other words (hand-entered "Total assets" / "FY26 end (2026-01-25)") counts too
         present = already_present(current, [_fact_row(f) for f in facts])
@@ -139,6 +142,7 @@ class HistoryAgent:
         proposals += acquisition_proposals(self.agent_id, ctx, client, cik, companyfacts, facts)
         layout_skipped: list[str] = []
         proposals += self._company_proposals(ctx, client, cik, companyfacts, current, layout_skipped)
+        proposals += _superseded(self.agent_id, every, proposals)
         proposals += self._gap_proposals(ctx, companyfacts, current, proposals, layout_skipped)
         checks = balance_check(facts, companyfacts=companyfacts)
         if checks:
@@ -409,6 +413,78 @@ def _share_basis_proposals(
             )
         )
     return out
+
+
+def _filed_only(facts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The run's facts without those read from an earnings release (see ``erw.ingest.release_tables``)."""
+    from erw.ingest.release_tables import MARK
+
+    return [r for r in facts if MARK not in str(r.get("source") or "")]
+
+
+def _superseded(agent_id: str, every: list[dict[str, Any]], proposals: list[Proposal]) -> list[Proposal]:
+    """One flag when filed figures proposed in this run differ from the earnings-release figures the run
+    holds for the same cells (the release was unaudited; a reclassification or a correction shows here)."""
+    from erw.ingest.release_tables import MARK
+
+    release = [
+        r for r in every if MARK in str(r.get("source") or "") and r.get("status", "approved") != "rejected"
+    ]
+    if not release:
+        return []
+    new = [
+        r
+        for p in proposals
+        if p.target_path == "facts[]" and isinstance(p.proposed_value, list)
+        for r in p.proposed_value
+        if isinstance(r, dict)
+    ]
+    if not new:
+        return []
+    diffs: list[tuple[dict[str, Any], float]] = []
+    same = 0
+    for row, old in zip(new, existing_values(release, new), strict=True):
+        if old is None or not isinstance(row.get("value"), (int, float)):
+            continue
+        was, now = float(old[0]), float(row["value"])
+        tol = 0.6 if row.get("unit") in ("USD", "shares") else 0.006
+        if abs(was - now) > max(tol, 0.0005 * abs(now)):
+            diffs.append((row, was))
+        else:
+            same += 1
+    if not diffs and not same:
+        return []
+    if not diffs:
+        return []  # the filing confirms the release: nothing to look at
+    worst = max(abs(float(r["value"]) - was) / max(abs(was), 1e-9) for r, was in diffs)
+    shown = "; ".join(
+        f"{r.get('line_label') or r['line_item']} {r['period']}: release {was:,.2f}, "
+        f"filed {float(r['value']):,.2f}"
+        for r, was in diffs[:8]
+    )
+    return [
+        Proposal(
+            agent_id=agent_id,
+            target_path="flags[]",
+            proposed_value={
+                "title": (
+                    f"{len(diffs)} filed figure(s) differ from the earnings release they replace "
+                    f"({same} agree): {shown}{' ...' if len(diffs) > 8 else ''}"
+                ),
+                "severity": "medium" if worst > 0.01 else "low",
+                "status": "open",
+                "source": str(diffs[0][0].get("source") or "").split(";")[0],
+            },
+            rationale=(
+                "The run held these periods from the earnings release (unaudited). The 10-Q or 10-K now "
+                "gives them; accepting the filed facts replaces the release figures. Differences are a "
+                "reclassification, a rounding or a correction between the release and the filing."
+            ),
+            evidence=_row_evidence([r for r, _w in diffs]),
+            claim_type=ClaimType.REPORTED_FACT,
+            confidence=0.85,
+        )
+    ]
 
 
 def _row_evidence(rows: list[dict[str, Any]], limit: int = 12) -> list[Evidence]:

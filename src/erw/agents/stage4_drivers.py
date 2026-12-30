@@ -684,7 +684,7 @@ class DriverTreeAgent:
         gross = base.get("gross_profit") is not None
         # the current year from reported quarters + accepted guidance (what an anchored build starts from)
         block = (current.get("schedules") or {}).get("current_year") or quarters.current_year_block(
-            facts, base, t.fy_ends
+            facts, base, t.fy_ends, current.get("guidance_track") or []
         )
         est = {
             c: e

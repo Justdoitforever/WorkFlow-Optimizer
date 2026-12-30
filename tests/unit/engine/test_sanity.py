@@ -248,6 +248,60 @@ def test_street_not_loaded_is_reported_not_guessed():
     assert any(u["id"] == "street.revenue.2026" and "not loaded" in u["reason"] for u in r.unavailable)
 
 
+# ------------------------------------------------------------------ against the company's own guidance
+def guide(metric: str, year: int, low: float, high: float, basis: str = "", **kw: Any) -> dict[str, Any]:
+    unit = "pct" if "margin" in metric else ("usd" if metric == "eps" else "usd_m")
+    return {
+        "metric": metric,
+        "basis": basis,
+        "period": f"FY{year}",
+        "value": (low + high) / 2,
+        "low": low,
+        "high": high,
+        "unit": unit,
+        "report_date": "2026-01-28",
+        "doc_title": "Earnings release filed 2026-01-28",
+        **kw,
+    }
+
+
+def test_a_base_case_outside_the_companys_own_guidance_range_is_flagged():
+    fc = forecast(
+        guidance_track=[guide("revenue", 2026, 1100.0, 1120.0), guide("eps", 2026, 1.30, 1.40, "gaap")]
+    )
+    r = sanity.review(fc)
+    rev = r.flag("guidance.revenue.2026")
+    assert rev is not None and rev.direction == "below" and rev.group == sanity.GUIDANCE
+    assert "$1,080M" in rev.text and "$1,100M to $1,120M" in rev.benchmark
+    assert "Earnings release filed 2026-01-28" in rev.benchmark and (rev.low, rev.high) == (1100.0, 1120.0)
+    eps = r.flag("guidance.eps_gaap.2026")
+    assert eps is not None and eps.direction == "above" and "GAAP" in eps.benchmark
+    assert sanity.GROUPS[rev.group] == "Against the company's own guidance"
+
+
+def test_a_base_case_inside_the_range_or_an_unguided_line_raises_nothing():
+    inside = forecast(guidance_track=[guide("revenue", 2026, 1070.0, 1090.0)])
+    assert not [f for f in sanity.review(inside).flags if f.group == sanity.GUIDANCE]
+    assert not [f for f in sanity.review(forecast()).flags if f.group == sanity.GUIDANCE]
+    # non-GAAP EPS guidance is never set against the GAAP line, nor guidance without a basis against either
+    other = forecast(guidance_track=[guide("eps", 2026, 3.0, 3.1, "non_gaap"), guide("eps", 2026, 3.0, 3.1)])
+    assert not [f for f in sanity.review(other).flags if f.group == sanity.GUIDANCE]
+
+
+def test_the_latest_guidance_is_the_one_checked_and_a_point_gets_some_room():
+    old = guide("revenue", 2026, 1200.0, 1220.0, report_date="2025-10-28")
+    new = guide("revenue", 2026, 1070.0, 1090.0)
+    assert not [
+        f for f in sanity.review(forecast(guidance_track=[old, new])).flags if f.group == sanity.GUIDANCE
+    ]
+    point = guide("revenue", 2026, 1090.0, 1090.0)  # 1,080 is within 2% of a single guided figure
+    assert not [
+        f for f in sanity.review(forecast(guidance_track=[point])).flags if f.group == sanity.GUIDANCE
+    ]
+    far = guide("revenue", 2026, 1200.0, 1200.0)
+    assert sanity.review(forecast(guidance_track=[far])).flag("guidance.revenue.2026") is not None
+
+
 # ------------------------------------------------------------------------------------ valuation
 def valuation(**over: Any) -> dict[str, Any]:
     v: dict[str, Any] = {

@@ -46,7 +46,7 @@
         {"key": "kpi.efficiency_ratio", "label": "Efficiency ratio", "wordings": ["efficiency ratio", "overhead ratio", "cost/income ratio", "cost to income ratio"], "unit": "pct", "kind": "rate"},
         {"key": "kpi.rote", "label": "Return on tangible equity", "wordings": ["rote", "rotce", "return on tangible common equity", "return on tangible equity"], "unit": "pct", "kind": "rate"},
         {"key": "fin.book_value_per_share", "label": "Tangible book value per share", "wordings": ["tangible book value per share", "tbvps", "book value per share", "bvps"], "unit": "usd", "kind": "stock"},
-        {"key": "kpi.aum", "label": "Assets under management", "wordings": ["aum", "assets under management", "client assets", "aum (bn)"], "unit": "usd_m", "kind": "stock"}
+        {"key": "kpi.aum", "label": "Assets under management", "wordings": ["aum", "assets under management", "aum (bn)"], "unit": "usd_m", "kind": "stock"}
       ],
       "pack": {
         "name": "Banks",
@@ -154,8 +154,8 @@
       "sic": ["1311", "1321", "1381", "1382", "1389", "2911", "2990", "4922", "4923", "5171", "5172"],
       "segment_words": ["upstream", "downstream", "exploration", "production", "refining", "crude oil", "natural gas", "lng", "midstream", "pipelines", "energy products", "chemical products", "drilling"],
       "measures": [
-        {"key": "kpi.production", "label": "Production", "wordings": ["production", "total production", "net production", "upstream production", "liquids production", "oil production", "gas production", "boe/d", "mboe/d", "kboe/d", "production (mboe/d)", "production (kboe/d)"], "unit": "count", "kind": "flow"},
-        {"key": "kpi.realized_price", "label": "Realized price", "wordings": ["realized price", "realized prices", "realized oil price", "realized gas price", "realized liquids price", "average realized price", "realized price per boe"], "unit": "usd", "kind": "rate"},
+        {"key": "kpi.production", "label": "Production", "wordings": ["production", "total production", "net production", "upstream production", "liquids production", "oil production", "gas production", "boe/d", "mboe/d", "kboe/d", "production (mboe/d)", "production (kboe/d)", "crude oil equivalent volumes", "total crude oil equivalent volumes", "total production volumes"], "unit": "count", "kind": "flow"},
+        {"key": "kpi.realized_price", "label": "Realized price", "wordings": ["realized price", "realized prices", "realized oil price", "realized gas price", "realized liquids price", "average realized price", "realized price per boe", "average crude oil and condensate prices", "average crude oil and condensate price", "average crude oil price"], "unit": "usd", "kind": "rate"},
         {"key": "kpi.reserves", "label": "Proved reserves", "wordings": ["proved reserves", "reserves", "1p reserves", "reserve life"], "unit": "count", "kind": "stock"},
         {"key": "kpi.lifting_cost", "label": "Lifting / unit cost", "wordings": ["lifting cost", "lifting costs", "lease operating expense", "loe", "unit cost", "cash cost per boe", "opex per boe"], "unit": "usd", "kind": "rate"},
         {"key": "kpi.refining_throughput", "label": "Refining throughput", "wordings": ["refinery throughput", "refining throughput", "throughput", "crude runs"], "unit": "count", "kind": "flow"},
@@ -428,7 +428,7 @@
         {"key": "kpi.rpm", "label": "Revenue passenger miles", "wordings": ["revenue passenger miles", "rpms", "passenger traffic"], "unit": "count", "kind": "flow"},
         {"key": "kpi.load_factor", "label": "Load factor", "wordings": ["load factor", "passenger load factor", "consolidated load factor"], "unit": "pct", "kind": "rate"},
         {"key": "kpi.rasm", "label": "Revenue per available seat mile", "wordings": ["rasm", "trasm", "prasm", "total revenue per asm", "passenger revenue per asm", "unit revenue"], "unit": "usd", "kind": "rate"},
-        {"key": "kpi.casm_ex_fuel", "label": "Cost per available seat mile ex fuel", "wordings": ["casm-ex", "casm ex", "casm ex fuel", "casm-ex fuel", "cost per asm excluding fuel", "non-fuel unit cost", "casm"], "unit": "usd", "kind": "rate"},
+        {"key": "kpi.casm_ex_fuel", "label": "Cost per available seat mile ex fuel", "wordings": ["casm-ex", "casm ex", "casm ex fuel", "casm-ex fuel", "cost per asm excluding fuel", "non-fuel unit cost", "non-fuel casm"], "unit": "usd", "kind": "rate"},
         {"key": "kpi.passenger_yield", "label": "Passenger yield", "wordings": ["passenger yield", "yield per passenger mile", "passenger mile yield"], "unit": "usd", "kind": "rate"},
         {"key": "kpi.fuel_price_per_gallon", "label": "Fuel price per gallon", "wordings": ["fuel price per gallon", "average fuel price per gallon", "economic fuel price per gallon", "fuel cost per gallon"], "unit": "usd", "kind": "rate"}
       ],

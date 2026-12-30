@@ -10,6 +10,7 @@ from erw.agents import (  # noqa: F401  (register agents)
     doc_agents,
     doc_agents_flow,
     industry_fit_agent,
+    release_agents,
     stage1_brief,
     stage2_business,
     stage2_data,
