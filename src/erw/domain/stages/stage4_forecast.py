@@ -95,11 +95,12 @@ class ForecastStage(StageSpec):
         from erw.ingest.share_splits import STEP_4, base_mismatch
 
         history = inherited.get(StageId.HISTORY.key) or {}
+        issues = []
         if history.get("facts") and not model.assumptions and not model.statements:
             # nothing failed because there was nothing to check: Stage 5 then had nothing to value
-            return ["no forecast: the approved history has figures but this stage has no assumptions"]
+            issues.append("no forecast: the approved history has figures but this stage has no assumptions")
         why = base_mismatch(history, (model.schedules or {}).get("base") or {})
-        return [f"{why} {STEP_4}"] if why else []
+        return [*issues, f"{why} {STEP_4}"] if why else issues
 
     checks = (
         RuleCheck("The base year is on the history's share basis", ("share basis",)),

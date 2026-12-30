@@ -223,19 +223,19 @@ def default_value(driver: str, base: dict[str, Any], rates: dict[str, Any]) -> t
 def _buyback_share(
     hist: dict[str, Any], rates: dict[str, Any], base: dict[str, Any], lo: float, hi: float, key: str
 ) -> tuple[float, str]:
-    """Buybacks as a share of net income, no more than earnings or free cash flow can pay after the
-    dividend. A company that paid out more than it earned did so from its cash or by borrowing; held for
-    five years with no new debt in the defaults, that drives cash below zero."""
+    """Buybacks as a share of net income, no more than free cash flow can pay after the dividend (net
+    income where the filings give no free cash flow). A company that paid out more did so from its cash or
+    by borrowing; held for five years with no new debt in the defaults, that drives cash below zero."""
     raw, method = latest.level(hist, key)
     v = _clip(raw, lo, hi)
     if v != raw:
         method += f", capped to {lo:g}..{hi:g}"
     dividend, _ = default_value("dividend_pct", base, rates)
     fcf = (rates.get("fcf_to_ni") or {}).get("avg3")
-    source = max(1.0, fcf if fcf is not None else 1.0)
+    source = fcf if fcf is not None else 1.0
     room = max(source - dividend, 0.0)
     if v > room:
-        paid = "free cash flow" if source > 1.0 else "net income"
+        paid = f"free cash flow ({fcf:.0%} of net income)" if fcf is not None else "net income"
         method += (
             f" was {v:.0%}, held at {room:.0%}: with dividends of {dividend:.0%} more than that is above "
             f"{paid} and would have to be borrowed"

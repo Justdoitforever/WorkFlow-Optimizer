@@ -182,9 +182,13 @@ def _buyback(facts: list[dict[str, Any]]) -> tuple[float, str, float]:
     return first("buyback_pct"), rows["buyback_pct"]["method"], first("dividend_pct")
 
 
-def test_default_buybacks_stop_at_what_earnings_or_free_cash_flow_pay() -> None:
+def test_default_buybacks_stop_at_what_free_cash_flow_pays() -> None:
     v, method, div = _buyback(_payer(120.0, 150.0))  # net income is about 140
-    assert v + div == pytest.approx(1.0, abs=1e-3) and "would have to be borrowed" in method
+    # earnings would cover more, but after capex the cash is not there
+    assert 0.5 < v + div < 1.0 and "free cash flow (" in method and "would have to be borrowed" in method
     v, method, div = _buyback(_payer(120.0, 300.0))  # cash flow well above earnings: the history stands
     assert v + div > 1.2 and "held at" not in method
     assert "held at" not in _buyback(_payer(20.0, 150.0))[1]
+    no_capex = [f for f in _payer(120.0, 150.0) if f["line_item"] != "capex"]
+    v, method, div = _buyback(no_capex)  # free cash flow not known: net income is the limit
+    assert v + div == pytest.approx(1.0, abs=1e-3) and "above net income" in method

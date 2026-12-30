@@ -321,7 +321,14 @@ def calendar(companyfacts: dict[str, Any], years: int = 4, quarters: int = 4) ->
         years_of = [f for f in _chosen(cands, key, label, kind, unit, cik) if f.period_type == "FY"]
         ends.append([f.end for f in years_of])
         # twelve months ending on a quarter (some 10-Qs give them) are not a fiscal year
-        latest = max([latest, *[f.end for f in years_of if f.form.startswith("10-K")]])
+        # (read from every filing of the figure: a year refiled in a later 10-Q was still an annual report's)
+        annual = {
+            str(r.get("end"))
+            for _, rows in cands
+            for r in rows
+            if str(r.get("form", "")).startswith("10-K") and (_period(r, kind) or ("", ""))[0] == "FY"
+        }
+        latest = max([latest, *[f.end for f in years_of if f.end in annual]])
     for fy in ends:
         fy = [e for e in fy if not latest or e <= latest]
         if fy and (not latest or _days(fy[-1], latest) < STALE_DAYS):

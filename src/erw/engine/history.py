@@ -277,8 +277,8 @@ def base_rates(t: HistoryTable) -> dict[str, dict[str, Any]]:
         if ni and ni > 0:
             put("dividend_pct", end, (div or 0.0) / ni if div is not None or bb is not None else None)
             put("buyback_pct", end, (bb or 0.0) / ni if div is not None or bb is not None else None)
-            cfo = t.flow("cfo", end)
-            put("fcf_to_ni", end, (cfo - (t.flow("capex", end) or 0.0)) / ni if cfo is not None else None)
+            cfo, spent = t.flow("cfo", end), t.flow("capex", end)
+            put("fcf_to_ni", end, (cfo - spent) / ni if cfo is not None and spent is not None else None)
         nwc = _nwc(t, end)
         put("nwc_pct", end, _ratio(nwc, rev) if nwc is not None else None)
         cogs = _cogs(t, end)
