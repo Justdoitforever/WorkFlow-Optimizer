@@ -303,7 +303,7 @@ def test_without_the_companys_own_revenue_size_is_not_checked_and_the_note_says_
 
 
 def test_stored_peer_rows_are_marked_again_without_another_fetch():
-    stored = [FETCHED["AAA"], FETCHED["HUGE"]]
+    stored = [{**FETCHED[t], "basis_checked": True} for t in ("AAA", "HUGE")]
     ctx = s5_ctx([peer("AAA"), peer("HUGE")], 1000.0)
 
     def no_fetch(ticker: str) -> None:

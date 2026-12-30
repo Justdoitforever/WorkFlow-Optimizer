@@ -95,6 +95,7 @@ class Split:
 class SplitReport:
     splits: list[Split] = field(default_factory=list)  # confirmed, oldest first
     unclear: list[str] = field(default_factory=list)  # sentences: seen, not confirmed, nothing changed
+    open: list[str] = field(default_factory=list)  # the date each unclear change was first seen
 
     def as_dict(self) -> dict[str, Any]:
         return {"splits": [s.as_dict() for s in self.splits], "unclear": list(self.unclear)}
@@ -266,6 +267,7 @@ def detect(cf: dict[str, Any] | None, price_splits: list[tuple[str, float]] | No
             s.last_old <= o.old_filed < s.switch or _near(s.factor, o.factor, 0.01) for s in report.splits
         ):
             continue
+        report.open.append(o.new_filed)
         report.unclear.append(
             f"{o.concept} for the period ending {o.period[1]} was {o.old:,.0f} in the filing of "
             f"{o.old_filed} and {o.new:,.0f} in the filing of {o.new_filed} ({o.factor:.4g}x), with no "
@@ -283,6 +285,7 @@ def detect(cf: dict[str, Any] | None, price_splits: list[tuple[str, float]] | No
                 (str(r["filed"]) for c in SHARE_CONCEPTS for r in _rows(cf, c, SHARE_UNIT)), default=""
             )
             if first_filed and date > first_filed and not any(date in u for u in report.unclear):
+                report.open.append(date)
                 report.unclear.append(
                     f"The price source lists a {describe(factor)} on {date}, but no filing confirms it "
                     "(no restated share count and no split-ratio fact). A price source alone is not "
@@ -327,6 +330,11 @@ def _window(s: Split, date: str) -> bool:
     filing on the old basis and the first on the new one (with a few days of slack either side: a filing
     made just before the effective date may already be restated)."""
     return (not s.last_old or date >= _shift(s.last_old, -10)) and date <= _shift(s.switch, 10)
+
+
+def dated(splits: list[Split], date: str) -> bool:
+    """Whether a split the price source dates ``date`` is one the filings confirm."""
+    return any(_window(s, date) for s in splits)
 
 
 def _shift(iso: str, days: int) -> str:
@@ -403,6 +411,7 @@ def _tagged_only(
                 )
             )
             continue
+        report.open.append(first)
         out.append(
             f"The filing of {first} tags a stock split ratio of {ratio:g} (us-gaap:{RATIO_CONCEPT}), but no "
             "later filing restates an earlier share count yet, so which figures are on the old basis "

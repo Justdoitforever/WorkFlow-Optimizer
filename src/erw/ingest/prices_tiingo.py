@@ -91,8 +91,12 @@ def _urllib_fetch(url: str, token: str) -> bytes:
 
 
 def parse(body: bytes) -> list[Row]:
-    """Rows oldest first. A row whose split factor cannot be read makes the whole series unusable: prices
-    before it would be on an unknown share basis."""
+    return parse_all(body)[0]
+
+
+def parse_all(body: bytes) -> tuple[list[Row], list[tuple[str, float]]]:
+    """(rows, splits as (date, new shares per old share)), oldest first. A row whose split factor cannot be
+    read makes the whole series unusable: prices before it would be on an unknown share basis."""
     try:
         data = json.loads(body)
     except ValueError:
@@ -115,7 +119,7 @@ def parse(body: bytes) -> list[Row]:
     for day, close, adj, split in sorted(raw, reverse=True):
         out.append((day, round(close / later, 4), round(adj, 4)))
         later *= split
-    return out[::-1]
+    return out[::-1], sorted((day, split) for day, _, _, split in raw if split != 1)
 
 
 def daily(
@@ -149,7 +153,8 @@ def daily(
         today = date.fromtimestamp(now)
         start = (today - timedelta(days=RANGE_DAYS["5y"])).isoformat()
         try:
-            rows = parse((fetch or _urllib_fetch)(URL.format(t=urllib.parse.quote(t), start=start), token))
+            url = URL.format(t=urllib.parse.quote(t), start=start)
+            rows, found = parse_all((fetch or _urllib_fetch)(url, token))
             if not rows:
                 raise TiingoError("it has no prices for the ticker")
             if rows[-1][0] < (today - timedelta(days=STALE_DAYS)).isoformat():
@@ -159,10 +164,28 @@ def daily(
             raise
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps({"fetched": now, "rows": rows}), encoding="utf-8")
+            path.write_text(json.dumps({"fetched": now, "rows": rows, "splits": found}), encoding="utf-8")
         except OSError:
             pass  # not cached: asked again next time
         return rows
+
+
+def splits(
+    ticker: str, cache_dir: Path | None = None, fetch: Fetcher | None = None
+) -> list[tuple[str, float]]:
+    """Splits in the last five years, (date, new shares per old share), from the prices already fetched.
+    Raises :class:`TiingoError` when it has none for the ticker; [] also when the cached answer is from
+    before splits were kept."""
+    if cache_dir is None:
+        from erw.config import settings
+
+        cache_dir = Path(settings().cache_dir)
+    daily(ticker, cache_dir, fetch)
+    try:
+        hit = json.loads((cache_dir / "prices" / f"tiingo_{symbol(ticker)}.json").read_text(encoding="utf-8"))
+        return [(str(d), float(f)) for d, f in hit.get("splits") or []]
+    except (OSError, ValueError, TypeError):
+        return []
 
 
 def points(rows: list[Row], rng: str, interval: str, adjusted: bool) -> list[tuple[str, float]]:
@@ -217,5 +240,6 @@ __all__ = [
     "history",
     "parse",
     "points",
+    "splits",
     "weekly",
 ]

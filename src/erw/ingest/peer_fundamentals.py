@@ -9,6 +9,10 @@ Works for any SEC filer with XBRL annual reports:
   currency they report. Ratios (growth, margins, ROE) are currency-free; amounts are in the reporting
   currency, which every row states.
 
+Share counts and EPS are put on today's share basis when a filing confirms a split since they were filed
+(``erw.ingest.share_splits``, the detection the subject company uses). A change that is seen but not
+confirmed leaves them as filed, and ``basis_unclear`` says so: no price multiple is computed on them.
+
 ``fundamentals`` returns the latest fiscal year (the row Stage 5's comps table reads) plus ``history``,
 one row per fiscal year, and ``coverage``, a plain sentence on what was found.
 """
@@ -17,6 +21,8 @@ from __future__ import annotations
 
 from datetime import date
 from typing import Any
+
+from erw.ingest import share_splits
 
 ANNUAL = ("10-K", "10-K/A", "20-F", "20-F/A", "40-F", "40-F/A")
 M = 1e6
@@ -144,9 +150,13 @@ def _fy(end: str) -> str:
     return f"FY{end[:4]}"
 
 
-def fundamentals(cf: dict[str, Any], ticker: str = "") -> dict[str, Any] | None:
+def fundamentals(
+    cf: dict[str, Any], ticker: str = "", price_splits: list[tuple[str, float]] | None = None
+) -> dict[str, Any] | None:
     """The latest fiscal year's figures and ratios, with ``history`` and ``coverage``. None when the
-    company facts hold no annual revenue (not a filer of annual financial statements)."""
+    company facts hold no annual revenue (not a filer of annual financial statements).
+
+    ``price_splits``: (ISO date, new shares per old share) from the price source, a second witness only."""
     rev = _annual(cf, "revenue", FLOWS["revenue"], True)
     if not rev:
         return None
@@ -159,10 +169,15 @@ def fundamentals(cf: dict[str, Any], ticker: str = "") -> dict[str, Any] | None:
     flows = {k: _annual(cf, k, t, True, currency) for k, t in FLOWS.items() if k != "revenue"}
     flows["revenue"] = rev
     stocks = {k: _annual(cf, k, t, False, currency) for k, t in STOCKS.items()}
+    report = share_splits.detect(cf, price_splits)
+
+    def restated(k: str, v: tuple[float, dict[str, Any]]) -> float:
+        by = share_splits.factor_at(report.splits, str(v[1].get("filed") or ""))
+        return v[0] * by if k in COUNTS else v[0] / by if k in PER_SHARE else v[0]
 
     def f(k: str, e: str | None, scale: float = M) -> float | None:
         v = flows[k].get(e or "")
-        return v[0] / scale if v else None
+        return restated(k, v) / scale if v else None
 
     def s(k: str, e: str | None) -> float | None:
         v = stocks[k].get(e or "")
@@ -209,6 +224,9 @@ def fundamentals(cf: dict[str, Any], ticker: str = "") -> dict[str, Any] | None:
 
     history = [year(e, ends[i - 1] if i else None) for i, e in enumerate(ends)]
     last = history[-1]
+    shares, cover_filed = _shares(cf)
+    used = [str(flows[k][end][1].get("filed") or "") for k in ("eps", "diluted_shares") if end in flows[k]]
+    basis_note, basis_unclear = _basis(report, price_splits, used, cover_filed)
     form, taxonomy = str(fact.get("form") or ""), str(fact.get("_tax") or "us-gaap")
     have = [name for name, keys in GROUPS if any(last.get(k) is not None for k in keys)]
     missing = [name for name, keys in GROUPS if not any(last.get(k) is not None for k in keys)]
@@ -230,20 +248,54 @@ def fundamentals(cf: dict[str, Any], ticker: str = "") -> dict[str, Any] | None:
         history=history,
         source=f"SEC XBRL {form} filed {fact.get('filed')} (FY ending {end})",
         accn=fact.get("accn", ""),
-        shares=_shares(cf),  # cover-page shares outstanding (millions); None with several share classes
+        # cover-page shares outstanding (millions), today's basis; None with several share classes
+        shares=shares * share_splits.factor_at(report.splits, cover_filed) if shares else None,
     )
+    if basis_note:
+        out["basis_note"] = basis_note
+    if basis_unclear:
+        out["basis_unclear"] = basis_unclear
     return out
 
 
-def _shares(cf: dict[str, Any]) -> float | None:
-    """Latest shares outstanding (millions) from the filing cover page."""
+def _basis(
+    report: share_splits.SplitReport,
+    price_splits: list[tuple[str, float]] | None,
+    used: list[str],
+    cover_filed: str,
+) -> tuple[str, str]:
+    """(what was restated, why the latest year's share figures may not be on today's basis). ``used``: the
+    filing dates of the EPS and share count in the row. A change older than all of them is already in them."""
+    dates = [d for d in (*used, cover_filed) if d]
+    if not dates:
+        return "", ""
+    oldest = min(dates)
+    applied = [s for s in report.splits if s.switch > oldest]
+    note = "; ".join(
+        f"shares and EPS filed before {s.switch} restated for a {share_splits.describe(s.factor)}"
+        for s in applied
+    )
+    seen = [d for d in report.open if d >= oldest]
+    # a split the price source dates after these filings that no filing confirms: the price is on the new
+    # basis and the figures are not (the filings may simply not be out yet, or not be in US GAAP)
+    seen += [d for d, _ in price_splits or [] if d > oldest and not share_splits.dated(report.splits, d)]
+    unclear = (
+        f"a stock split may have changed the share basis around {max(seen)}, and no filing confirms how"
+        if seen
+        else ""
+    )
+    return note, unclear
+
+
+def _shares(cf: dict[str, Any]) -> tuple[float | None, str]:
+    """(latest shares outstanding in millions, date filed) from the filing cover page, as filed."""
     facts = (cf.get("facts") or {}).get("dei") or {}
     rows = ((facts.get("EntityCommonStockSharesOutstanding") or {}).get("units") or {}).get("shares") or []
     rows = [r for r in rows if r.get("val") and r.get("end")]
     if not rows:
-        return None
+        return None, ""
     r = max(rows, key=lambda x: (x.get("end", ""), x.get("filed", "")))
-    return float(r["val"]) / M
+    return float(r["val"]) / M, str(r.get("filed") or "")
 
 
 def with_trailing_multiples(

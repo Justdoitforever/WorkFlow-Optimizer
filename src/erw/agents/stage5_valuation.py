@@ -741,6 +741,15 @@ def sec_peer(ticker: str) -> dict[str, Any] | None:
         return None
 
 
+def _basis_moved(row: dict[str, Any], fetch_peer: PeerFetcher) -> bool:
+    """Whether the filings now show a change of share basis that the stored peer row does not have. A peer
+    that cannot be read again keeps its row."""
+    if row.get("basis_checked"):
+        return False
+    fresh = fetch_peer(str(row.get("ticker") or "").upper()) or {}
+    return any(fresh.get(k) and fresh[k] != row.get(k) for k in ("basis_note", "basis_unclear"))
+
+
 def peer_proposals(
     ctx: AgentContext, inputs: dict[str, Any], fetch_peer: PeerFetcher | None
 ) -> list[Proposal]:
@@ -802,7 +811,10 @@ def peer_proposals(
     current = inputs.get("peer_set") or []
     have = {str(p.get("ticker")).upper(): p.get("fy_end") for p in current}
     # rows saved before trailing multiples existed have no "priced" mark: fetch them once more
-    if set(have) == set(tickers) and all(have.values()) and all("priced" in p for p in current):
+    same = set(have) == set(tickers) and all(have.values()) and all("priced" in p for p in current)
+    # rows saved before peers' splits were read: fetched again when a filing shows one since (their share
+    # count, EPS and price multiples are then on two bases)
+    if same and not any(_basis_moved(p, fetch_peer) for p in current):
         again = marked(current)
         if again == current:
             return []
@@ -831,6 +843,10 @@ def peer_proposals(
         return []
     rows = marked(rows)
     say(rows)
+    for key, lead in (("basis_note", "Peers restated for a stock split"), ("price_note", "Peer multiples")):
+        said = [f"{r['ticker']} ({str(r[key]).rstrip('.')})" for r in rows if r.get(key)]
+        if said:
+            ctx.notes.append(f"{lead}: " + "; ".join(said) + ".")
     return [
         Proposal(
             agent_id=ValuationAgent.agent_id,

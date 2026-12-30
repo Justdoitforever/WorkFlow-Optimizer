@@ -123,7 +123,12 @@ terminal export or the brokers' notes the analyst uploads.
   says "may be": an offering or a merger also moves the count, and the agent then records that the filings
   confirm no split.
 - **Not handled, and said on the page.** Share classes with different economic rights, ADR ratio changes,
-  tracking stocks. Peers' share counts in the comps table are not yet restated.
+  tracking stocks.
+- **Peers too.** A peer's share counts and EPS go through the same detection before any multiple is
+  computed (`erw.ingest.peer_fundamentals`). Tiingo's split list is a second witness: it dates a split the
+  filings show and, for one it lists that no filing confirms, stops the price multiples with the reason. It
+  never restates a figure by itself. A split the filings leave unclear since the figures were filed also
+  stops them; the row keeps its growth and margins.
 - **Found on:** CRWD (4-for-1): the 10-K years stayed on the old basis while the latest quarters were on
   the new one, so diluted EPS and the share count were four times apart inside one history.
 

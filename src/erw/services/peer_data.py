@@ -49,7 +49,7 @@ DATA, NO_DATA, UNRECOGNIZED, AMBIGUOUS = "data", "no_data", "unrecognized", "amb
 NOT_IN_COMPS = "Kept as a named competitor; not used in valuation comps."
 FRESH_SECONDS = 7 * 86400  # a company's file is reloaded in the background after a week
 RETRY_SECONDS = 120  # a failed load is tried again after this long
-RECORD_VERSION = 3  # raise when the figures kept in a company's file change: older files reload
+RECORD_VERSION = 4  # raise when the figures kept in a company's file change: older files reload
 MAX_OPTIONS = 5
 TICKERISH = re.compile(r"[A-Za-z]{1,6}(?:[.\-][A-Za-z]{1,2})?")
 OTC = {"OTC", "OTCBB", "PINK", "NONE", ""}
@@ -419,6 +419,20 @@ def _price(ticker: str) -> dict[str, Any]:
         return {}
 
 
+def _price_splits(ticker: str) -> list[tuple[str, float]]:
+    """The splits the price source lists: a second witness to the filings, never evidence by itself. []
+    when it cannot say (no key, a failure): the filings alone then decide."""
+    from erw.ingest import market_data as md
+    from erw.ingest import prices_tiingo
+
+    if not (ticker and md.prices_enabled() and prices_tiingo.enabled()):
+        return []
+    try:
+        return prices_tiingo.splits(ticker)
+    except Exception:  # noqa: BLE001 - an optional source
+        return []
+
+
 def _market(f: dict[str, Any], ticker: str) -> dict[str, Any]:
     """Last price and trailing multiples (``peer_fundamentals.with_trailing_multiples``), where they can
     be trusted: the statements are in US dollars, the US share is the ordinary share (not an ADR), and
@@ -445,6 +459,8 @@ def _market(f: dict[str, Any], ticker: str) -> dict[str, Any]:
             "Price multiples not computed: a 20-F filer's US share is often an ADR standing for a "
             "different number of ordinary shares."
         )
+    elif f.get("basis_unclear"):
+        out["note"] = f"Price multiples not computed: {f['basis_unclear']}."
     elif not (cover or diluted):
         out["note"] = "Price multiples not computed: no share count in the filings."
     elif cover and diluted and not (0.67 <= cover / diluted <= 1.5):
@@ -478,7 +494,7 @@ def fetch(cik: str, ticker: str = "", client: SecClient | None = None) -> dict[s
         if "HTTP 404" not in str(exc):
             raise
         cf = None
-    f = fundamentals(cf, ticker) if cf else None
+    f = fundamentals(cf, ticker, _price_splits(ticker)) if cf else None
     if f is None:
         rec.update(
             status=NO_DATA,
@@ -515,6 +531,9 @@ def comps_row(rec: dict[str, Any] | None) -> dict[str, Any] | None:
     for k in ("price", "price_date", "price_source", *MARKET_KEYS):
         if market.get(k) is not None:
             row[k] = market[k]
+    if market.get("note") and market.get("price") is not None:
+        row["price_note"] = market["note"]
+    row["basis_checked"] = True  # its share figures and price are on one basis, or it says why not
     row["priced"] = bool(market.get("priced"))  # Stage 5 fetches a row again only when this is missing
     if market.get("price") is not None:
         row["source"] = f"{row.get('source', 'SEC')}; price {market['price_date']} {market['price_source']}"
@@ -645,6 +664,8 @@ def state(peer: dict[str, Any], cache_dir: Path | None = None) -> dict[str, Any]
                 else ""
             )
             note = f" {market['note']}" if market.get("note") and market.get("price") is not None else ""
+            basis = (rec.get("data") or {}).get("basis_note")
+            note += f" {basis[0].upper()}{basis[1:]}." if basis else ""
             return {
                 "status": "loaded",
                 "text": f"Data loaded: {rec.get('message', '')}.{price}{note}",
