@@ -1687,7 +1687,23 @@ def valuation(c: Ctx) -> Writer:
                 ASSUMPTION,
                 c.r(5),
             ).cite("band_", "comps", "sens_target_multiple_x_metric")
-        if isinstance(implied, (int, float)) and dcf:
+        src = pt.get("multiple_source") or {}
+        derived = src.get("kind") == "dcf_implied"
+        if derived:
+            w.say(
+                "That multiple is the one our DCF implies, so this method restates the DCF and is not an "
+                "independent check on it"
+                + ("; the price target is in effect the DCF alone" if pt.get("dcf_only") else ""),
+                ASSUMPTION,
+                c.r(5),
+            )
+        elif src.get("kind") == "unrecorded":
+            w.say("No source is recorded for that multiple", ASSUMPTION, c.r(5))
+        elif src.get("kind") == "analyst":
+            w.say("That multiple is our judgment, with the reasons set out in Stage 5", ASSUMPTION, c.r(5))
+        elif src.get("name"):
+            w.say(f"That multiple comes from {src['name']}", ASSUMPTION, c.r(5))
+        if isinstance(implied, (int, float)) and dcf and not derived:
             w.say(f"Our DCF implies {times(implied)}, a cross-check on the multiple", ASSUMPTION, c.r(5))
         if not dcf:
             for x in pt.get("cross_checks") or []:

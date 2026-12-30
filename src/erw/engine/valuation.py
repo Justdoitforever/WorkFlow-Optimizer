@@ -1313,6 +1313,27 @@ def checks(result: dict[str, Any], inp: dict[str, Any], forecast: dict[str, Any]
                 ov,
             )
         )
+    src = pt.get("multiple_source") or {}
+    ws0 = pt.get("weights") or []
+    in_target = not ws0 or any(w.get("method") == pt["method"] for w in ws0)
+    if src and pt.get("target") is not None and in_target:
+        out.append(
+            _check(
+                "Target multiple comes from a source independent of the DCF",
+                bool(src.get("independent")),
+                f"{pt.get('multiple') or 0:.1f}x: {src.get('name')}"
+                + (f" ({src['text']})" if src.get("text") else "")
+                + ". "
+                + (
+                    ""
+                    if src.get("independent")
+                    else "Independent sources, in order: forward peer multiples from a terminal export, "
+                    "the brokers' target multiples in uploaded notes, the company's own historical range, "
+                    "trailing peer multiples. " + str(pt.get("independence_note") or "")
+                ),
+                ov,
+            )
+        )
     if pt.get("weights"):
         ws = pt["weights"]
         blended = sum(float(w["weight"]) * float(w["value"]) for w in ws)
@@ -1536,6 +1557,11 @@ def price_target_block(
             out["label"] = "EV/NTM revenue"  # software: revenue 12 months forward, against growth
         out["dcf_implied_multiple"] = tg.implied_multiple(dcf_v, forecast, inp, method, vd, horizon)
         out["current_multiple"] = tg.current_multiple(price, forecast, inp, method, vd)
+        src = multiple_source(t, multiple, out["dcf_implied_multiple"])
+        if src:
+            out["multiple_source"] = src
+            if src["kind"] == "dcf_implied":
+                out["label"] = f"{out['label']} (DCF-implied multiple)"
         if method in ("p_b", "p_tbv"):
             s = tg.series(forecast)
             roe = None
@@ -1749,7 +1775,92 @@ def price_target_block(
     if out.get("target") is not None and price:
         out["upside"] = out["target"] / price - 1
         out["price"] = price
+    _independence(out)
     return out
+
+
+# Where a target multiple came from. Everything but "dcf_implied" is evidence from outside the DCF; a
+# DCF-implied multiple is the DCF's own value restated, and "unrecorded" is a multiple nobody has sourced.
+MULTIPLE_SOURCES = {
+    "regression": "peers' forward multiple against growth (regression)",
+    "peer_forward": "forward peer median",
+    "broker": "brokers' target multiples",
+    "own_history": "the company's own historical range (trailing)",
+    "peer_trailing": "trailing peer median",
+    "justified": "justified multiple from the return on book",
+    "dcf_implied": "DCF-implied",
+    "analyst": "analyst's justification",
+    "unrecorded": "no source recorded",
+}
+
+
+def multiple_source(t: dict[str, Any], multiple: float | None, implied: Any = None) -> dict[str, Any]:
+    """``{kind, name, text, independent}`` for the target multiple. ``inputs.target.multiple_source`` (set
+    with the multiple by whoever proposed it) holds only while the multiple is the one it was recorded for:
+    a multiple the analyst then changes is theirs (their written justification), or has no recorded source.
+    A multiple equal to the one the DCF implies is DCF-implied whatever else is recorded as missing."""
+    if multiple is None:
+        return {}
+    raw = t.get("multiple_source")
+    rec: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    rv = _num(rec.get("value"))
+    just = str(t.get("justification") or "").strip()
+    kind, text = "unrecorded", ""
+    if rec.get("kind") in MULTIPLE_SOURCES and rv is not None and abs(rv - multiple) <= 0.051:
+        kind, text = str(rec["kind"]), str(rec.get("text") or "")
+    if kind in ("unrecorded", "dcf_implied") and just:
+        kind, text = "analyst", just
+    elif kind == "unrecorded":
+        iv = _num(implied)
+        if iv and abs(multiple / iv - 1) <= 0.01:
+            kind, text = "dcf_implied", f"equal to the multiple the base-case DCF implies ({iv:.1f}x)"
+        else:
+            text = (
+                "nothing records where this multiple came from: run the agent for a sourced one, or write "
+                "the justification"
+            )
+    return {
+        "kind": kind,
+        "name": MULTIPLE_SOURCES[kind],
+        "text": text,
+        "independent": kind not in ("dcf_implied", "unrecorded"),
+    }
+
+
+def _independence(out: dict[str, Any]) -> None:
+    """How much of the target rests on something other than the DCF: ``independent_weight``, ``dcf_only``
+    and a sentence (``independence_note``). A method priced at a DCF-implied multiple counts as the DCF."""
+    if out.get("target") is None:
+        return
+    method = out.get("method")
+    derived = (out.get("multiple_source") or {}).get("kind") == "dcf_implied"
+    ws = out.get("weights") or []
+    if ws:
+        indep = 0.0
+        for w in ws:
+            if w.get("method") == method and derived:
+                w["dcf_derived"] = True
+            elif w.get("method") != "dcf":
+                indep += float(w.get("weight") or 0.0)
+    else:
+        indep = 0.0 if derived or method == "dcf" else 1.0
+    out["independent_weight"] = indep
+    out["dcf_only"] = indep <= 1e-9
+    if derived:
+        x = _num(out.get("multiple"))
+        lead = (
+            f"The {x:.1f}x is the multiple the DCF itself implies, so this method restates the DCF: it is "
+            "not an independent method. "
+            if x is not None
+            else ""
+        )
+        out["independence_note"] = lead + (
+            "The price target is in effect 100% DCF."
+            if out["dcf_only"]
+            else f"Only {indep:.0%} of the price target rests on evidence from outside the DCF."
+        )
+    elif out["dcf_only"]:
+        out["independence_note"] = "The price target is the DCF alone: no multiple-based method is weighted."
 
 
 def _blend(

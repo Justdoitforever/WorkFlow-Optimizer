@@ -59,6 +59,32 @@ industries" for rules that hold everywhere.
   input.
 - Where the method choice leaves the DCF out (banks, insurers), nothing shows one.
 
+### Where the target multiple comes from
+
+A multiple is evidence only when it comes from outside the DCF. The Stage 5 agent takes the first source
+that has one, records it with the multiple (`inputs.target.multiple_source`), and names the sources it
+passed over and why:
+
+1. Book-value methods (P/B, P/TBV): the justified multiple, (return on book - g) / (cost of equity - g).
+2. The peers' forward multiples from a terminal export: the growth regression where the template has one,
+   then the median of at least three peers.
+3. The brokers' target multiples on the same measure in the uploaded notes (median).
+4. The company's own historical range: each weekly close of the last five years (as traded, not
+   dividend-adjusted) against the latest fiscal year reported 60 days or more before it. Trailing, and
+   labelled so. It is not computed when the diluted share count changes 1.8x or more between two years or
+   against today's count (a stock split: the price history is split-adjusted, the reported counts are not),
+   with fewer than three reported years with a positive figure, or with under a year of prices.
+5. The peers' trailing multiples from their SEC figures at the latest price (at least three peers that are
+   not context only). Trailing, and labelled so.
+6. Last, the multiple the DCF implies. It is labelled "(DCF-implied multiple)" wherever the target's basis
+   is named, the method it prices counts as the DCF in the weights, the report says the target is in
+   effect the DCF alone when nothing else is weighted, and a Stage 5 check fails until an independent
+   multiple replaces it or the analyst overrides the check with a reason.
+
+A multiple the analyst changes keeps a source only if they write the justification; otherwise it shows as
+"no source recorded". No source of forward estimates has been added: forward multiples come only from a
+terminal export or the brokers' notes the analyst uploads.
+
 ## Cyclical industries (airlines, autos, oil and gas, semiconductors, industrials, transport)
 
 - **Practice.** Analysts value a cyclical company on mid-cycle earnings, not on the year the forecast

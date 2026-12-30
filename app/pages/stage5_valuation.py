@@ -366,6 +366,7 @@ def target_form(inp: dict[str, Any]) -> dict[str, Any]:
     ind = inp.get("industry") or {}
     return {
         "method_store": choice,
+        "pt_source": t.get("multiple_source") if isinstance(t.get("multiple_source"), dict) else None,
         "pt_method": primary,
         "pt_multiple": _num(t.get("multiple")),
         "pt_up": _num(cm.get("upside")),
@@ -434,6 +435,8 @@ def target_inputs(f: dict[str, Any]) -> dict[str, Any]:
         "target": {
             "method": chosen,
             "multiple": _num(f.get("pt_multiple")),
+            # kept as recorded: the engine honours it only while the multiple is the one it was recorded for
+            "multiple_source": f.get("pt_source") if isinstance(f.get("pt_source"), dict) else None,
             "justification": (f.get("pt_justification") or "").strip(),
             "add_dividends": "div" in (f.get("pt_dividends") or []),
             "horizon_months": int(_num(f.get("pt_horizon")) or 12),
@@ -2025,6 +2028,7 @@ def target_panel() -> html.Div:
         "bi-bullseye",
         [
             dcc.Store(id=f"{P}-method-store"),
+            dcc.Store(id=f"{P}-pt-source"),  # where the target multiple came from (target.multiple_source)
             dcc.Store(id=f"{P}-peer-set"),
             terminal_panel.panel(
                 "s5",
@@ -2527,7 +2531,16 @@ def target_evidence(payload: dict[str, Any]) -> Any:
     pt = payload.get("price_target") or {}
     if not pt.get("method") or pt.get("method") not in mt.MULTIPLE_METHODS:
         return None
-    rows = [
+    src = pt.get("multiple_source") or {}
+    rows: list[tuple[str, Any]] = []
+    if src:
+        rows.append(
+            (
+                "Source of the target multiple",
+                f"{src.get('name')}" + (f": {src['text']}" if src.get("text") else ""),
+            )
+        )
+    rows += [
         ("Current (NTM at today's price)", pt.get("current_multiple")),
         ("Implied by the DCF at the target date", pt.get("dcf_implied_multiple")),
     ]
@@ -2688,6 +2701,8 @@ def target_results(payload: dict[str, Any]) -> Any:
         lines.insert(0, pt["weights_note"])
         if pt.get("primary_target") is not None:
             lines.insert(1, f"Primary method alone: {_money(pt['primary_target'])}.")
+    if pt.get("independence_note"):
+        lines.insert(1 if pt.get("weights_note") else 0, pt["independence_note"])
     if pt.get("earnings_basis_note"):
         lines.append(pt["earnings_basis_note"])
     if pt.get("note"):
@@ -3262,6 +3277,7 @@ FORM_IDS = [
     ("peers", "data"),
     ("overrides", "data"),
     ("method-store", "data"),
+    ("pt-source", "data"),
     ("pt-method", "value"),
     ("pt-multiple", "value"),
     ("pt-up", "value"),
@@ -3304,6 +3320,7 @@ FORM_KEYS = [
     "peers",
     "overrides",
     "method_store",
+    "pt_source",
     "pt_method",
     "pt_multiple",
     "pt_up",

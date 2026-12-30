@@ -327,16 +327,17 @@ def prices_enabled() -> bool:
     return os.environ.get("ERW_PRICE_HISTORY", "1").strip().lower() not in ("0", "false", "no", "off")
 
 
-def parse_chart(data: bytes) -> dict[str, Any] | None:
+def parse_chart(data: bytes, adjusted: bool = True) -> dict[str, Any] | None:
+    """``adjusted=False`` reads the closes as traded (split-adjusted only): the dividend-adjusted series
+    understates past prices, which is right for returns and wrong for a past price multiple."""
     try:
         res = json.loads(data)["chart"]["result"][0]
     except (ValueError, KeyError, IndexError, TypeError):
         return None
     ts = res.get("timestamp") or []
     q = (res.get("indicators") or {}).get("adjclose") or [{}]
-    closes = (
-        q[0].get("adjclose") or ((res.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
-    )
+    traded = ((res.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
+    closes = (q[0].get("adjclose") or traded) if adjusted else traded
     pts = [
         (datetime.fromtimestamp(t, UTC).date().isoformat(), float(c))
         for t, c in zip(ts, closes, strict=False)
@@ -362,13 +363,14 @@ def price_history(
     interval: str = "1wk",
     fetch: Fetcher | None = None,
     base: Path | None = None,
+    adjusted: bool = True,
 ) -> dict[str, Any] | None:
     if not prices_enabled() or not ticker:
         return None
     t = ticker.upper().replace(".", "-")
     url = CHART_URL.format(t=urllib.parse.quote(t), r=rng, i=interval)
     body = _cached(f"chart_{t}_{rng}_{interval}.json", url, DAY, fetch, base)
-    return parse_chart(body) if body else None
+    return parse_chart(body, adjusted) if body else None
 
 
 def returns(points: list[tuple[str, float]]) -> dict[str, float]:

@@ -15,7 +15,7 @@ export's forward estimates and prices (``erw.ingest.terminal_export``), and retu
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import date, timedelta
 from statistics import mean, median
 from typing import Any
 
@@ -260,3 +260,144 @@ def bands(terminal: dict[str, Any] | None, ticker: str) -> dict[str, Any]:
                 ),
             }
     return out
+
+
+# ------------------------------------------------------------------ the company's own historical multiple
+# method -> (the per-year figure it is measured on, True when the multiple is on enterprise value)
+OWN_HISTORY_METRIC = {
+    "pe": ("eps", False),
+    "p_b": ("book_per_share", False),
+    "ev_sales": ("revenue", True),
+    "ev_ebitda": ("ebitda", True),
+    "ev_ebit": ("ebit", True),
+    "ev_fcf": ("fcf", True),
+}
+SPLIT_JUMP = 1.8  # a diluted share count that changes by this factor in a year is a split, not issuance
+FILING_LAG_DAYS = 60  # a fiscal year's figures are known to the market about this long after it ends
+MIN_HISTORY_YEARS = 3
+MIN_HISTORY_PRICES = 52
+
+
+def own_history_multiple(
+    method: str,
+    prices: list[tuple[str, float]],
+    years: list[dict[str, Any]],
+    price_source: str = "",
+    current_shares: float | None = None,
+) -> dict[str, Any]:
+    """The range the company's own shares have traded at on a trailing multiple: each weekly close against
+    the latest fiscal year reported before it (``years``, oldest first: ``end`` plus revenue, ebitda, ebit,
+    fcf, eps, equity, shares, debt, cash, securities in $M / M shares / $ per share).
+
+    ``{median, low, high, last, n, years, basis: "trailing", source}`` (low / high = the quartiles), or
+    ``{unavailable: why}``: fewer than three reported years or a year of prices, a figure that is not
+    positive, or a share count that jumps like a stock split (the price history is split-adjusted, the
+    reported share counts and EPS are not, so the two cannot be put together; nothing is guessed)."""
+    if method not in OWN_HISTORY_METRIC:
+        return {"unavailable": "No reported figure to measure this multiple on in the company's history."}
+    key, on_ev = OWN_HISTORY_METRIC[method]
+    rows = sorted((y for y in years if y.get("end")), key=lambda y: str(y["end"]))
+    counts = [(str(y["end"]), float(y["shares"])) for y in rows if _pos(y.get("shares"))]
+    if len(counts) < 2:
+        return {
+            "unavailable": "Fewer than two reported diluted share counts: a stock split in the price history "
+            "cannot be ruled out, so no historical multiple is computed."
+        }
+    if _pos(current_shares):
+        counts.append(("today (Stage 5 share count)", float(current_shares or 0.0)))
+    for (e0, s0), (e1, s1) in zip(counts, counts[1:], strict=False):
+        if s1 / s0 >= SPLIT_JUMP or s0 / s1 >= SPLIT_JUMP:
+            return {
+                "unavailable": f"The diluted share count changes {max(s1 / s0, s0 / s1):.1f}x between "
+                f"{e0} and {e1}: a stock split is likely. The price history is split-adjusted and the "
+                "reported share counts are not, so no historical multiple is computed."
+            }
+    pts: list[tuple[str, float, float | None, float | None]] = []  # known from, figure, shares, net debt
+    for y in rows:
+        shares = float(y["shares"]) if _pos(y.get("shares")) else None
+        if key == "book_per_share":
+            fig = float(y["equity"]) / shares if _pos(y.get("equity")) and shares else None
+        else:
+            fig = float(y[key]) if _pos(y.get(key)) else None
+        if fig is None or (on_ev and shares is None):
+            continue
+        net_debt = (
+            float(y.get("debt") or 0.0) - float(y.get("cash") or 0.0) - float(y.get("securities") or 0.0)
+        )
+        known = (date.fromisoformat(str(y["end"])[:10]) + timedelta(days=FILING_LAG_DAYS)).isoformat()
+        pts.append((known, fig, shares, net_debt if on_ev else None))
+    if len(pts) < MIN_HISTORY_YEARS:
+        return {
+            "unavailable": f"{len(pts)} reported year(s) with a positive figure for this multiple; "
+            f"{MIN_HISTORY_YEARS} needed for a historical range."
+        }
+    mult: list[float] = []
+    for t, p in prices:
+        prior = [x for x in pts if x[0] <= str(t)[:10]]
+        if not prior or not p or p <= 0:
+            continue
+        _, f0, sh0, nd0 = prior[-1]
+        m = (p * (sh0 or 0.0) + (nd0 or 0.0)) / f0 if on_ev else p / f0
+        if m > 0:
+            mult.append(m)
+    if len(mult) < MIN_HISTORY_PRICES:
+        return {
+            "unavailable": f"{len(mult)} weekly prices line up with reported figures; "
+            f"{MIN_HISTORY_PRICES} needed for a historical range."
+        }
+    lo, hi = _quart(mult)
+    first = min(str(t)[:10] for t, _ in prices)
+    return {
+        "median": median(mult),
+        "low": lo,
+        "high": hi,
+        "last": mult[-1],
+        "n": len(mult),
+        "years": len(pts),
+        "basis": "trailing",
+        "source": f"{len(mult)} weekly closes since {first} ({price_source or 'price history'}) against the "
+        f"latest fiscal year reported before each (SEC filings, Stage 3; {len(pts)} years)",
+    }
+
+
+def _pos(v: Any) -> bool:
+    return isinstance(v, int | float) and not isinstance(v, bool) and v > 0
+
+
+def trailing_peer_multiple(method: str, peer_set: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """The peers' median trailing multiple from their SEC figures and latest prices (``inputs.peer_set``):
+    ``{median, n, peers, basis: "trailing", source}`` or ``{unavailable: why}``. Peers marked context only
+    are left out; fewer than three with a positive multiple is not a median."""
+    vals: list[tuple[str, float]] = []
+    for p in peer_set or []:
+        if not isinstance(p, dict) or p.get("context_only"):
+            continue
+        ev = p.get("ev")
+        x: Any = None
+        if method == "pe":
+            x = p.get("pe_ttm")
+        elif method == "p_b":
+            x = p.get("p_b_ttm")
+        elif method == "ev_sales":
+            x = p.get("ev_sales_ttm")
+        elif method == "ev_ebitda":
+            x = p.get("ev_ebitda_ttm")
+        elif method == "ev_ebit" and _pos(ev) and _pos(p.get("operating_income")):
+            x = float(ev or 0.0) / float(p["operating_income"])
+        elif method == "ev_fcf" and _pos(ev) and _pos(p.get("fcf")):
+            x = float(ev or 0.0) / float(p["fcf"])
+        if _pos(x):
+            vals.append((str(p.get("ticker") or p.get("name") or "?"), float(x)))
+    if len(vals) < 3:
+        return {
+            "unavailable": f"{len(vals)} Stage 2 peer(s) have a positive trailing multiple of this kind; "
+            "3 needed for a median."
+        }
+    return {
+        "median": median(v for _, v in vals),
+        "n": len(vals),
+        "peers": [t for t, _ in vals],
+        "basis": "trailing",
+        "source": f"median trailing multiple of {len(vals)} Stage 2 peers ({', '.join(t for t, _ in vals)}; "
+        "latest annual reports on SEC EDGAR at the latest share price)",
+    }

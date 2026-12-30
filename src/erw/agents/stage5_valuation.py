@@ -179,7 +179,11 @@ class ValuationAgent:
         self.fetch_peer = fetch_peer or sec_peer
 
     def method_proposals(self, ctx: AgentContext, inputs: dict[str, Any]) -> list[Proposal]:
-        return method_proposals(ctx, inputs, self.fetch_sic, self.broker_views(ctx.run_id))
+        from erw.ingest import market_data as md
+
+        return method_proposals(
+            ctx, inputs, self.fetch_sic, self.broker_views(ctx.run_id), (self.market or md).price_history
+        )
 
     def propose(self, ctx: AgentContext) -> list[Proposal]:
         inputs = (ctx.current_payload or {}).get("inputs") or {}
@@ -820,10 +824,13 @@ def method_proposals(
     inputs: dict[str, Any],
     fetch_sic: SicFetcher | None = None,
     views: list[dict[str, Any]] | None = None,
+    price_history: Callable[..., dict[str, Any] | None] | None = None,
 ) -> list[Proposal]:
     """The valuation method that fits the business (primary, cross-checks, exclusions, industry inputs),
     weighed against the methods the uploaded broker reports use, and a starting target multiple when none is
-    set yet (or when the proposed primary method changes)."""
+    set yet, when the proposed primary method changes, or when the one set has no recorded source and no
+    written justification. The multiple comes from the first source that has one (``starting_multiple``),
+    and its source is stored with it (``target.multiple_source``)."""
     business = ctx.input.inherited.get(StageId.BUSINESS.key) or {}
     forecast = ctx.input.inherited.get(StageId.FORECAST.key) or {}
     facts = mt.facts_from(business, forecast)
@@ -900,47 +907,50 @@ def method_proposals(
             staged["fcf_basis"] = stage["fcf_basis"]
         if stage.get("earnings_basis") and not target.get("earnings_basis"):
             staged["earnings_basis"] = stage["earnings_basis"]
-    if target.get("multiple") is None and method in mt.MULTIPLE_METHODS and forecast.get("statements"):
+    unsourced = (
+        target.get("multiple") is not None
+        and not str(target.get("justification") or "").strip()
+        and not val.multiple_source(target, val._num(target.get("multiple"))).get("independent")
+    )
+    if (
+        (target.get("multiple") is None or unsourced)
+        and method in mt.MULTIPLE_METHODS
+        and forecast.get("statements")
+    ):
         try:
             tmp = val.compute(
-                forecast, {**inputs, "method": use_choice, "target": {**target, **staged, "weights": {}}}
+                forecast,
+                {
+                    **inputs,
+                    "method": use_choice,
+                    "target": {**target, **staged, "multiple": None, "weights": {}},
+                },
             )
         except Exception:  # a forecast the engine cannot read: nothing to suggest
             tmp = {}
-        pt = tmp.get("price_target") or {}
-        use = use_choice
-        x, why = None, ""
-        reg = ((tmp.get("saas") or {}).get("regression")) or {}
-        med = (((tmp.get("saas") or {}).get("peer_medians")) or {}).get(method) or {}
-        if method == "ev_sales" and reg.get("usable"):
-            x = reg["implied"]
-            why = f"the peers' EV/NTM revenue line read at the company's figure ({reg['reason']})"
-        elif (
-            method in ("ev_sales", "ev_fcf") and stage and int(med.get("n") or 0) >= val.MIN_PEERS_FOR_MEDIAN
-        ):
-            x = med["median"]
-            why = f"the median NTM multiple of {med['n']} peers" + (
-                f" (the growth regression is not used: {reg.get('reason', '')})"
-                if method == "ev_sales"
-                else ""
-            )
-        elif (
-            method in ("p_b", "p_tbv")
-            and isinstance(pt.get("justified_pb"), int | float)
-            and pt["justified_pb"] > 0
-        ):
-            x = pt["justified_pb"]
-            ret = pt.get("return_label") or "ROE"
-            what = "P/TBV" if method == "p_tbv" else "P/B"
-            why = (
-                f"the justified {what} ({ret} - g) / (cost of equity - g) at forward {ret} "
-                f"{pt.get('roe_fwd') or 0:.1%}, with the cost of equity and terminal growth on this page"
-            )
-        elif mt.applies(use, "dcf") and isinstance(pt.get("dcf_implied_multiple"), int | float):
-            x = pt["dcf_implied_multiple"]
-            why = "the multiple the base-case DCF implies at the target date"
-        if isinstance(x, int | float) and x > 0:
+        x, src, passed = starting_multiple(
+            ctx, inputs, method, tmp, use_choice, bool(stage), views, price_history
+        )
+        old = val._num(target.get("multiple"))
+        if x is not None and unsourced and src["kind"] == "dcf_implied" and old is not None:
+            x = None  # nothing better than what is there: the Stage 5 check already says it has no source
+        if x is not None:
             x = round(float(x), 1)
+            src = {**src, "value": x}
+            tried = (" Looked at first, and not used: " + "; ".join(passed) + ".") if passed else ""
+            lead = (
+                f"Target multiple {x:.1f}x {mt.METHODS[method][0]} in place of {old:.1f}x, which has no "
+                "recorded source and no written justification"
+                if old is not None
+                else f"Starting target multiple {x:.1f}x {mt.METHODS[method][0]}"
+            )
+            tail = (
+                " This is the DCF's own value restated as a multiple, not an independent method: the "
+                "report labels it DCF-implied until a multiple from peers, brokers or the stock's own "
+                "history replaces it."
+                if src["kind"] == "dcf_implied"
+                else " Check it against the stock's own history and peers on this page, and write why."
+            )
             out.append(
                 Proposal(
                     agent_id=ValuationAgent.agent_id,
@@ -950,11 +960,10 @@ def method_proposals(
                         **staged,
                         "method": method,
                         "multiple": x,
-                        "horizon_months": 12,
+                        "multiple_source": src,
+                        "horizon_months": int(val._num(target.get("horizon_months")) or 12),
                     },
-                    rationale=f"Starting target multiple {x:.1f}x {mt.METHODS[method][0]}: {why}. Replace it "
-                    "with one justified by the stock's own history and peers (import them on this page), and "
-                    "write why."
+                    rationale=f"{lead}: {src['text']}.{tail}{tried}"
                     + _broker_multiples_text(views, method)
                     + (f" {_weights_text(stage)}" if staged.get("weights") else ""),
                     confidence=0.4,
@@ -962,6 +971,12 @@ def method_proposals(
                 )
             )
             staged = {}
+        elif passed and target.get("multiple") is None:
+            ctx.notes.append(
+                f"No starting {mt.METHODS[method][0]} multiple proposed. Looked at: "
+                + "; ".join(passed)
+                + "."
+            )
     if staged:
         out.append(
             Proposal(
@@ -974,6 +989,187 @@ def method_proposals(
             )
         )
     return out
+
+
+def _history_years(ctx: AgentContext) -> list[dict[str, Any]]:
+    """The reported fiscal years from the approved Stage 3 facts, for the company's own historical multiple:
+    ``end`` plus revenue, ebit, ebitda, fcf (cash from operations - capex, less the capitalised software the
+    SaaS template deducts), eps, shares and the year-end equity, debt, cash and securities."""
+    from erw.engine.history import history_table
+    from erw.engine.saas_model import cap_software_by_year
+
+    hist = ctx.input.inherited.get(StageId.HISTORY.key) or {}
+    t = history_table([f for f in hist.get("facts") or [] if isinstance(f, dict)])
+    cap = cap_software_by_year(ctx.input.inherited.get(StageId.FORECAST.key) or {})
+    rows: list[dict[str, Any]] = []
+    for e in t.fy_ends:
+        ebit, da = t.flow("operating_income", e), t.flow("da", e)
+        cfo, capex = t.flow("cfo", e), t.flow("capex", e)
+        rows.append(
+            {
+                "end": e,
+                "revenue": t.flow("revenue", e),
+                "ebit": ebit,
+                "ebitda": ebit + da if ebit is not None and da is not None else None,
+                "fcf": cfo - abs(capex) - cap.get(int(str(e)[:4]), 0.0)
+                if cfo is not None and capex is not None
+                else None,
+                "eps": t.flow("eps_diluted", e),
+                "shares": t.flow("diluted_shares", e),
+                "equity": t.stock("equity", e),
+                "debt": t.stock("debt", e),
+                "cash": t.stock("cash", e),
+                "securities": t.stock("securities", e),
+            }
+        )
+    return rows
+
+
+def starting_multiple(
+    ctx: AgentContext,
+    inputs: dict[str, Any],
+    method: str,
+    tmp: dict[str, Any],
+    choice: dict[str, Any],
+    staged: bool,
+    views: list[dict[str, Any]] | None,
+    price_history: Callable[..., dict[str, Any] | None] | None,
+) -> tuple[float | None, dict[str, Any], list[str]]:
+    """(multiple, ``{kind, text}``, the sources passed over and why) for the target method. The first source
+    that has a multiple wins, in this order: for book-value methods the justified multiple from the return
+    on book; the peers' forward multiples (the growth regression, then the median, both from a terminal
+    export); the brokers' target multiples in the uploaded notes; the company's own historical range (price
+    history against its reported figures, trailing); the peers' trailing multiples (SEC figures at the
+    latest price); and last the multiple the DCF implies, labelled as such. A source that cannot be read
+    proposes nothing and is named in the list."""
+    from erw.engine import comps as cp
+
+    pt = tmp.get("price_target") or {}
+    target = inputs.get("target") or {}
+    name = mt.METHODS[method][0]
+    passed: list[str] = []
+    if method in ("p_b", "p_tbv"):
+        j = pt.get("justified_pb")
+        if isinstance(j, int | float) and j > 0:
+            ret = pt.get("return_label") or "ROE"
+            what = "P/TBV" if method == "p_tbv" else "P/B"
+            return (
+                float(j),
+                {
+                    "kind": "justified",
+                    "text": f"the justified {what} ({ret} - g) / (cost of equity - g) at forward {ret} "
+                    f"{pt.get('roe_fwd') or 0:.1%}, with the cost of equity and terminal growth on this page",
+                },
+                passed,
+            )
+        passed.append("justified multiple: no positive forward return on book to compute it from")
+    reg = ((tmp.get("saas") or {}).get("regression")) or {}
+    if method == "ev_sales" and reg.get("usable"):
+        return (
+            float(reg["implied"]),
+            {
+                "kind": "regression",
+                "text": f"the peers' EV/NTM revenue line read at the company's figure ({reg['reason']})",
+            },
+            passed,
+        )
+    med = (((tmp.get("saas") or {}).get("peer_medians")) or {}).get(method) or {}
+    if not (staged and method in ("ev_sales", "ev_fcf")):
+        med = {}
+    pm = (target.get("peer_medians") or {}).get(method) or {}
+    if not med and pm.get("basis", "forward") != "trailing":
+        med = pm
+    if val._num(med.get("median")) and int(val._num(med.get("n")) or 0) >= val.MIN_PEERS_FOR_MEDIAN:
+        why = f"the median forward multiple of {int(med['n'])} peers" + (
+            f" ({med['source']})" if med.get("source") else " (terminal export)"
+        )
+        if method == "ev_sales" and reg.get("reason"):
+            why += f"; the growth regression is not used: {reg['reason']}"
+        return float(med["median"]), {"kind": "peer_forward", "text": why}, passed
+    passed.append(
+        f"forward peer multiples: {int(val._num(med.get('n')) or 0)} peer(s) with a forward {name} from a "
+        f"terminal export, {val.MIN_PEERS_FOR_MEDIAN} needed"
+    )
+    bm = (target.get("broker_multiples") or cp.broker_multiples(views)).get(method) or {}
+    if val._num(bm.get("median")):
+        names = ", ".join(f"{b.get('broker')} {b.get('multiple'):g}x" for b in (bm.get("brokers") or [])[:4])
+        return (
+            float(bm["median"]),
+            {
+                "kind": "broker",
+                "text": f"the median of the target multiples {int(bm.get('n') or 0)} broker(s) put on the "
+                f"same measure in your uploaded notes ({names})",
+            },
+            passed,
+        )
+    passed.append(f"brokers: no target {name} multiple readable in the uploaded notes")
+    if method not in cp.OWN_HISTORY_METRIC:
+        passed.append(f"own history: no reported figure to measure {name} on")
+    elif price_history is None:
+        passed.append("own history: no price history source")
+    else:
+        ticker = _ticker(ctx)
+        try:
+            h = price_history(ticker, adjusted=False) if ticker else None
+        except Exception as exc:  # noqa: BLE001 - an unreadable price source proposes nothing
+            h, err = None, f" ({type(exc).__name__})"
+        else:
+            err = ""
+        if not h or not h.get("points"):
+            passed.append(
+                f"own history: the price history could not be read{err}"
+                if ticker
+                else "own history: the brief names no ticker"
+            )
+        else:
+            base = ((ctx.input.inherited.get(StageId.FORECAST.key) or {}).get("schedules") or {}).get(
+                "base"
+            ) or {}
+            now_shares = val._num((inputs.get("bridge") or {}).get("diluted_shares")) or val._num(
+                base.get("diluted_shares")
+            )
+            own = cp.own_history_multiple(
+                method, h["points"], _history_years(ctx), str(h.get("source") or ""), now_shares
+            )
+            if own.get("median"):
+                return (
+                    float(own["median"]),
+                    {
+                        "kind": "own_history",
+                        "text": f"the median trailing {name} the company's own shares have traded at "
+                        f"({own['median']:.1f}x; middle half {own['low']:.1f}x to {own['high']:.1f}x; "
+                        f"{own['last']:.1f}x now): {own['source']}. A trailing multiple, applied here to "
+                        "a forward figure",
+                    },
+                    passed,
+                )
+            passed.append(f"own history: {str(own.get('unavailable') or '').rstrip('.')}")
+    tr = cp.trailing_peer_multiple(method, inputs.get("peer_set"))
+    if not tr.get("median") and pm.get("basis") == "trailing":
+        if val._num(pm.get("median")) and int(val._num(pm.get("n")) or 0) >= val.MIN_PEERS_FOR_MEDIAN:
+            tr = {
+                "median": pm["median"],
+                "source": f"median trailing multiple of {int(pm['n'])} peers ({pm.get('source') or 'comps'})",
+            }
+    if tr.get("median"):
+        return (
+            float(tr["median"]),
+            {
+                "kind": "peer_trailing",
+                "text": f"the {tr['source']}. A trailing multiple, applied here to a forward figure",
+            },
+            passed,
+        )
+    passed.append(f"trailing peer multiples: {str(tr.get('unavailable') or 'none').rstrip('.')}")
+    imp = pt.get("dcf_implied_multiple")
+    if mt.applies(choice, "dcf") and isinstance(imp, int | float) and imp > 0:
+        return (
+            float(imp),
+            {"kind": "dcf_implied", "text": "the multiple the base-case DCF implies at the target date"},
+            passed,
+        )
+    passed.append("DCF-implied multiple: the DCF has no value to imply one")
+    return None, {}, passed
 
 
 def _broker_multiples_text(views: list[dict[str, Any]] | None, method: str) -> str:
