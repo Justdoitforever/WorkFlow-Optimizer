@@ -206,6 +206,14 @@ class ForecastAgent:
             ctx.notes.append(split_note)
         capital = self._template(ctx, table, history, base, rates)
         self._latest(ctx, table, history, base, rates)
+        # growth that includes a deal (erw.ingest.acquisitions): organic growth is the starting point where
+        # the filings give it; where they don't, growth stays as reported and the note says a deal is in it
+        from erw.engine import history as history_engine
+
+        growth_notes = history_engine.prefer_organic(rates) + history_engine.deal_notes(table, rates)
+        if growth_notes:
+            base["growth_notes"] = growth_notes
+            ctx.notes.extend(growth_notes)
         have = {(a.get("case"), a.get("driver")) for a in current.get("assumptions", [])}
         evidence = [
             Evidence(source_type="stage3", ref=item, locator=src.split(";")[0], page=src.rsplit("; ", 1)[-1])

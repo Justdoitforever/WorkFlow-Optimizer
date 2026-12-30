@@ -57,6 +57,9 @@ class Sources:
     update: dict[str, Any] | None = None
     # the stock splits Stage 3 restated history for (erw.ingest.share_splits.note); "" when none
     share_basis_note: str = ""
+    # growth that includes a deal: what Stage 4 started from and why (erw.engine.history.prefer_organic,
+    # deal_notes), carried on the approved forecast's base year
+    growth_notes: list[str] = field(default_factory=list)
     _short: dict[int, str] = field(default_factory=dict, repr=False, compare=False)
 
     @property
@@ -115,6 +118,8 @@ def load(
     from erw.ingest import share_splits
 
     src.share_basis_note = share_splits.note((inherited.get(StageId.HISTORY.key) or {}).get("share_basis"))
+    fc_base = ((inherited.get(StageId.FORECAST.key) or {}).get("schedules") or {}).get("base") or {}
+    src.growth_notes = [str(n) for n in fc_base.get("growth_notes") or []]
     try:
         from erw.services import research_docs
 

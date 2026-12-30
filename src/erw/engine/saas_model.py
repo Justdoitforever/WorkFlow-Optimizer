@@ -644,11 +644,23 @@ def saas_rates(t: Any, saas: dict[str, Any]) -> dict[str, dict[str, Any]]:
     grr = (saas.get("grr") or {}).get("by_year") or {}
     crpo = (saas.get("crpo") or {}).get("by_year") or {}
     cust = (saas.get("customers") or {}).get("by_year") or {}
+    from erw.engine import history as _h
+
+    ends = {_h.fy_label(e): e for e in getattr(t, "fy_ends", [])}
+    whole = saas.get("revenue_line") != "sub"  # what deals added to revenue is not what they added to a part
+
+    def organic(measure: str, rate: str, y: str, cur: float, prior: float) -> None:
+        found = _h.organic(t, measure, ends[y], cur, prior) if y in ends else None
+        if found:
+            put(rate + _h.ORGANIC, y, found[0])
+            put(rate + _h.ACQUIRED, y, found[1])
+
     for i, y in enumerate(years):
         p = years[i - 1] if i else None
         if p and arr.get(y) and arr.get(p):
             g = arr[y] / arr[p] - 1
             put("arr_growth", y, g)
+            organic("arr", "arr_growth", y, arr[y], arr[p])
             if nrr.get(y):
                 put("new_logo_pct", y, g - (nrr[y] - 1))
             if line.get(y):
@@ -659,10 +671,13 @@ def saas_rates(t: Any, saas: dict[str, Any]) -> dict[str, dict[str, Any]]:
         if p and line.get(y) and line.get(p):
             g = line[y] / line[p] - 1
             put("line_growth", y, g)
+            if whole:
+                organic("revenue", "line_growth", y, line[y], line[p])
             if nrr.get(y):
                 put("new_customer_pct", y, g - (nrr[y] - 1))
         if p and crpo.get(y) and crpo.get(p):
             put("crpo_growth", y, crpo[y] / crpo[p] - 1)
+            organic("crpo", "crpo_growth", y, crpo[y], crpo[p])
         if p and crpo.get(p) and rev.get(y):
             put("crpo_coverage", y, crpo[p] / rev[y])
         if p and cust.get(y) and cust.get(p):

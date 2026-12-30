@@ -1135,6 +1135,10 @@ def estimates(c: Ctx, full: bool = False) -> Writer:
         # per-share history is not what older filings printed: say why, once, under the table
         w.note(c.src.share_basis_note)
         w.end()
+    for note in c.src.growth_notes:
+        # growth that includes an acquisition: organic where the filings give it, flagged where they don't
+        w.note(note)
+        w.end()
     cg, span = f.cagr("revenue")
     if cg is not None:
         w.say(

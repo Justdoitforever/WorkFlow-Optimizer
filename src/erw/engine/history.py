@@ -200,6 +200,8 @@ def base_rates(t: HistoryTable) -> dict[str, dict[str, Any]]:
         if prior:
             g = _ratio(rev, t.flow("revenue", prior))
             put("revenue_growth", end, g - 1 if g is not None else None)
+            put_organic(put, t, "revenue", "revenue_growth", end, rev, t.flow("revenue", prior))
+            put("revenue_growth_cc", end, tagged_value(t, "cc.revenue_growth", end))
         gp, oi = t.flow("gross_profit", end), t.flow("operating_income", end)
         put("gross_margin", end, _ratio(gp, rev))
         put("opex_pct", end, _ratio(gp - oi, rev) if gp is not None and oi is not None else None)
@@ -258,6 +260,129 @@ def base_rates(t: HistoryTable) -> dict[str, dict[str, Any]]:
             "max": max(vals),
             "years": list(by_year)[-3:],
         }
+    return out
+
+
+# ------------------------------------------------------------------ growth that includes a deal
+# Rows erw.ingest.acquisitions puts on the Segments & KPIs tab carry these model keys: "acquired.<measure>"
+# (what deals added to the measure in the year, or to the balance at its end), "organic.<measure>_growth" and
+# "cc.<measure>_growth" (the company's own stated growth), "acquired.cash_paid" / "acquired.goodwill" /
+# "acquired.divested" (the year's deal sizes from XBRL).
+ORGANIC = "_organic"
+ACQUIRED = "_acquired"
+DEAL_KEYS = {
+    "cash_paid": "cash paid for acquisitions",
+    "goodwill": "goodwill acquired",
+    "divested": "proceeds from divestitures",
+}
+MATERIAL_DEAL = 0.05  # of revenue (erw.ingest.acquisitions.MATERIAL)
+GROWTH_LABELS = {
+    "revenue_growth": "Revenue growth",
+    "line_growth": "Recurring revenue growth",
+    "arr_growth": "ARR growth",
+    "crpo_growth": "cRPO growth",
+    "loan_growth": "Loan growth",
+    "deposit_growth": "Deposit growth",
+}
+
+
+def tagged_value(t: HistoryTable, key: str, end: str) -> float | None:
+    v = t.flows.get(key, {}).get(end)
+    return v if v is not None else t.stocks.get(key, {}).get(end)
+
+
+def organic(
+    t: HistoryTable, measure: str, end: str, cur: float | None, prior: float | None
+) -> tuple[float, float | None, str] | None:
+    """(organic growth, what deals added, basis) for one year of a measure, or None when the filings give
+    neither the company's own organic growth nor what the year's deals added. The organic rate the company
+    states wins; otherwise it is (this year - acquired) / last year - 1."""
+    acquired = tagged_value(t, f"acquired.{measure}", end)
+    stated = tagged_value(t, f"organic.{measure}_growth", end)
+    if stated is not None:
+        return stated, acquired, "stated"
+    if acquired and cur is not None and prior:
+        return (cur - acquired) / prior - 1, acquired, "derived"
+    return None
+
+
+def put_organic(
+    put: Any, t: HistoryTable, measure: str, rate: str, end: str, cur: float | None, prior: float | None
+) -> None:
+    """Add ``<rate>_organic`` (and ``<rate>_acquired``, the amount) to a rates table being built."""
+    found = organic(t, measure, end, cur, prior)
+    if found:
+        put(rate + ORGANIC, end, found[0])
+        put(rate + ACQUIRED, end, found[1])
+
+
+def prefer_organic(rates: dict[str, dict[str, Any]]) -> list[str]:
+    """Make organic growth the starting point wherever the latest year has it: ``rates[key]["last"]``
+    becomes the organic figure (every template anchors its growth default on "last"), the reported one is
+    kept as ``reported_last`` and the by-year history stays as reported. Returns one sentence per driver
+    changed. Safe to call twice."""
+    notes: list[str] = []
+    for key in [k for k in rates if k.endswith(ORGANIC)]:
+        name = key[: -len(ORGANIC)]
+        h, o = rates.get(name), rates[key]
+        if not h or h.get("basis") == "organic" or not o.get("by_year"):
+            continue
+        year = list(o["by_year"])[-1]
+        if year != list(h["by_year"])[-1]:
+            continue
+        reported, org = float(h["last"]), float(o["last"])
+        amount = ((rates.get(name + ACQUIRED) or {}).get("by_year") or {}).get(year)
+        h.update(reported_last=reported, last=org, basis="organic")
+        label = GROWTH_LABELS.get(name, name.replace("_", " ").capitalize())
+        how = (
+            f"{amount:,.0f}m of the year's figure came from acquisitions"
+            if amount
+            else "the company's own organic figure"
+        )
+        notes.append(
+            f"{label} {year}: {reported:+.1%} as reported, {org:+.1%} organic ({how}). The forecast starts "
+            "from the organic rate; the history shows growth as reported."
+        )
+    return notes
+
+
+def deal_notes(t: HistoryTable, rates: dict[str, dict[str, Any]]) -> list[str]:
+    """For the latest year: a sentence when it includes a material acquisition or divestiture whose effect
+    on a growth driver the filings do not quantify (growth is then left as reported), and the company's
+    constant-currency growth where it states one."""
+    if not t.fy_ends:
+        return []
+    end = t.fy_ends[-1]
+    year, rev = fy_label(end), t.flow("revenue", end)
+    out: list[str] = []
+    sizes = {k: tagged_value(t, f"acquired.{k}", end) for k in DEAL_KEYS}
+    big = {k: v for k, v in sizes.items() if v and rev and abs(v) / rev >= MATERIAL_DEAL}
+    if big:
+        open_ = [
+            GROWTH_LABELS[k].lower()
+            for k in GROWTH_LABELS
+            if k in rates
+            and rates[k].get("basis") != "organic"
+            and list(rates[k].get("by_year") or {"": 0})[-1] == year
+        ]
+        what = ", ".join(
+            f"{DEAL_KEYS[k]} {abs(v):,.0f}m, {abs(v) / rev:.0%} of revenue" for k, v in big.items()
+        )
+        kind = "a divestiture" if set(big) == {"divested"} else "an acquisition"
+        if open_:
+            out.append(
+                f"{year} includes {kind} ({what}). The filings read do not say how much of "
+                f"{', '.join(open_)} came from it, so "
+                f"{'that rate is' if len(open_) == 1 else 'those rates are'} as reported and "
+                "not adjusted: read the trend with that in mind."
+            )
+    cc = rates.get("revenue_growth_cc")
+    if cc and list(cc["by_year"])[-1] == year and rates.get("revenue_growth"):
+        rep = rates["revenue_growth"].get("reported_last", rates["revenue_growth"]["last"])
+        out.append(
+            f"Revenue growth {year} in constant currency, as the company states it: {cc['last']:+.1%} "
+            f"({rep:+.1%} as reported)."
+        )
     return out
 
 

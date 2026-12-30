@@ -543,6 +543,11 @@ def bank_rates(t: Any) -> dict[str, dict[str, Any]]:
             ("other_growth", "other_earning_assets"),
         ):
             put(name, end, growth(k))
+            if name in ("loan_growth", "deposit_growth"):
+                from erw.engine import history as _h
+
+                measure = "loans" if name == "loan_growth" else "deposits"
+                _h.put_organic(put, t, measure, name, end, p[k], q[k])
         fees0 = t.flow("noninterest_income", prior)
         put("fee_growth", end, fees / fees0 - 1 if fees is not None and fees0 else None)
 

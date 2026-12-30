@@ -126,6 +126,17 @@ def reasonableness(module_id: str | None) -> list[dict[str, Any]]:
     return []
 
 
+def acquired_measures(module_id: str | None) -> list[dict[str, Any]]:
+    """The measures of a module's industry that an acquisition or divestiture changes besides revenue
+    (erw.ingest.acquisitions): a bank's loans and deposits, software's remaining performance obligation and
+    ARR, a retailer's stores. Each has a key, a label, the wordings filings use, whether it is a balance,
+    its unit and the forecast driver its growth feeds. [] for a module without any: revenue only."""
+    for m in _raw().get("modules") or []:
+        if module_id and m.get("id") == module_id:
+            return [dict(r) for r in m.get("acquired_measures") or [] if isinstance(r, dict)]
+    return []
+
+
 def operating_leverage(module_id: str | None) -> dict[str, Any]:
     """A module's operating-leverage defaults for Stage 4 (how its sales and marketing, R&D and G&A % revenue
     fall with scale, and the mature level each stops at), or {} when the module has none (last year's ratio
@@ -178,6 +189,7 @@ __all__ = [
     "DATA",
     "GENERIC_ID",
     "Module",
+    "acquired_measures",
     "esg_material",
     "esg_topics",
     "families",

@@ -134,6 +134,9 @@ class HistoryAgent:
                         )
                     )
         proposals += _share_basis_proposals(self.agent_id, ctx, companyfacts, facts, cik)
+        from erw.agents.stage3_acquisitions import acquisition_proposals
+
+        proposals += acquisition_proposals(self.agent_id, ctx, client, cik, companyfacts, facts)
         layout_skipped: list[str] = []
         proposals += self._company_proposals(ctx, client, cik, companyfacts, current, layout_skipped)
         proposals += self._gap_proposals(ctx, companyfacts, current, proposals, layout_skipped)
