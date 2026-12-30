@@ -347,6 +347,17 @@ representative, not exhaustive, and belong in the library file, not in code.
   forecast's own final year") or type a margin with a source.
 - **Limit.** Stage 4 holds five to six reported years. A full commodity or semiconductor cycle can be
   longer; the source line names the years used so the reader can judge.
+- **Checked on real companies** (an airline, a machinery maker and an integrated oil company, December
+  2026). The mid-cycle margin sat below the forecast's final-year margin for the first two and above it for
+  the third, so the rule moves the value both ways.
+- **A strong year is a step, not a trend.** Where prices set revenue (`current_year_growth` in the library:
+  oil and gas, airlines, transport), this year's growth is not carried into later years, and bull and bear
+  cases move the level for two years instead of compounding a spread for five.
+- **Payouts.** Default buybacks stop at what free cash flow (net income where capex is not filed) leaves
+  after the dividend. Held at last year's share of net income, they emptied a heavy investor's cash.
+- **Limit of the target multiple.** The company's own multiple history is a trailing multiple across the
+  cycle. It is restated to forward earnings, but it is not applied to mid-cycle earnings: near a peak, the
+  target is still a multiple on high EBITDA. The analyst has to judge that.
 
 ## Software & SaaS (`software_saas`)
 
@@ -427,6 +438,12 @@ representative, not exhaustive, and belong in the library file, not in code.
   mature-peer margin that describes it: the general DCF says it has no value rather than producing one.
   Practitioners value these on risk-adjusted pipeline NPV, which the app does not build; this is listed
   as a follow-up, not hidden.
+- **Large pharma: GAAP earnings are the wrong base.** Amortisation of acquired products and impairments cut
+  the GAAP margin by a third or more and move it from year to year. Analysts use adjusted EPS from the
+  company's reconciliation. Without it, trailing and forward multiples are too far apart to restate, and no
+  independent target multiple is found.
+- **The revenue build is by product, with patent expiries and launches.** A growth rate for the whole
+  company cannot show a loss of exclusivity. The app has no such build.
 
 ## Retail (`retail`) and restaurants (`restaurants`)
 
@@ -450,6 +467,15 @@ representative, not exhaustive, and belong in the library file, not in code.
 - **Guidance is given as growth and margin** (revenue growth, operating margin, EPS, free cash flow),
   often without stating GAAP or non-GAAP. The basis is left empty, and EPS guidance without a basis is
   not compared with the GAAP line.
+- **What analysts model.** Capacity (ASM) growth × unit revenue (TRASM), less fuel (gallons × price) and
+  unit cost excluding fuel (CASM-ex) × capacity. The app's nearest build is traffic (RPM) × revenue per
+  mile; it has no fuel or unit-cost driver, so a fuel shock acts through the operating margin.
+- **Ancillary businesses.** A refinery or loyalty line has its own economics: sales to third parties add
+  revenue at almost no margin and dilute the reported margin.
+- **Interest.** Some airlines file only net interest (`InterestIncomeExpenseNonoperatingNet`). It is not
+  read as interest expense, so interest cover and a synthetic rating are not available.
+- **Statements.** Some file no total liabilities line. The balance check then uses current plus noncurrent
+  liabilities, or the "total liabilities and equity" line.
 
 ## Oil & gas E&P (`oil_gas_ep`)
 
@@ -460,4 +486,27 @@ representative, not exhaustive, and belong in the library file, not in code.
   added to the library.
 - **The release's statements did not tie** on the company checked (EOG), as of the day before its
   10-Q. Nothing was read from them. Why they do not tie has not been established.
+- **Integrated companies print no operating income line.** It is derived as pre-tax income plus interest.
+  That figure holds income from affiliates, so the equity investments are not added again in the bridge.
+- **Revenue is not tagged by volume and price.** Integrated companies tag revenue by type (sales,
+  affiliates, other income), so the build is a growth rate on each. Analysts use production × realised price
+  by segment, on a price deck.
+- **Interest.** Large projects capitalise most of the interest. Interest expense / debt then understates
+  the cost of debt.
+- **Reorganisations.** A holding-company reorganisation gives the company a new SEC number (8-K12B). The
+  predecessor's filings are joined only when figures filed by both agree.
 
+## Industrials & capital goods (`industrials`)
+
+- **What analysts model.** Segment sales as volume, price and currency; orders and backlog as the check on
+  the next year; segment margins. Backlog growth is the leading figure. The app reads backlog but no driver
+  uses it, so the current year's growth fades over the forecast.
+- **Captive finance.** A maker that lends to its customers carries the finance arm's debt. Analysts value
+  the industrial business on its own debt and the finance arm on its book value. The app takes total debt
+  against consolidated EBITDA, which overstates leverage and understates the equity value.
+- **Interest is split.** The finance arm's interest is an operating cost and the rest is tagged separately,
+  often by segment only, so total interest expense may not be found.
+- **Peers.** A bank that lends to the same customers can appear as a competitor (of the finance arm). It is
+  not a valuation peer.
+- **Speed.** Wide segment tables made one table pattern backtrack exponentially (over 15 minutes). Every
+  pattern in `erw.ingest` and `erw.nlp` is now timed by a test (`tests/unit/perf/test_regex_speed.py`).
