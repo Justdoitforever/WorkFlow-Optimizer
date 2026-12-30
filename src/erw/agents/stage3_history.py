@@ -391,6 +391,33 @@ def _share_basis_proposals(
                 confidence=0.9,
             )
         )
+    if not report.splits and not report.unclear and not held:
+        # a share count that moves by a third or more with no split behind it: say the filings were checked,
+        # so the notice about two share bases can be cleared
+        rows = [_fact_row(f) for f in facts] or payload.get("facts") or []
+        gap = ss.carry_over({"facts": rows})
+        if gap and not (payload.get("share_basis") or {}).get("checked"):
+            out.append(
+                Proposal(
+                    agent_id=agent_id,
+                    target_path="share_basis",
+                    proposed_value={
+                        "splits": [],
+                        "unclear": [],
+                        "checked": "SEC XBRL company facts",
+                        "source": "SEC XBRL company facts",
+                    },
+                    rationale=(
+                        gap["problem"].split(", and no stock split")[0]
+                        + ". The filings confirm no stock split (no earlier share count was refiled on a new "
+                        "basis and no split ratio is tagged), so the change is new or retired shares and "
+                        "nothing is restated."
+                    ),
+                    evidence=[source],
+                    claim_type=ClaimType.AI_GENERATED,
+                    confidence=0.8,
+                )
+            )
     flags = {str(f.get("title")) for f in payload.get("flags", []) if isinstance(f, dict)}
     for text in report.unclear:
         title = "Possible stock split, not applied: " + text

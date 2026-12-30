@@ -520,3 +520,188 @@ def dated_before(splits: list[Split], date: str) -> tuple[float, bool]:
         elif date < s.switch:
             sure = False
     return factor, sure
+
+
+# ------------------------------------------------------------------------------- carried to Stages 4 and 5
+BASIS_STEP = 1.34  # share counts further apart than this are not buybacks or issuance in a normal year
+PRICE_METHOD_RE = re.compile(r"Share price \$[\d,.]+ \((\d{4}-\d{2}-\d{2})")
+DILUTION_DEFAULT = "3-yr net share change"
+STEP_3 = (
+    "Stage 3: press Run agent (it starts a new draft), accept the suggestion for “share basis”, and approve "
+    "the stage."
+)
+STEP_4 = (
+    "Stage 4: press Run agent (it starts a new draft on the new history), accept the base year and the "
+    "historical ratios, and approve the stage. Re-approving it unchanged would keep the old share count."
+)
+STEP_5 = (
+    "Stage 5: press Run agent (it starts a new draft on the new forecast), accept the share price and the "
+    "equity bridge if they are suggested, and press Calculate valuation."
+)
+
+
+def _number(v: Any) -> float | None:
+    v = v.get("value") if isinstance(v, dict) else v
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else None
+
+
+def _shares(facts: list[dict[str, Any]], end: str = "") -> list[tuple[str, str, float]]:
+    """(period end, period, shares in single units) of the approved diluted share counts, oldest first."""
+    out = []
+    for f in facts or []:
+        if f.get("line_item") != "diluted_shares" or f.get("status", "approved") != "approved":
+            continue
+        period, value = str(f.get("period") or ""), _number(f.get("value"))
+        last = re.findall(r"\d{4}-\d{2}-\d{2}", period)
+        if value and last and (not end or (last[-1] == end and period.startswith("FY"))):
+            out.append((last[-1], period, value * float(f.get("scale") or 1)))
+    return sorted(out)
+
+
+def apart(a: float | None, b: float | None) -> bool:
+    return bool(a and b and not 1 / BASIS_STEP <= a / b <= BASIS_STEP)
+
+
+def base_mismatch(history: dict[str, Any], base: dict[str, Any]) -> str:
+    """Why the Stage 4 base year is not on the share basis of the approved Stage 3 history, or "".
+
+    Only when a split is recorded on one side: a base-year share count the analyst changed for another
+    reason is theirs."""
+    splits = splits_of(history.get("share_basis"))
+    if not splits and not base.get("share_basis_note"):
+        return ""
+    model = _number(base.get("diluted_shares"))
+    rows = _shares(history.get("facts") or [], str(base.get("fy_end") or ""))
+    if not model or not rows:
+        return ""
+    now = rows[-1][2] / 1e6
+    # each split still missing from (or left over in) the base year moves the count by its factor
+    off = [math.prod(s.factor for s in splits[i:]) for i in range(len(splits))]
+    if splits and not any(_near(now / model, k, 0.03) for k in off if not _near(k, 1, 0.01)):
+        return ""
+    if not splits and not apart(now, model):
+        return ""
+    return (
+        f"share basis: the base year {base.get('label') or ''} holds {model:,.1f}M diluted shares, and the "
+        f"approved Stage 3 history holds {now:,.1f}M for the same year"
+        + (f" after the {splits[-1].label}" if splits else "")
+        + ". EPS and the multiples would be off by that factor."
+    )
+
+
+def restate_drivers(payload: dict[str, Any]) -> dict[str, Any]:
+    """Stage 4 drivers on the base year's share basis, when the base year carries a split.
+
+    * A buyback price worked out from a share price dated before the split is divided by its factor. The
+      date is in the driver's own method text; a price without one (typed by the analyst) is left alone.
+    * The untouched default for new shares ("3-yr net share change") is worked out again: read off a
+      history on two bases it took the split for issuance.
+    Running it again changes nothing."""
+    schedules = payload.get("schedules") or {}
+    base = schedules.get("base") or {}
+    splits = splits_of(base.get("share_basis"))
+    if not splits:
+        return payload
+    rows, changed = [], False
+    for a in payload.get("assumptions") or []:
+        method = str(a.get("method") or "")
+        hit = PRICE_METHOD_RE.match(method) if a.get("driver") == "buyback_price" else None
+        if hit and "restated" not in method:
+            factor, sure = dated_before(splits, hit.group(1))
+            if sure and factor != 1:
+                a = {
+                    **a,
+                    "values": {
+                        k: round(v / factor, 4) if isinstance(v, (int, float)) else v
+                        for k, v in (a.get("values") or {}).items()
+                    },
+                    "method": f"{method}; restated: dated before the "
+                    + " and the ".join(s.label for s in splits)
+                    + f", so divided by {factor:g}",
+                }
+                changed = True
+        elif a.get("driver") == "dilution_pct" and method.startswith(DILUTION_DEFAULT):
+            from erw.engine.forecast import default_value  # late import: ingest -> engine
+
+            value, how = default_value("dilution_pct", base, schedules.get("base_rates") or {})
+            if how == method and any(v != value for v in (a.get("values") or {}).values()):
+                a = {**a, "values": dict.fromkeys(a.get("values") or {}, value)}
+                changed = True
+        rows.append(a)
+    return {**payload, "assumptions": rows} if changed else payload
+
+
+def price_mismatch(splits: list[Split], share_price: Any) -> str:
+    """Why the share price is not on today's share basis (it is dated before a split), or ""."""
+    if not isinstance(share_price, dict) or not _number(share_price):
+        return ""
+    day = str(share_price.get("date") or "")[:10]
+    if not splits or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+        return ""
+    factor, sure = dated_before(splits, day)
+    if not sure or factor == 1:
+        return ""
+    return (
+        f"The share price is dated {day}, before the {splits[-1].label}, and the share count is on today's "
+        f"basis: market cap and upside are off by a factor of {max(factor, 1 / factor):g}. Enter a price "
+        "from after the split."
+    )
+
+
+def carry_over(
+    history: dict[str, Any], forecast: dict[str, Any] | None = None, valuation: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
+    """Where a run's share figures are on two bases, and what the analyst has to do about it, in order:
+    ``{"problem": sentence, "steps": [...], "certain": bool}``, or None when they agree.
+
+    It reads only what the run holds, so it also covers runs made before splits were recorded. Without a
+    recorded split the cause is not known (``certain`` False): the steps let the agent check the filings,
+    and nothing is restated from the share counts alone."""
+    base = ((forecast or {}).get("schedules") or {}).get("base") or {}
+    inputs = (valuation or {}).get("inputs") or {}
+    splits = splits_of(history.get("share_basis"))
+    if not splits and not (history.get("share_basis") or {}).get("checked"):
+        rows = _shares(history.get("facts") or [])
+        years = [r for r in rows if r[1].startswith("FY")]
+        later = [r for r in rows if years and not r[1].startswith("FY") and r[0] > years[-1][0]]
+        pairs = [(years[-1], later[-1])] if years and later else []
+        pairs += list(zip(years, years[1:], strict=False))
+        for a, b in pairs:
+            if apart(a[2], b[2]):
+                return {
+                    "problem": (
+                        f"Diluted shares go from {a[2] / 1e6:,.1f}M ({a[1]}) to {b[2] / 1e6:,.1f}M ({b[1]}) "
+                        "in the approved history, and no stock split is recorded. If the company split its "
+                        "shares, EPS, multiples and the price target mix two share bases."
+                    ),
+                    "steps": [
+                        STEP_3 + " When the filings confirm no split, the suggestion says so (the change is "
+                        "new shares: an offering, a merger), and accepting it clears this notice.",
+                        STEP_4,
+                        STEP_5,
+                    ],
+                    "certain": False,
+                }
+    if base:
+        why = base_mismatch(history, base)
+        if why:
+            return {
+                "problem": why[0].upper() + why[1:],
+                "steps": [STEP_4, STEP_5],
+                "certain": True,
+            }
+    model = _number(base.get("diluted_shares"))
+    bridge = _number((inputs.get("bridge") or {}).get("diluted_shares"))
+    if splits and apart(model, bridge):
+        return {
+            "problem": (
+                f"The equity bridge holds {bridge:,.1f}M diluted shares and the forecast {model:,.1f}M, and "
+                f"the history records a {splits[-1].label}: the bridge is on the old share basis."
+            ),
+            "steps": [STEP_5],
+            "certain": True,
+        }
+    stale = price_mismatch(splits, inputs.get("share_price"))
+    if stale:
+        return {"problem": stale, "steps": [STEP_5], "certain": True}
+    return None

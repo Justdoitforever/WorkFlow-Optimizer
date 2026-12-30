@@ -85,10 +85,21 @@ class ForecastStage(StageSpec):
         if not payload.get("assumptions") or not (payload.get("schedules") or {}).get("base"):
             return payload
         from erw.engine.forecast import recalc  # late import: domain -> engine, as in rule_issues
+        from erw.ingest.share_splits import restate_drivers
 
-        return recalc(payload)
+        return recalc(restate_drivers(payload))
+
+    def context_issues(self, model: ForecastView, inherited: dict[str, Any]) -> list[str]:
+        """The base year must be on the share basis of the approved history: a forecast re-approved
+        unchanged after Stage 3 recorded a stock split would carry EPS off by the split's factor."""
+        from erw.ingest.share_splits import STEP_4, base_mismatch
+
+        history = inherited.get(StageId.HISTORY.key) or {}
+        why = base_mismatch(history, (model.schedules or {}).get("base") or {})
+        return [f"{why} {STEP_4}"] if why else []
 
     checks = (
+        RuleCheck("The base year is on the history's share basis", ("share basis",)),
         RuleCheck("The model has a base year and is recalculated", ("no base year", "out of date")),
         RuleCheck("Model checks pass in every year", ("check failed",)),
         RuleCheck("Every outlier assumption has a justification", ("outlier assumption",)),

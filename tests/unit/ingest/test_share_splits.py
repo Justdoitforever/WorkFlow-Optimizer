@@ -333,6 +333,17 @@ def test_unclear_evidence_becomes_a_flag_and_no_restatement() -> None:
     assert len(flags) == 1 and flags[0].proposed_value["severity"] == "medium"
 
 
+def test_a_share_count_that_jumps_with_no_split_in_the_filings_is_recorded_as_checked() -> None:
+    cf = facts({DIL: [row(FY24, 100e6, "2025-02-20"), row(FY25, 180e6, "2026-02-20")]})
+    ctx = AgentContext("run", StageId.HISTORY, StageInput(inherited={"brief": {"company": {"cik": "1"}}}), {})
+    found = [p for p in HistoryAgent(Client(cf)).propose(ctx) if p.target_path == "share_basis"]
+    assert len(found) == 1 and found[0].proposed_value["splits"] == []
+    assert "no stock split" in found[0].rationale
+    ctx.current_payload = {"share_basis": found[0].proposed_value}
+    again = HistoryAgent(Client(cf)).propose(ctx)
+    assert not [p for p in again if p.target_path == "share_basis"]
+
+
 def test_when_edgar_cannot_be_read_no_split_is_proposed() -> None:
     context = ctx()
     assert HistoryAgent(Client(None)).propose(context) == []

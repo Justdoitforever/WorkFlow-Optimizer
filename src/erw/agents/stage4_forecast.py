@@ -203,6 +203,8 @@ class ForecastAgent:
         if split_note:
             # carried with the base year: the model, the Excel export and Stage 5 read it from there
             base["share_basis_note"] = split_note
+            splits = share_splits.splits_of(history.get("share_basis"))
+            base["share_basis"] = {"splits": [s.as_dict() for s in splits]}
             ctx.notes.append(split_note)
         capital = self._template(ctx, table, history, base, rates)
         self._latest(ctx, table, history, base, rates)

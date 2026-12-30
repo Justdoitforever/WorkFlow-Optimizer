@@ -37,6 +37,7 @@ from erw.engine import methods as mt
 from erw.engine import saas_valuation as sv
 from erw.engine import scenarios as sc
 from erw.engine import target as tg
+from erw.ingest import share_splits
 
 CASES = ("base", "upside", "downside")
 METHODS = ("dcf_perpetuity", "dcf_exit_multiple", "comps")
@@ -1285,9 +1286,11 @@ def share_count_tie(inp: dict[str, Any], forecast: dict[str, Any]) -> tuple[bool
     ok = SHARE_TIE_RANGE[0] <= ratio <= SHARE_TIE_RANGE[1]
     if not ok:
         text += (
-            " The two are on different share bases: most likely a stock split the history does not reflect "
-            "(run the Stage 3 agent and accept the share-basis proposal), or a share count in the wrong "
-            "unit. EPS and the per-share values are off by that factor until they agree."
+            " The two are on different share bases: most likely a stock split the forecast does not reflect, "
+            "or a share count in the wrong unit. EPS and the per-share values are off by that factor until "
+            "they agree. For a split, in this order: run the Stage 3 agent and accept the share-basis "
+            "suggestion (skip this if Stage 3 already lists the split); take a new draft of Stage 4, run its "
+            "agent and accept the base year; then a new draft of Stage 5."
         )
     return ok, text
 
@@ -1432,6 +1435,17 @@ def checks(result: dict[str, Any], inp: dict[str, Any], forecast: dict[str, Any]
     tie = share_count_tie(inp, forecast)
     if tie:
         out.append(_check(SHARE_TIE_CHECK, tie[0], tie[1], ov))
+    splits = share_splits.splits_of(((forecast.get("schedules") or {}).get("base") or {}).get("share_basis"))
+    if splits and isinstance(inp.get("share_price"), dict):
+        stale = share_splits.price_mismatch(splits, inp["share_price"])
+        out.append(
+            _check(
+                "Share price is from after the latest stock split",
+                not stale,
+                stale or "The price and the share count are on today's share basis.",
+                ov,
+            )
+        )
     out.append(
         _check(
             "Terminal growth below terminal WACC",

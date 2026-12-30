@@ -27,7 +27,7 @@ import dash_bootstrap_components as dbc
 import plotly.graph_objects as go
 from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
-from app.components import trace_panel
+from app.components import share_basis_notice, trace_panel
 from app.components.charts import GRAPH_CONFIG, SERIES, style
 from app.components.stage_panel import gate_view, pid, proposals_view
 from erw.domain.models import StageId
@@ -795,6 +795,7 @@ def work_area() -> html.Div:
     )
     return html.Div(
         [
+            share_basis_notice.layout(STAGE),
             html.Div(id=f"{P}-summarybar", className="mb-3"),
             html.Div(id=f"{P}-snapshot"),
             controls,
@@ -1147,6 +1148,7 @@ def import_tables(
 def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     payload = pid("payload", STAGE)
     trace_panel.register_callbacks(app, STAGE, payload, pid("inherited", STAGE))
+    share_basis_notice.register_callbacks(app, STAGE, payload, pid("inherited", STAGE))
 
     @app.callback(
         Output(f"{P}-summarybar", "children"),

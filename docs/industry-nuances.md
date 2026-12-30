@@ -114,6 +114,14 @@ terminal export or the brokers' notes the analyst uploads.
   equity bridge's share counts and option strikes, broker per-share estimates and price targets dated
   before the split, and a Stage 5 check that model diluted shares x price is within 0.75x to 1.34x of the
   market cap used in enterprise value.
+- **All stages or none.** A split accepted in Stage 3 reaches Stage 4 with the new base year (the splits
+  travel on it as `base.share_basis`). Drivers set per share move too: a buyback price worked out from a
+  share price dated before the split, and the default for new shares when the split was read as issuance.
+  Stage 4 cannot be approved, or re-approved unchanged, on the old basis; Stage 5 fails a share price dated
+  before the split. Where a run is still on two bases (every run made before splits were recorded) Stages
+  3, 4 and 5 say so and list what to do in order (`share_splits.carry_over`). Without a recorded split it
+  says "may be": an offering or a merger also moves the count, and the agent then records that the filings
+  confirm no split.
 - **Not handled, and said on the page.** Share classes with different economic rights, ADR ratio changes,
   tracking stocks. Peers' share counts in the comps table are not yet restated.
 - **Found on:** CRWD (4-for-1): the 10-K years stayed on the old basis while the latest quarters were on

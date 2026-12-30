@@ -33,6 +33,7 @@ from app.components import (
     estimate_changes_panel,
     non_gaap_panel,
     sanity_panel,
+    share_basis_notice,
     street_chip,
     trace_panel,
 )
@@ -1454,6 +1455,7 @@ def bank_settings(payload: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
 def work_area() -> html.Div:
     return html.Div(
         [
+            share_basis_notice.layout(STAGE),
             html.Div(
                 [
                     html.Span("Case", className="erw-label"),
@@ -1731,4 +1733,5 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     driver_rank.register_callbacks(app, payload_id)
     estimate_changes_panel.register_callbacks(app, payload_id)
     sanity_panel.register_callbacks(app, STAGE, payload_id, pid("inherited", STAGE))
+    share_basis_notice.register_callbacks(app, STAGE, payload_id, pid("inherited", STAGE))
     trace_panel.register_callbacks(app, STAGE, payload_id, pid("inherited", STAGE))
