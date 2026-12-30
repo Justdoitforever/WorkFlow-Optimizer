@@ -219,7 +219,8 @@ class ValuationAgent:
                     )
                 )
 
-        wacc = wacc_proposals(ctx, inputs, self.market, self.fetch_sic)
+        # with this pass's risk-free rate: the cost of debt is that rate plus a spread
+        wacc = wacc_proposals(ctx, _with_pending(inputs, out), self.market, self.fetch_sic)
         covered = {p.target_path for p in wacc}
         out += wacc
         assumptions = {
@@ -273,7 +274,7 @@ class ValuationAgent:
             )
 
         # read before the method: its starting multiple is measured with this pass's price, bridge and peers
-        bridge = bridge_proposals(ctx, inputs, self.fetch_facts)
+        bridge = bridge_proposals(ctx, _with_pending(inputs, out), self.fetch_facts)
         peers = peer_proposals(ctx, inputs, self.fetch_peer)
         out += self.method_proposals(ctx, inputs, [*out, *bridge, *peers])
         out += method_research_proposals(ctx, inputs, self.research_methods, self.fetch_sic)
@@ -678,17 +679,24 @@ def bridge_proposals(
         dil["sbc_dilution"] = sb.sbc_dilution(sbc, price, dil["diluted"])
     periods = sorted({str(i.get("period")) for i in items if i.get("period")})
     proposed = {k: v for k, v in current.items() if k != "items"}
-    debt_src = str(
-        (((forecast.get("schedules") or {}).get("base") or {}).get("sources") or {}).get("debt", "")
-    )
+    sources = ((forecast.get("schedules") or {}).get("base") or {}).get("sources") or {}
+    debt_src, ebit_src = str(sources.get("debt", "")), str(sources.get("operating_income", ""))
     in_debt = "lease" in debt_src.lower()  # the model's debt tag already includes finance leases
+    from erw.engine.history import EBIT_SOURCE
+
+    already: dict[str, str] = {}
+    if in_debt:
+        already["finance_leases"] = (
+            "Already in the model's debt (" + debt_src.split(";")[0] + "): not subtracted again."
+        )
+    if ebit_src == EBIT_SOURCE:  # built up from pre-tax income, which holds the affiliates' income
+        already["equity_investments"] = (
+            "Not added: the company prints no operating income, so the model's is pre-tax income plus "
+            "interest, and that includes the income of these investments."
+        )
     proposed["items"] = [
-        {
-            **i,
-            "include": False,
-            "note": "Already in the model's debt (" + debt_src.split(";")[0] + "): not subtracted again.",
-        }
-        if in_debt and i.get("key") == "finance_leases"
+        {**i, "include": False, "note": already[str(i.get("key"))]}
+        if i.get("key") in already
         else {**i, "include": i.get("include", True)}
         for i in items
     ]

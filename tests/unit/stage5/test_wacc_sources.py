@@ -138,3 +138,18 @@ def test_regression_beta_and_rating_maths():
     assert md.synthetic_rating(3.0, table)["rating"] == "A"
     assert md.relever(1.0, 0.5, 0.2) == pytest.approx(1.4)
     assert md.industry_for("3674") == "Semiconductor" and md.industry_for("6798") == "R.E.I.T."
+
+
+def test_one_pass_uses_the_risk_free_rate_and_price_it_proposes():
+    """Nothing is accepted yet on a first run: the cost of debt is this pass's Treasury yield plus the spread,
+    and options are counted at this pass's price (treasury stock), not in full for want of one."""
+    from tests.unit.stage5.test_sec_bridge import CF
+
+    a = agent(FakeMarket())
+    a.fetch_rate = lambda d: (0.0507, "2026-11-20", "US Treasury", "https://x/t")
+    a.fetch_facts = lambda b: ("1234", CF)
+    props = {p.target_path: p for p in a.propose(ctx())}
+    kd = props["inputs.cost_of_debt"].proposed_value
+    assert kd["value"] == pytest.approx(0.0507 + 0.004, abs=1e-4) and "5.07%" in kd["source"]
+    rows = {i["key"]: i for i in props["inputs.bridge"].proposed_value["dilution"]["items"]}
+    assert rows["options"]["value"] == pytest.approx(10 * (1 - 50 / 125.5), abs=0.01)

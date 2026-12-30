@@ -106,18 +106,12 @@ def test_page_round_trips_items_and_include_toggle():
     assert merged["bridge"]["leases"] == pytest.approx(550.0)
 
 
-def test_finance_leases_inside_model_debt_are_not_subtracted_twice():
+def _agent_bridge(sources: dict[str, str]) -> dict[str, dict]:
     from erw.agents.base import AgentContext
     from erw.agents.stage5_valuation import ValuationAgent
     from erw.domain.models import StageId, StageInput
 
-    inherited = {
-        "forecast": {
-            "schedules": {
-                "base": {"sources": {"debt": "us-gaap:LongTermDebtAndCapitalLeaseObligations; 10-K"}}
-            }
-        }
-    }
+    inherited = {"forecast": {"schedules": {"base": {"sources": sources}}}}
     agent = ValuationAgent(
         research_methods=lambda s, p: {"error": "offline in tests"},
         fetch_rate=lambda d: None,
@@ -131,5 +125,19 @@ def test_finance_leases_inside_model_debt_are_not_subtracted_twice():
         current_payload={"inputs": {}},
     )
     b = next(p for p in agent.propose(ctx) if p.target_path == "inputs.bridge").proposed_value
-    fl = next(i for i in b["items"] if i["key"] == "finance_leases")
+    return {i["key"]: i for i in b["items"]}
+
+
+def test_finance_leases_inside_model_debt_are_not_subtracted_twice():
+    fl = _agent_bridge({"debt": "us-gaap:LongTermDebtAndCapitalLeaseObligations; 10-K"})["finance_leases"]
     assert fl["include"] is False and "model's debt" in fl["note"]
+
+
+def test_affiliates_are_not_added_when_operating_income_already_holds_their_income():
+    """No operating income line: the model's is pre-tax income plus interest, equity income included."""
+    from erw.engine.history import EBIT_SOURCE
+
+    own = _agent_bridge({"operating_income": EBIT_SOURCE})["equity_investments"]
+    assert own["include"] is False and "includes the income of these investments" in own["note"]
+    filed = _agent_bridge({"operating_income": "us-gaap:OperatingIncomeLoss; 10-K"})["equity_investments"]
+    assert filed["include"] is True
