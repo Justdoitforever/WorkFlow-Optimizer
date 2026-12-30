@@ -33,6 +33,7 @@ from typing import Any
 
 from erw.domain.stages.stage6_templates import ReportTemplate, substantive
 from erw.engine import basis as bs
+from erw.services import scorecard as sc
 from erw.services.report_draft import analysis, answers, catalysts, esg, risks, sections, update, watch
 from erw.services.report_draft import text as tx
 from erw.services.report_draft.sources import Sources, load
@@ -273,23 +274,13 @@ def _title(src: Sources, d: Any, rating: str) -> str:
     return f"{who}: research report"
 
 
-def _case_targets(valuation: dict[str, Any]) -> tuple[float, float] | None:
-    """Bear and bull price targets when Stage 5 set the target from a multiple: the range then spans the
-    same method as the headline target, not the DCF cross-check. None when there is no such target."""
-    cases = (valuation.get("price_target") or {}).get("cases") or {}
-    lo, hi = ((cases.get(k) or {}).get("target") for k in ("downside", "upside"))
-    ok = [float(x) for x in (lo, hi) if isinstance(x, (int, float)) and not isinstance(x, bool) and x > 0]
-    return (ok[0], ok[1]) if len(ok) == 2 else None
-
-
 def _fields(c: sections.Ctx, template: ReportTemplate) -> dict[str, Any]:
     d = c.d
     out: dict[str, Any] = {}
     if d.target:
         out["price_target"] = round(float(d.target), 2)
-    lo, hi = _case_targets(d.valuation) or (d.case_value("downside"), d.case_value("upside"))
-    if lo is not None and hi is not None:
-        out["fair_value_range"] = [round(min(lo, hi), 2), round(max(lo, hi), 2)]
+    if rng := sc.value_range(d.valuation, d.forecast):
+        out["fair_value_range"] = rng
     if c.rating:
         out["rating_or_conviction"] = c.rating
     out["market_view"] = _market_view(c)

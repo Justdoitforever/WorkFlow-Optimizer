@@ -189,13 +189,18 @@ class StageWorkflow:
             out = self._new_draft(repo, run_id, stage, payload, overrides, author, note)
         return out
 
-    def _new_draft(self, repo, run_id, stage, payload, overrides, author, note) -> StageOutput:  # type: ignore[no-untyped-def]
+    def _new_draft(  # type: ignore[no-untyped-def]
+        self, repo, run_id, stage, payload, overrides, author, note, *, follow: bool = True
+    ) -> StageOutput:
+        """``follow=False`` keeps the text as it is on newer inputs (re-approve unchanged)."""
         stage_input, parents = inherited_input(repo, run_id, stage)
         prev = repo.latest(run_id, stage)
         prev_out = repo.to_output(prev) if prev else None
         if prev_out:
             stage_input.overrides = dict(prev_out.input.overrides)
             stage_input.user_inputs = list(prev_out.input.user_inputs)
+        given = payload is not None
+        before, had = (prev_out.payload, prev_out.input.inherited) if prev_out else (None, None)
         if prev_out is None:
             # the first draft of a stage in an earnings-update run starts from the approved run it
             # updates: its payload and the inputs the analyst added there (erw.services.update_run)
@@ -207,11 +212,19 @@ class StageWorkflow:
                 stage_input.user_inputs = list(seeded.user_inputs)
                 if payload is None:
                     payload, note = seeded.payload, note or seeded.note
+                    given, had = False, seeded.inherited
         if overrides is not None:
             stage_input.overrides = overrides
         if payload is None:
             payload = prev_out.payload if prev_out else STAGES[stage].empty_payload()
-        payload = STAGES[stage].prepare(payload)
+        spec, moved = STAGES[stage], had is not None and had != stage_input.inherited
+        payload = spec.settle(
+            spec.prepare(payload),
+            had if had is not None else stage_input.inherited,
+            before,
+            typed=given,
+            now=stage_input.inherited if moved and follow else None,
+        )
         if prev is not None and prev.status in OPEN:
             prev.status = Status.SUPERSEDED.value
         out = StageOutput(
@@ -242,7 +255,10 @@ class StageWorkflow:
         with self.Session.begin() as s:
             repo = Repository(s)
             row = self._open_draft(repo, run_id, stage)
-            row.payload_json = STAGES[stage].prepare(payload)
+            spec = STAGES[stage]
+            row.payload_json = spec.settle(
+                spec.prepare(payload), _inherited(row), row.payload_json, typed=True
+            )
             if overrides is not None:
                 row.input_json = {**row.input_json, "overrides": overrides}
             s.flush()
@@ -372,7 +388,8 @@ class StageWorkflow:
             if decision != Decision.REJECTED and proposal_ids:
                 # the same normalisation as a save, so an accepted value is stored in its final form
                 # (Stage 4: statements recomputed from the accepted base year and drivers)
-                row.payload_json = STAGES[stage].prepare(payload)
+                spec = STAGES[stage]
+                row.payload_json = spec.settle(spec.prepare(payload), _inherited(row), row.payload_json)
                 row.evidence_ids = sorted(evidence_ids)
             s.flush()
             out = repo.to_output(row)
@@ -449,7 +466,8 @@ class StageWorkflow:
                     )
                 )
             if proposal_ids:
-                row.payload_json = STAGES[stage].prepare(payload)
+                spec = STAGES[stage]
+                row.payload_json = spec.settle(spec.prepare(payload), _inherited(row), row.payload_json)
             s.flush()
             out = repo.to_output(row)
         for event in published:
@@ -587,6 +605,7 @@ class StageWorkflow:
             if latest is not None and latest.output_id != prev.output_id and latest.status in OPEN:
                 latest.status = Status.SUPERSEDED.value
             prev_out = repo.to_output(prev)
+            payload = STAGES[stage].settle(payload, prev_out.input.inherited, prev_out.payload, typed=True)
             out = repo.add_output(
                 StageOutput(
                     run_id=run_id,
@@ -674,7 +693,9 @@ class StageWorkflow:
             row = repo.latest(run_id, stage)
             if row is None or row.status != Status.STALE.value:
                 raise WorkflowError("Only a STALE stage can be re-approved unchanged.")
-            out = self._new_draft(repo, run_id, stage, dict(row.payload_json), None, self.analyst, note)
+            out = self._new_draft(
+                repo, run_id, stage, dict(row.payload_json), None, self.analyst, note, follow=False
+            )
             new_row = repo.row(out.output_id)
             # proposals carried over were already decided on the earlier version
             issues = STAGES[stage].approval_issues(new_row.payload_json, _inherited(new_row))

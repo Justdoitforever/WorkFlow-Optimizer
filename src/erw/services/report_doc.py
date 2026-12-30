@@ -466,6 +466,11 @@ def editor_checks(view: dict[str, Any], inherited: dict[str, Any]) -> EditorChec
     forecast = inherited.get(StageId.FORECAST.key) or {}
     # numbers against the model: errors are among the approval issues above (erw.services.report_checks,
     # through the stage's approval rule); warnings and unverified numbers are on the editor's Checks tab
+    changed = (view.get("figures") or {}).get("changes") or []
+    if changed:
+        n, one = len(changed), len(changed) == 1
+        text = f"{n} figure{'' if one else 's'} updated from the approved stages: see the Checks tab"
+        out.items.append(Check("warn", text, "fields"))
     brief = inherited.get(StageId.BRIEF.key) or {}
     rules = brief.get("decision_rules") or []
     if rules:

@@ -25,6 +25,7 @@ from app.components.plan_view import load as load_json
 from app.components.report_view import report_view
 from app.components.stage_panel import pid
 from erw.domain.models import Framing, StageId
+from erw.domain.stages import STAGES
 from erw.domain.stages.stage6_templates import ReportTemplate, framing_of, report_template
 from erw.domain.stages.stage6_view import DEFAULT_DISCLAIMER, norm_question
 from erw.exhibits import report as exr
@@ -235,14 +236,14 @@ def from_valuation(view: dict[str, Any], inherited: dict[str, Any]) -> tuple[dic
     if not isinstance(target, (int, float)) or isinstance(target, bool) or target <= 0:
         target, what = sc.weighted_value(val, fc), "value"
     weighted = target
-    cases = [v for v in (sc.case_value(val, c) for c in ("downside", "base", "upside")) if v is not None]
-    if weighted is None and not cases:
+    rng = sc.value_range(val, fc)
+    if weighted is None and not rng:
         return view, "No approved Stage 5 valuation to take values from."
     out = dict(view)
     if weighted is not None:
         out["price_target"] = round(weighted, 2)
-    if cases:
-        out["fair_value_range"] = [round(min(cases), 2), round(max(cases), 2)]
+    if rng:
+        out["fair_value_range"] = rng
     price = sc.share_price(val)
     note = f"From Stage 5: {what} {weighted:,.2f}" if weighted is not None else "From Stage 5"
     if price and weighted is not None:
@@ -412,7 +413,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         ex_ids = [x["id"]["eid"] for x in ctx.inputs_list[-3]]
         for eid, t, c, st in zip(ex_ids, ex_title, ex_cap, ex_set, strict=False):
             new = exr.update(new, eid, title=(t or "").strip(), caption=(c or "").strip(), settings=st or "")
-        new = rd.with_doc(new)
+        new = STAGES[StageId.VIEW].settle(rd.with_doc(new), inherited, view, typed=True)
         text = dump(new)
         if parse(text) == parse(payload_text):
             return no_update, no_update
@@ -464,6 +465,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         inherited = load_json(inherited_text)
         brief = inherited.get(StageId.BRIEF.key) or {}
         view = editor_view(payload_text, inherited)
+        before = view
         msg: Any = no_update
         note: Any = no_update
         ex_msg: Any = no_update
@@ -552,7 +554,8 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             if out is None:
                 return nothing
             view = parse(out)
-        return dump(rd.with_doc(view)), None, msg, note, ex_msg
+        view = STAGES[StageId.VIEW].settle(rd.with_doc(view), inherited, before)
+        return dump(view), None, msg, note, ex_msg
 
     # -------------------------------------------------- consistency checks (only while their tab is open)
     @app.callback(
@@ -610,11 +613,13 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         fixes = fixes or []
         if not 0 <= trig["i"] < len(fixes):
             return no_update, no_update, no_update
-        view = editor_view(payload_text, load_json(inherited_text))
-        fixed, message = rc.apply_fix(view, fixes[trig["i"]])
+        inherited = load_json(inherited_text)
+        view = editor_view(payload_text, inherited)
+        fixed, message = rc.apply_fix(view, fixes[trig["i"]], inherited)
         if fixed is view:
             return no_update, no_update, html.Div(message, className="text-danger small")
-        return dump(rd.with_doc(fixed)), None, html.Div(message, className="text-success small")
+        fixed = STAGES[StageId.VIEW].settle(rd.with_doc(fixed), inherited, view)
+        return dump(fixed), None, html.Div(message, className="text-success small")
 
     @app.callback(
         Output("rep-tabs", "active_tab", allow_duplicate=True),

@@ -405,6 +405,7 @@ class Seed:
     note: str
     overrides: dict[str, Any] = field(default_factory=dict)
     user_inputs: list[Any] = field(default_factory=list)
+    inherited: dict[str, Any] | None = None  # the approved stages the carried payload was written on
 
 
 def revalued(payload: dict[str, Any], forecast_row: Any) -> tuple[dict[str, Any], str]:
@@ -529,6 +530,7 @@ def seed(repo: Any, run_id: str, stage: StageId) -> Seed | None:
         note,
         dict(had.overrides),
         list(had.user_inputs),
+        dict(had.inherited),
     )
 
 

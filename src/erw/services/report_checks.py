@@ -36,6 +36,7 @@ from datetime import date
 from typing import Any
 
 from erw.domain.models import ClaimType, StageId
+from erw.services import figures
 from erw.services import report_consistency as co
 from erw.services import report_numbers as rn
 from erw.services import scorecard as sc
@@ -46,6 +47,7 @@ GROUPS = {
     "numbers": "Numbers match the model",
     "consistency": "Internal consistency",
     "contradictions": "The report agrees with itself",
+    "figures": "Figures that follow the approved stages",
     "claims": "Claims and evidence",
     "exhibits": "Exhibits",
     "freshness": "Freshness",
@@ -972,6 +974,7 @@ def run(view: dict[str, Any], inherited: dict[str, Any], ctx: Context | None = N
     rep.items += consistency_items(view, inherited, refs)
     rep.items += method_items(view, inherited)
     rep.items += contradiction_items(view, inherited, refs, read, ctx, rep.skipped)
+    rep.items += figure_items(view, inherited, rep.errors)
     rep.items += claim_items(view, inherited, ctx)
     rep.items += exhibit_items(view, ctx, refs)
     if ctx is not None:
@@ -988,7 +991,67 @@ def run(view: dict[str, Any], inherited: dict[str, Any], ctx: Context | None = N
     return rep
 
 
-BLOCKING_GROUPS = ("numbers", "consistency", "contradictions", "exhibits")
+def figure_items(view: dict[str, Any], inherited: dict[str, Any], errors: list[Item]) -> list[Item]:
+    """The figures linked to the approved stages (erw.services.figures): what changed with the stages,
+    what could not be written again, and which figures are the analyst's own."""
+    out: list[Item] = []
+    data = view.get("figures") or {}
+    if data.get("problem"):
+        text = f"The report's figures could not be linked to the approved stages ({data['problem']}): they "
+        return [Item("figures.problem", "figures", WARNING, text + "do not follow them", "Whole report")]
+
+    def target(key: str) -> str:
+        head = key.split(":", 1)
+        return (
+            head[1]
+            if head[0] == "section"
+            else {"answer": "questions", "exhibit": "exhibits"}.get(head[0], "fields")
+        )
+
+    said = {(i.target, i.start, i.found) for i in errors}
+    for x in figures.out_of_date(view, inherited):
+        t = target(x["key"])
+        if (t, x["s"], x["t"]) in said or (x["s"] < 0 and any(i.target == t and i.fix for i in errors)):
+            continue  # the number checks already say it, with their own fix
+        blocks = bool(x["now"])
+        text = f"{x['t']} is given for {x['l']}; " + (
+            f"the approved value is {x['now']}" if blocks else f"{x['why']}, so it was left as it is"
+        )
+        if blocks and x["why"]:
+            text += f" ({x['why']})"
+        item = Item("figures.out_of_date", "figures", ERROR if blocks else WARNING, text, x["where"], t)
+        item.found, item.expected, item.start = x["t"], x["now"], x["s"]
+        rewrite = blocks and not x["why"]
+        item.fix = {"kind": "follow_figure" if rewrite else "keep_figure", "key": x["key"], "start": x["s"]}
+        item.fix["label"] = x["t"]
+        item.fix_label = f"Update to {x['now']}" if rewrite else "Keep it as my own figure"
+        out.append(item)
+    by_place: dict[tuple[str, str], list[str]] = {}
+    for c in data.get("changes") or []:
+        by_place.setdefault((str(c["where"]), str(c["key"])), []).append(f"{c['l']} {c['was']} → {c['now']}")
+    for (where, key), what in by_place.items():
+        n = len(what)
+        text = f"{n} figure{'s' if n != 1 else ''} updated from the approved stages: " + "; ".join(what)
+        text += ". Read the sentences around them"
+        beside = list(
+            dict.fromkeys(t for c in data["changes"] if str(c["key"]) == key for t in c.get("beside", []))
+        )
+        text += f": they also hold figures that are not linked ({', '.join(beside)})." if beside else "."
+        out.append(Item("figures.updated", "figures", WARNING, text, where, target(key)))
+    linked, own = figures.count(view)
+    if linked or own:
+        text = f"{linked} figures follow the approved stages; {own} you typed stay as you wrote them"
+        out.append(Item("figures.linked", "figures", PASS, text, "Whole report"))
+    for x in figures.own_figures(view, inherited):
+        text = f"{x['t']} ({x['l']}) is your own figure and equals the approved value today"
+        item = Item("figures.own", "figures", PASS, text, x["where"], target(x["key"]), x["t"])
+        item.fix = {"kind": "follow_figure", "key": x["key"], "start": x["s"], "label": x["t"]}
+        item.fix_label = "Follow the approved value"
+        out.append(item)
+    return out
+
+
+BLOCKING_GROUPS = ("numbers", "consistency", "contradictions", "figures", "exhibits")
 _RUNS: Bounded[str, Report] = Bounded(4)  # whole reports, so only the few being edited
 
 
@@ -1035,12 +1098,23 @@ def attention(wf: Any, run_id: str) -> list[dict[str, Any]]:
     ]
 
 
-def apply_fix(view: dict[str, Any], fix: dict[str, Any]) -> tuple[dict[str, Any], str]:
+def apply_fix(
+    view: dict[str, Any], fix: dict[str, Any], inherited: dict[str, Any] | None = None
+) -> tuple[dict[str, Any], str]:
     """Apply a one-click fix. Returns (payload, message); the payload is unchanged if the text moved."""
     out = dict(view)
     if fix.get("kind") == "set_field":
         out[str(fix["field"])] = fix.get("value")
         return out, f"Set {str(fix['field']).replace('_', ' ')} to {fix.get('value')}."
+    if fix.get("kind") in ("follow_figure", "keep_figure"):
+        key, start = str(fix.get("key")), int(fix.get("start", -1))
+        if fix["kind"] == "keep_figure":
+            done, said = figures.keep(view, key, start), "stays as you wrote it"
+        else:
+            done, said = figures.follow(view, inherited or {}, key, start), "follows the approved stages"
+        if done is view:
+            return view, "The text changed since the check ran: run the checks again."
+        return done, f"{fix.get('label') or 'The figure'} now {said}."
     if fix.get("kind") != "replace":
         return view, "Nothing to apply."
     secs = [dict(s) for s in _sections(view)]

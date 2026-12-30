@@ -84,6 +84,20 @@ class StageSpec:
         """Normalise a draft payload before it is stored (e.g. fill defaults). Default: unchanged."""
         return payload
 
+    def settle(
+        self,
+        payload: dict[str, Any],
+        inherited: dict[str, Any],
+        before: dict[str, Any] | None = None,
+        *,
+        typed: bool = False,
+        now: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """The draft after a change from ``before``, on the approved stages it was written on (``inherited``)
+        and, for a new version, those it moves to (``now``). ``typed``: the analyst's typing, not an
+        agent's text. Default: unchanged."""
+        return payload
+
     def parse(self, payload: dict[str, Any]) -> BaseModel:
         return self.payload_model.model_validate(payload)
 

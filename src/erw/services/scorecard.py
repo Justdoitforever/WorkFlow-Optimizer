@@ -149,6 +149,20 @@ def target_weighted_value(valuation: dict[str, Any], forecast: dict[str, Any]) -
     return v if v is not None and v > 0 else weighted_value(valuation, forecast)
 
 
+def value_range(valuation: dict[str, Any], forecast: dict[str, Any] | None = None) -> list[float] | None:
+    """The report's value range, one definition for the drafting engine, the editor and the linked field:
+    the bear and bull price targets when Stage 5 set the target from a multiple (the same method as the
+    headline target), else the lowest to highest DCF case value."""
+    cases = (valuation.get("price_target") or {}).get("cases") or {}
+    ends = [_num((cases.get(k) or {}).get("target")) for k in ("downside", "upside")]
+    vals = [v for v in ends if v is not None and v > 0]
+    if len(vals) != 2:
+        vals = [
+            v for v in (case_value(valuation, c) for c in ("downside", "base", "upside")) if v is not None
+        ]
+    return [round(min(vals), 2), round(max(vals), 2)] if vals else None
+
+
 def dcf_cross_check(valuation: dict[str, Any], forecast: dict[str, Any] | None = None) -> dict[str, Any]:
     """The DCF value that may be shown next to the price target, and why there is none when there is none:
     ``{value, label, why}``.

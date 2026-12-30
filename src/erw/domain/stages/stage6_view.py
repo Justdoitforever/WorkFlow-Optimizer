@@ -107,6 +107,8 @@ class ViewOutput(BaseModel):
     # report quality (erw.services.report_quality): {"rubric": id, "self": [criterion ids the analyst
     # ticked], "excluded": [criterion ids set aside]}. Advisory only; never read by the approval rule.
     quality: dict[str, Any] = Field(default_factory=dict)
+    # which figures follow the approved stages and which are the analyst's own (erw.services.figures)
+    figures: dict[str, Any] = Field(default_factory=dict)
     disclaimer: str = DEFAULT_DISCLAIMER
     # report layout (erw.domain.stages.stage6_templates.LAYOUTS): "" = the framing's own template;
     # "cfa_research_challenge" lays a sell-side call out under the CFA Research Challenge headings
@@ -158,6 +160,25 @@ class ViewStage(StageSpec):
         from erw.services.report_doc import merge_drafts  # late: services import the stage specs
 
         return merge_drafts(payload)
+
+    def settle(
+        self,
+        payload: dict[str, Any],
+        inherited: dict[str, Any],
+        before: dict[str, Any] | None = None,
+        *,
+        typed: bool = False,
+        now: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """The report's figures stay linked to the approved stages through the change, and take their
+        values in ``now`` (erw.services.figures). If that fails the text is saved as it is, and says so."""
+        from erw.services import figures  # late: services import the stage specs
+
+        try:
+            out = figures.settle(payload, inherited, before, typed=typed)
+            return figures.refresh(out, now) if now is not None else out
+        except Exception as exc:  # noqa: BLE001 - a linking fault must never lose the analyst's text
+            return {**payload, "figures": {"problem": f"{type(exc).__name__}: {exc}"}}
 
     def rule_issues(self, model: ViewOutput) -> list[str]:
         issues = []

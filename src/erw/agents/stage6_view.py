@@ -629,6 +629,9 @@ class ViewAgent:
         """The draft on each earlier set of approved inputs (no filing is read again for it): a report
         field or a table equal to it is the engine's own, so it may be written again. [] when the inputs
         cannot be read back: then every field and table counts as the analyst's."""
+        import copy
+
+        from erw.services import figures
         from erw.services import report_draft as rdft
         from erw.services.report_draft import stale
 
@@ -637,7 +640,19 @@ class ViewAgent:
         for inh in ctx.previous():
             try:
                 src = rdft.load(ctx.run_id, inh, blank, context=context, client=self.client, edgar=False)
-                out.append(rdft.draft(src, report_template(view, inh), blank))
+                d = rdft.draft(src, report_template(view, inh), blank)
+                out.append(d)
+                # the report's linked figures have moved to today's values since: so does this copy, or an
+                # engine table and field would no longer be recognised as the engine's
+                then, now = figures.approved(inh), figures.approved(ctx.input.inherited)
+                follow = lambda t: figures.follow_text(t, then, now) if isinstance(t, str) else t  # noqa: E731,B023
+                moved = copy.copy(d)
+                moved.sections = [copy.copy(s) for s in d.sections]
+                for s in moved.sections:
+                    s.body = follow(s.body)
+                moved.title = follow(d.title)
+                moved.fields = {k: follow(v) for k, v in d.fields.items()}
+                out.append(moved)
             except Exception as exc:  # noqa: BLE001 - said; the comparison is then left out
                 ctx.notes.append(
                     f"The report's earlier inputs could not be read back ({type(exc).__name__}: {exc}): "
