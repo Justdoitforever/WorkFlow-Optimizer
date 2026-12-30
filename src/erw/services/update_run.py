@@ -489,7 +489,18 @@ def rolled_forecast(payload: dict[str, Any], history_row: Any) -> tuple[dict[str
             f"{len(dropped)} driver(s) not carried because they hold no value for these years "
             f"({', '.join(sorted(dropped)[:6])}{'…' if len(dropped) > 6 else ''}): the agent proposes them"
         )
-    return {**payload, "assumptions": kept}, "; ".join(how)
+    out = {**payload, "assumptions": kept}
+    # the year-in-progress block is the earlier run's: once its year is reported it is not carried (the
+    # model would set the new first forecast year to last year's estimate); the agents propose the new one
+    schedules = payload.get("schedules") or {}
+    block = schedules.get("current_year") or {}
+    if block and not qt.same_year(block, base):
+        out["schedules"] = {k: v for k, v in schedules.items() if k not in ("current_year", "quarters")}
+        how.append(
+            f"the year-in-progress figures for {qt.block_year(block)} are not carried: that year is "
+            f"reported, and the Stage 4 agents propose {periods[0][:6]}'s own quarters or guidance"
+        )
+    return out, "; ".join(how)
 
 
 def seed(repo: Any, run_id: str, stage: StageId) -> Seed | None:

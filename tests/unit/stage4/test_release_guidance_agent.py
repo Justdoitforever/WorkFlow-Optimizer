@@ -126,3 +126,21 @@ def test_a_release_without_guidance_says_so(tmp_path):
     html = fx.release(guidance="")
     assert ReleaseGuidanceAgent(fx.client(tmp_path, html=html)).propose(c) == []
     assert any("gives no guidance" in n for n in c.notes)
+
+
+def test_last_years_block_does_not_stop_the_guided_year(tmp_path):
+    # an earnings update: the accepted base year and its year-in-progress block are still last year's
+    # (FY2025, three quarters reported) while Stage 3 now holds FY2025. The agent proposes FY2026's
+    # guided year instead of leaving FY2025's block to be applied to FY2026 (ADBE rehearsal)
+    old_base = {"periods": ["FY2025E", "FY2026E"], "revenue": 900.0}
+    old = {"fy": "FY2025", "period": "FY2025E", "apply": True,
+           "quarters": {"Q1 FY2025": 240.0, "Q2 FY2025": 250.0, "Q3 FY2025": 260.0}}  # fmt: skip
+    c = ctx({"schedules": {"base": old_base, "current_year": old}})
+    props = ReleaseGuidanceAgent(fx.client(tmp_path)).propose(c)
+    (block,) = [p for p in props if p.target_path == "schedules.current_year"]
+    assert block.proposed_value["fy"] == "FY2026" and block.proposed_value["guided"]
+    # a block for the year the model forecasts now is still the analyst's: nothing is proposed over it
+    live = {"fy": "FY2026", "period": "FY2026E", "apply": False, "guided": True, "quarters": {}}
+    c = ctx({"schedules": {"base": BASE, "current_year": live}})
+    props = ReleaseGuidanceAgent(fx.client(tmp_path)).propose(c)
+    assert not [p for p in props if p.target_path == "schedules.current_year"]

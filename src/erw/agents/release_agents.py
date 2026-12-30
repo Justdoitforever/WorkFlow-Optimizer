@@ -451,9 +451,18 @@ class ReleaseGuidanceAgent:
         have = (current.get("schedules") or {}).get("current_year") or {}
         history = ctx.input.effective().get("history") or {}
         facts = history.get("facts") or []
-        if not base or not facts or have.get("quarters") or have.get("guided"):
+        if not base or not facts:
             return []
         table = history_table(facts)
+        # the accepted base year is last year's until the Stage 4 agent's new base year (proposed in the
+        # same pass) is accepted, and so is the block held for it: read the forecast years Stage 3 gives now
+        fresh = quarters.rolled_periods(facts, list(base.get("periods") or []))
+        if fresh != list(base.get("periods") or []):
+            base = {**base, "periods": fresh}
+        if not quarters.same_year(have, base):
+            have = {}  # held for a year that is history now: not this year's block
+        if have.get("quarters") or have.get("guided"):
+            return []
         block = quarters.current_year_block(facts, base, table.fy_ends, guidance)
         if not block or block.get("quarters") or not block.get("guided"):
             return []

@@ -519,3 +519,48 @@ def test_a_quarter_end_balance_never_stands_in_for_the_fiscal_year() -> None:
     assert d["history"]["current"]["FY2026"] == pytest.approx(3421.051)
     rate = out["schedules"]["base_rates"]["deferred_pct"]["by_year"]["FY2026"]
     assert rate == pytest.approx(3421.051 / out["schedules"]["base"]["revenue"], rel=1e-3)
+
+
+def test_a_year_in_progress_block_for_another_year_is_never_applied(models: dict[str, Any]) -> None:
+    # the first forecast year is FY2027E; a block left from FY2026 (the base year moved on) would set
+    # FY2027E to FY2026's estimate. It is taken out, the year stays with the annual drivers, a note says so
+    from erw.engine import quarters as qt
+
+    plain = fc.recalc(copy.deepcopy(models["crwd"]))
+    out = copy.deepcopy(models["crwd"])
+    first = out["schedules"]["base"]["periods"][0]
+    assert first == "FY2027E"
+    out["schedules"]["current_year"] = {
+        "fy": "FY2026",
+        "period": "FY2026E",
+        "line": "revenue",
+        "apply": True,
+        "quarters": {"Q1 FY2026": 1103.434, "Q2 FY2026": 1168.952, "Q3 FY2026": 1234.244},
+        "prior": {"Q1 FY2025": 921.0, "Q2 FY2025": 963.9, "Q3 FY2025": 1010.2, "Q4 FY2025": 1058.5},
+    }
+    new = fc.recalc(out)
+    assert "current_year" not in new["schedules"] and "quarters" not in new["schedules"]
+    note = new["schedules"][qt.RETIRED]
+    assert note["fy"] == "FY2026" and note["first"] == first
+    assert "FY2026" in note["reason"] and "not applied to FY2027E" in note["reason"]
+    for case in new["statements"]:
+        assert new["statements"][case]["income_statement"]["revenue"] == pytest.approx(
+            plain["statements"][case]["income_statement"]["revenue"]
+        ), case
+    assert [a["values"] for a in new["assumptions"]] == [a["values"] for a in plain["assumptions"]]
+    # the note stays while the year has no block of its own, and goes when one is in place
+    assert qt.RETIRED in fc.recalc(new)["schedules"]
+    new["schedules"]["current_year"] = {"fy": "FY2027", "period": "FY2027E", "quarters": {}, "apply": False}
+    assert qt.RETIRED not in fc.recalc(new)["schedules"]
+
+
+def test_a_block_that_names_no_year_is_left_alone() -> None:
+    from erw.engine import quarters as qt
+
+    base = {"periods": ["FY2027E", "FY2028E"]}
+    assert qt.same_year({"quarters": {"Q1": 1.0}}, base) and qt.same_year({}, base)
+    assert qt.same_year({"fy": "FY2027"}, base) and not qt.same_year({"fy": "FY2026"}, base)
+    assert not qt.same_year({"period": "FY2026E", "fy": "FY2026"}, base)
+    payload = {"schedules": {"base": base, "current_year": {"quarters": {"Q1": 1.0}}}}
+    assert qt.retire_stale(payload) is payload
+    assert qt.retire_stale({"schedules": {"current_year": {"fy": "FY2026"}}})["schedules"]["current_year"]

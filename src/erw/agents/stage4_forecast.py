@@ -478,6 +478,8 @@ def _current_year(
     if not block:
         return []
     have = (current.get("schedules") or {}).get("current_year") or {}
+    if not quarters.same_year(have, base):
+        have = {}  # held for a year that is history now: neither its figures nor its on/off switch carry
     if not block.get("quarters"):
         notes.append(str(block.get("reason") or ""))
         if not block.get("guided") or (have.get("guided") and have.get("prior") == block["prior"]):

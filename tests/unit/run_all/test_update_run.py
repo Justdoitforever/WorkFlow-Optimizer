@@ -657,3 +657,27 @@ def test_the_note_names_the_basis_of_each_guidance_line():
     body = next(s for s in draft.sections if s.topic == "update_guidance").body
     assert "GAAP EPS of $21.25 to $21.45" in body and "non-GAAP EPS of $28.00 to $28.20" in body
     assert body.count("EPS of") == 2 and "Q1 FY" in body and "Q1FY" not in body
+
+
+def test_last_years_year_in_progress_block_is_not_rolled_onto_the_new_year():
+    # the earlier run held FY(first-1)'s reported quarters; the update's first forecast year is `first`.
+    # Carried on, the model set `first` to last year's estimate (ADBE rehearsal: FY2027E = FY2026E's total)
+    from erw.engine.history import base_year, history_table
+
+    history = industrial()["history"]
+    periods = base_year(history_table(history["facts"]))["periods"]
+    first = periods[0]
+    last_fy = f"FY{int(first[2:6]) - 1}"
+    rows = [{"driver": "revenue_growth", "case": "base", "values": dict.fromkeys(periods, 0.1)}]
+    stale = {"fy": last_fy, "period": f"{last_fy}E", "apply": True, "quarters": {f"Q1 {last_fy}": 100.0}}
+    payload = {"assumptions": rows, "schedules": {"current_year": stale, "quarters": {"base": []}, "keep": 1}}
+    out, how = update_run.rolled_forecast(payload, Row(history))
+    assert out["schedules"] == {"keep": 1}
+    assert f"year-in-progress figures for {last_fy} are not carried" in how and first[:6] in how
+    assert payload["schedules"]["current_year"] is stale  # the earlier run's payload is not touched
+    # a block for the year that is still the first forecast year is the analyst's: carried
+    live = {**stale, "fy": first[:6], "period": first}
+    out, how = update_run.rolled_forecast(
+        {"assumptions": rows, "schedules": {"current_year": live}}, Row(history)
+    )
+    assert out["schedules"]["current_year"] == live and "not carried" not in how

@@ -342,6 +342,81 @@ def _bank_block(
 YEAR_GAP = 0.15  # rest-of-year quarters this far from the reported ones get a warning
 
 
+RETIRED = "current_year_retired"
+
+
+def rolled_periods(facts: list[dict[str, Any]], periods: list[str]) -> list[str]:
+    """``periods`` (forecast year labels) moved on when Stage 3 already holds a reported year at or past
+    the first of them: the same number of years starting after the latest reported fiscal year. Unchanged
+    when the first forecast year is not reported (or the labels cannot be read)."""
+    from erw.engine.statements import item_key
+
+    ends = [
+        _d(m.group(2)).year
+        for f in facts
+        if f.get("status", "approved") == "approved"
+        and item_key(str(f.get("line_item") or "")) == "revenue"
+        and (m := FULL_YEAR.match(str(f.get("period") or "").strip()))
+    ]
+    try:
+        first = int(str(periods[0])[2:6])
+    except (IndexError, ValueError):
+        return periods
+    if not ends or max(ends) < first:
+        return periods
+    return [f"FY{max(ends) + i}E" for i in range(1, len(periods) + 1)]
+
+
+def block_year(block: dict[str, Any] | None) -> str:
+    """The fiscal year a ``schedules.current_year`` block is for ("FY2026"), "" when it names none."""
+    b = block or {}
+    return str(b.get("period") or b.get("fy") or "")[:6]
+
+
+def same_year(block: dict[str, Any] | None, base: dict[str, Any] | None) -> bool:
+    """Whether ``block`` is for the first forecast year of ``base``. A block that names no year, or a base
+    with no forecast years, cannot be told apart and counts as the same."""
+    periods = list((base or {}).get("periods") or [])
+    year = block_year(block)
+    return not block or not periods or not year or year == str(periods[0])[:6]
+
+
+def retire_stale(payload: dict[str, Any]) -> dict[str, Any]:
+    """``payload`` with a ``schedules.current_year`` block for another year than the first forecast year
+    taken out, and ``schedules.current_year_retired`` saying so.
+
+    The block holds one fiscal year's reported quarters (or guidance) and sets that year's revenue. When
+    the base year moves on (the 10-K or the earnings release closed the year, an earnings update rolled
+    the model forward) the block describes a year that is now history. Applied to the new first forecast
+    year it would set that year to last year's estimate, so it is never applied: the year is left to the
+    annual drivers until the Stage 4 agents propose the new year's block, and the page says why."""
+    schedules = payload.get("schedules") or {}
+    base = schedules.get("base") or {}
+    block = schedules.get("current_year") or {}
+    periods = list(base.get("periods") or [])
+    first = str(periods[0]) if periods else ""
+    note = schedules.get(RETIRED) or {}
+    if same_year(block, base):
+        # the note goes once a block for the year is in place, or the forecast years moved again
+        if note and (block or note.get("first") != first):
+            return {**payload, "schedules": {k: v for k, v in schedules.items() if k != RETIRED}}
+        return payload
+    was = block_year(block)
+    what = "reported quarters" if block.get("quarters") or block.get("bank") else "guidance"
+    sched = {k: v for k, v in schedules.items() if k not in ("current_year", "quarters")}
+    sched[RETIRED] = {
+        "fy": was,
+        "first": first,
+        "reason": (
+            f"The year-in-progress figures held here were {was}'s ({what}), and the first forecast year "
+            f"is now {first}. They are not applied to {first}: its revenue comes from the annual drivers "
+            f"until the Stage 4 agents propose {first[:6]}'s own quarters or guidance. Run the Stage 4 "
+            "agents again to get them."
+        ),
+    }
+    return {**payload, "schedules": sched}
+
+
 def year_check(block: dict[str, Any], annual: dict[str, float]) -> str:
     """A warning when the current year's reported quarters are not added to the forecast (another revenue
     measure, out of sequence, switched off) and the annual forecast implies quarters far from them: the

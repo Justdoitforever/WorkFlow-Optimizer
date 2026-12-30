@@ -544,6 +544,8 @@ def recalc(payload: dict[str, Any]) -> dict[str, Any]:
     and downside cases built from risks (``schedules.case_shocks``, erw.engine.shocks) are then derived from
     the finished base case."""
     payload, held = shocks.detach(payload)
+    # a year-in-progress block for a year that is no longer the first forecast year is never applied
+    payload = quarters.retire_stale(payload)
     pre = (payload.get("schedules") or {}).get("base")
     # a bank's forecast runs on loans, deposits and the margin, and a SaaS forecast on its revenue build
     # (ARR, retention, RPO, mix): segment revenue trees do not drive them
