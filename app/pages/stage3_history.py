@@ -290,6 +290,42 @@ def _flag_card(f: dict[str, Any]) -> html.Div:
     )
 
 
+def share_basis_section(payload: dict[str, Any]) -> html.Div | None:
+    """The stock splits applied to the figures (erw.ingest.share_splits), what was left as filed and what
+    the restatement does not cover. Nothing when the filings confirm no split."""
+    from erw.ingest import share_splits as ss
+
+    basis = payload.get("share_basis") if isinstance(payload.get("share_basis"), dict) else {}
+    text = ss.note(basis)
+    if not text:
+        return None
+    lines: list[Any] = [html.Div([html.I(className="bi bi-scissors me-1"), html.B("Share basis. "), text])]
+    restated = basis.get("restated")
+    if isinstance(restated, int):
+        lines.append(
+            html.Div(
+                f"{restated} share and per-share figure(s) restated; each keeps its filed value and the "
+                "reason (shown as an adjusted value)."
+            )
+        )
+    for s in ss.splits_of(basis):
+        lines.append(html.Div("Evidence: " + "; ".join(s.evidence) + ".", className="small"))
+    undated = [str(u) for u in basis.get("undated") or []]
+    if undated:
+        lines.append(
+            html.Div(
+                f"Left as entered ({len(undated)}): share or per-share figures from an import or typed in "
+                "carry no filing date, so their share basis cannot be told. Check: "
+                + "; ".join(undated[:8])
+                + (" ..." if len(undated) > 8 else "")
+                + ".",
+                className="small",
+            )
+        )
+    lines.append(html.Div(str(basis.get("limits") or ss.limits()), className="small text-muted"))
+    return html.Div(lines, className="alert alert-info mt-3 mb-0", id=f"{P}-share-basis")
+
+
 def flags_section(payload: dict[str, Any]) -> html.Div | None:
     """Flags as cards: open first, then by severity."""
     flags = [f for f in payload.get("flags") or [] if isinstance(f, dict)]
@@ -1136,7 +1172,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         return (
             summary_tiles(data, approved_annual, S.build(facts, "quarterly", lines=lines)),
             snapshot_charts(approved_annual),
-            flags_section(data),
+            [share_basis_section(data), flags_section(data)],
             extras_section(data),
             *[statement_table(sts[key]) for key in S.STATEMENTS],
             options,

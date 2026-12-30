@@ -55,6 +55,8 @@ class Sources:
     # an earnings-update run: the filings it reacts to and the earlier approved run's history, forecast,
     # valuation and view (erw.services.update_run.context), plus this run's approved history; else None
     update: dict[str, Any] | None = None
+    # the stock splits Stage 3 restated history for (erw.ingest.share_splits.note); "" when none
+    share_basis_note: str = ""
     _short: dict[int, str] = field(default_factory=dict, repr=False, compare=False)
 
     @property
@@ -110,6 +112,9 @@ def load(
         refs=refs or Refs(),
         brief=brief,
     )
+    from erw.ingest import share_splits
+
+    src.share_basis_note = share_splits.note((inherited.get(StageId.HISTORY.key) or {}).get("share_basis"))
     try:
         from erw.services import research_docs
 

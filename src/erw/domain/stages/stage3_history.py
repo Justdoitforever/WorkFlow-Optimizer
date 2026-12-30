@@ -69,6 +69,10 @@ class HistoryView(BaseModel):
     # FinBERT tone of the quarter's earnings call (erw.nlp.finbert summary), optionally with the change
     # vs a previous call; added through accepted proposals in earnings-update runs; AI-generated
     earnings_call_sentiment: list[dict[str, Any]] = Field(default_factory=list)
+    # stock splits, reverse splits and stock dividends confirmed by the filings (erw.ingest.share_splits):
+    # {"splits": [...], "unclear": [...], "restated": n, "undated": [...]}. Every share and per-share fact
+    # filed before a split is restated to today's basis when the stage is saved (HistoryStage.prepare).
+    share_basis: dict[str, Any] = Field(default_factory=dict)
 
 
 class HistoryStage(StageSpec):
@@ -84,6 +88,27 @@ class HistoryStage(StageSpec):
         RuleCheck("Every adjusted value has a reason", ("adjusted value",)),
         RuleCheck("The statements tie", ("statements do not tie",)),
     )
+
+    def prepare(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Share counts and per-share figures on one basis: those filed before a confirmed split are
+        restated (the filed value stays on the fact). Without a split on the payload nothing changes."""
+        from erw.ingest import share_splits as ss
+
+        basis = payload.get("share_basis")
+        facts = payload.get("facts") or []
+        splits = ss.splits_of(basis)
+        if not splits and not any((f.get("adjustment") or {}).get("kind") == ss.KIND for f in facts):
+            return payload
+        rows, info = ss.restate_rows(list(facts), splits)
+        out = {**payload, "facts": rows}
+        if isinstance(basis, dict) and splits:
+            out["share_basis"] = {
+                **basis,
+                "restated": info["restated"],
+                "undated": info["undated"][:40],
+                "analyst_adjusted": info["analyst"],
+            }
+        return out
 
     def rule_issues(self, model: HistoryView) -> list[str]:
         issues = [

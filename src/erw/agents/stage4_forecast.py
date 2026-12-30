@@ -22,6 +22,7 @@ from erw.domain.models import ClaimType, Evidence, Proposal, StageId
 from erw.engine import bank_model, latest, model3, quarters, saas_model
 from erw.engine.forecast import CASES, DRIVERS, LATEST_DRIVERS, default_cases, required_drivers
 from erw.engine.history import HistoryTable, base_rates, base_year, history_table
+from erw.ingest import share_splits
 
 
 class ForecastAgent:
@@ -198,6 +199,11 @@ class ForecastAgent:
             return []
         rates = base_rates(table)
         current = ctx.current_payload or {}
+        split_note = share_splits.note(history.get("share_basis"))
+        if split_note:
+            # carried with the base year: the model, the Excel export and Stage 5 read it from there
+            base["share_basis_note"] = split_note
+            ctx.notes.append(split_note)
         capital = self._template(ctx, table, history, base, rates)
         self._latest(ctx, table, history, base, rates)
         have = {(a.get("case"), a.get("driver")) for a in current.get("assumptions", [])}

@@ -14,6 +14,7 @@ from erw.agents.base import AgentContext, register
 from erw.domain.models import ClaimType, Evidence, Proposal, StageId
 from erw.engine import gap_audit as gaps
 from erw.engine.statements import already_present
+from erw.ingest import share_splits as ss
 from erw.ingest.company_lines import CompanyLine, CompanyStatements, company_statements
 from erw.ingest.model_tags import model_key
 from erw.ingest.sec import COMPANYFACTS_URL, SecClient, SecError, default_client, pad_cik
@@ -132,6 +133,7 @@ class HistoryAgent:
                             confidence=0.8,
                         )
                     )
+        proposals += _share_basis_proposals(self.agent_id, ctx, companyfacts, facts, cik)
         layout_skipped: list[str] = []
         proposals += self._company_proposals(ctx, client, cik, companyfacts, current, layout_skipped)
         proposals += self._gap_proposals(ctx, companyfacts, current, proposals, layout_skipped)
@@ -335,6 +337,75 @@ class HistoryAgent:
                 _row_evidence([r for r in rows if str(r.get("line_label") or r.get("line_item")) in labels]),
             )
         return out
+
+
+def _share_basis_proposals(
+    agent_id: str, ctx: AgentContext, companyfacts: dict, facts: list[ReportedFact], cik: str
+) -> list[Proposal]:
+    """Stock splits, reverse splits and stock dividends the filings confirm (erw.ingest.share_splits): one
+    proposal that puts them on the stage, which restates every share and per-share figure filed before
+    them. What was seen but not confirmed becomes a flag, and nothing is restated for it."""
+    report = ss.detect(companyfacts)
+    payload = ctx.current_payload or {}
+    out: list[Proposal] = []
+    source = Evidence(source_type="xbrl", ref=cik, locator=COMPANYFACTS_URL.format(cik=cik))
+    held = [(s.factor, s.switch) for s in ss.splits_of(payload.get("share_basis"))]
+    if report.splits and [(s.factor, s.switch) for s in report.splits] != held:
+        shown = []
+        for key, word in (("diluted_shares", "diluted shares"), ("eps_diluted", "diluted EPS")):
+            fy = [f for f in facts if f.key == key and f.period_type == "FY"]
+            for f in fy[-2:]:
+                k = ss.factor_at(report.splits, f.filed)
+                if k != 1:
+                    scale = SCALE.get(f.unit, 1)
+                    new = ss.restate_value(f.value, f.unit, k) / scale
+                    shown.append(f"{word} FY{f.end[:4]} {f.value / scale:,.2f} as filed -> {new:,.2f}")
+        out.append(
+            Proposal(
+                agent_id=agent_id,
+                target_path="share_basis",
+                proposed_value={
+                    **report.as_dict(),
+                    "source": "SEC XBRL company facts",
+                    "limits": ss.limits(),
+                },
+                rationale=(
+                    "The filings confirm "
+                    + "; ".join(f"a {s.label} ({' ; '.join(s.evidence)})" for s in report.splits)
+                    + ". Figures filed before it are on the old share basis. Accepting restates every share "
+                    "count and per-share figure filed before the first filing on the new basis, and keeps "
+                    "the filed value on each figure"
+                    + (": " + "; ".join(shown) if shown else "")
+                    + ". "
+                    + ss.limits()
+                ),
+                evidence=[source],
+                claim_type=ClaimType.AI_GENERATED,
+                confidence=0.9,
+            )
+        )
+    flags = {str(f.get("title")) for f in payload.get("flags", []) if isinstance(f, dict)}
+    for text in report.unclear:
+        title = "Possible stock split, not applied: " + text
+        if title in flags:
+            continue
+        out.append(
+            Proposal(
+                agent_id=agent_id,
+                target_path="flags[]",
+                proposed_value={
+                    "title": title,
+                    "severity": "medium",
+                    "status": "open",
+                    "source": "share basis check",
+                },
+                rationale="A change of share basis is applied only when the filings confirm it twice.",
+                evidence=[source],
+                claim_type=ClaimType.AI_GENERATED,
+                confidence=0.7,
+            )
+        )
+    return out
 
 
 def _row_evidence(rows: list[dict[str, Any]], limit: int = 12) -> list[Evidence]:

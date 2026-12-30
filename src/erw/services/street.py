@@ -261,7 +261,72 @@ def load(
             data.rows += y_rows
             data.views += y_views
             data.sources.append(street_yahoo.SOURCE)
+    on_share_basis(data, _run_splits(run_id))
     _MEMO[memo_key] = (time.time(), data)
+    return data
+
+
+def _run_splits(run_id: str | None) -> list[Any]:
+    """The stock splits the run's Stage 3 holds (erw.ingest.share_splits); [] without a run or database."""
+    if not run_id:
+        return []
+    try:
+        from erw.ingest import share_splits as ss
+        from erw.services import company_measures as cm
+
+        return ss.splits_of((cm._parts(run_id, None).get("history") or {}).get("share_basis"))
+    except Exception:  # noqa: BLE001 - no run context: the figures stay as published
+        return []
+
+
+def on_share_basis(data: StreetData, splits: list[Any]) -> StreetData:
+    """Broker and aggregator per-share figures (rows in USD per share) and price targets on today's share
+    basis. A figure from a document dated before a split the filings confirm is divided by the split
+    factor; the published value stays on the row (``split_adjusted``). A document dated between the last
+    filing on the old basis and the first on the new one could be on either: it is left as published
+    and marked ``share_basis_unclear``. What was done is added to ``sources`` for the footer."""
+    if not splits:
+        return data
+    from erw.ingest import share_splits as ss
+
+    adjusted = unclear = 0
+
+    def fix(item: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
+        nonlocal adjusted, unclear
+        if item.get("split_adjusted") or item.get("share_basis_unclear"):
+            return item
+        day = str(item.get("report_date") or "")[:10]
+        factor, sure = ss.dated_before(splits, day) if day else (1.0, False)
+        vals: dict[str, float] = {k: float(item[k]) for k in keys if isinstance(item.get(k), (int, float))}
+        if not vals:
+            return item
+        if not sure:
+            unclear += 1
+            return {**item, "share_basis_unclear": True}
+        if factor == 1:
+            return item
+        adjusted += 1
+        return {
+            **item,
+            **{k: round(v / factor, 4) for k, v in vals.items()},
+            "split_adjusted": {"factor": factor, "as_published": vals},
+        }
+
+    data.rows = [fix(r, ("value",)) if r.get("unit") == "usd" else r for r in data.rows]
+    data.peer_rows = list(data.peer_rows)  # peers have their own share basis: not touched
+    data.views = [fix(v, ("price_target", "prior_price_target")) for v in data.views]
+    names = " and the ".join(s.label for s in splits)
+    if adjusted:
+        data.sources.append(
+            f"{adjusted} per-share figure(s) and price target(s) dated before the {names} were put on "
+            "today's share basis (the published value is kept)"
+        )
+    if unclear:
+        data.sources.append(
+            f"{unclear} per-share figure(s) and price target(s) are dated between the last filing before "
+            f"the {names} and the first after it, or carry no date: left as published, check their share "
+            "basis"
+        )
     return data
 
 

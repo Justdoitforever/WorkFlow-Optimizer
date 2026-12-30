@@ -395,9 +395,20 @@ def _assumptions(ws: Worksheet, run: CompletedRun) -> None:
 def _history(ws: Worksheet, run: CompletedRun) -> None:
     h = run.payloads.get(StageId.HISTORY, {})
     r = _title(ws, "History", "Approved reported facts; only approved facts enter the model")
-    _header(ws, r, ["Line item", "Period", "Value", "Unit", "Scale", "Status", "Source"])
+    from erw.ingest import share_splits
+
+    split_note = share_splits.note(h.get("share_basis"))
+    if split_note:
+        ws.cell(row=r, column=1, value=split_note + " " + share_splits.limits())
+        r += 2
+    _header(
+        ws, r, ["Line item", "Period", "Value", "Unit", "Scale", "Status", "Source", "As filed", "Adjustment"]
+    )
     for f in h.get("facts") or []:
         r += 1
+        if f.get("reported_value") is not None:
+            ws.cell(row=r, column=8, value=f.get("reported_value"))
+            ws.cell(row=r, column=9, value=str((f.get("adjustment") or {}).get("reason") or ""))
         ws.cell(row=r, column=1, value=f.get("line_item"))
         ws.cell(row=r, column=2, value=f.get("period"))
         c = ws.cell(row=r, column=3, value=f.get("value"))

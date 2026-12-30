@@ -1229,6 +1229,46 @@ def case_order(result: dict[str, Any], pt: dict[str, Any]) -> tuple[bool, str] |
     )
 
 
+SHARE_TIE_CHECK = "Model share count ties to the market cap used in enterprise value"
+SHARE_TIE_RANGE = (
+    0.75,
+    1.34,
+)  # buybacks and issuance since the base year fit; a split or a wrong unit does not
+
+
+def share_count_tie(inp: dict[str, Any], forecast: dict[str, Any]) -> tuple[bool, str] | None:
+    """Whether the forecast's diluted shares (EPS, NTM multiples) and the equity bridge's (market cap,
+    enterprise value) are on the same share basis: (ok, sentence), or None when either is missing.
+
+    They differ by buybacks and issuance since the base year. A gap of a third or more is a stock split
+    applied to one and not the other (Stage 3 restates filed share counts: erw.ingest.share_splits), or a
+    share count typed in the wrong unit: EPS and the multiples would be off by that factor."""
+    base = (forecast.get("schedules") or {}).get("base") or {}
+    model, bridge = _num(base.get("diluted_shares")), _num((inp.get("bridge") or {}).get("diluted_shares"))
+    if not model or not bridge or model <= 0 or bridge <= 0:
+        return None
+    ratio = bridge / model
+    price = _num(inp.get("share_price"))
+    caps = (
+        f" At ${price:,.2f} a share that is a market cap of ${model * price:,.0f}M on the model's count "
+        f"against ${bridge * price:,.0f}M in the bridge."
+        if price
+        else ""
+    )
+    text = (
+        f"Model (Stage 4 base year {base.get('label', '')}): {model:,.1f}M diluted shares; equity bridge: "
+        f"{bridge:,.1f}M ({ratio:.2f}x).{caps}"
+    )
+    ok = SHARE_TIE_RANGE[0] <= ratio <= SHARE_TIE_RANGE[1]
+    if not ok:
+        text += (
+            " The two are on different share bases: most likely a stock split the history does not reflect "
+            "(run the Stage 3 agent and accept the share-basis proposal), or a share count in the wrong "
+            "unit. EPS and the per-share values are off by that factor until they agree."
+        )
+    return ok, text
+
+
 def checks(result: dict[str, Any], inp: dict[str, Any], forecast: dict[str, Any]) -> list[dict[str, Any]]:
     ov = {str(k): str(v) for k, v in (inp.get("check_overrides") or {}).items()}
     rates = result["rates"]
@@ -1366,6 +1406,9 @@ def checks(result: dict[str, Any], inp: dict[str, Any], forecast: dict[str, Any]
                 ov,
             )
         )
+    tie = share_count_tie(inp, forecast)
+    if tie:
+        out.append(_check(SHARE_TIE_CHECK, tie[0], tie[1], ov))
     out.append(
         _check(
             "Terminal growth below terminal WACC",

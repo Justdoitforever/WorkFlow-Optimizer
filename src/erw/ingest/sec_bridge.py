@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
+from erw.ingest import share_splits as ss
 from erw.ingest.sec import ARCHIVE_URL
 
 BS_FORMS = ("10-K", "10-Q", "10-K/A", "10-Q/A", "20-F", "40-F")
@@ -208,25 +209,49 @@ def dilution(cf: dict[str, Any], price: float | None, cik: str = "") -> dict[str
     if basic is None:
         out["note"] = "No share count in the filings."
         return out
-    b = float(basic["val"]) / M
+    # Each count is on the share basis of the filing it came from: the cover page of the latest 10-Q is
+    # after a recent split, the RSU and option counts of the last 10-K may be before it.
+    splits = ss.detect(cf).splits
+
+    def on_today(r: dict[str, Any], per_share: bool = False) -> tuple[float, str]:
+        k = ss.factor_at(splits, str(r.get("filed") or ""))
+        v = float(r["val"])
+        if k == 1:
+            return v, ""
+        return (v / k if per_share else v * k), f" (filed before the split: restated x {k:.6g})"
+
+    def held(restated: str) -> dict[str, Any]:
+        return {"restated_for_split": True} if restated else {}
+
+    raw, why = on_today(basic)
+    b = raw / M
     out["items"].append(
-        {"key": "basic", "label": "Basic shares outstanding (cover page)", "value": b, **_source(basic, cik)}
+        {
+            "key": "basic",
+            "label": "Basic shares outstanding (cover page)" + why,
+            "value": b,
+            **held(why),
+            **_source(basic, cik),
+        }
     )
     total = b
     if rsu is not None and rsu.get("val"):
-        r = float(rsu["val"]) / M
+        raw, why = on_today(rsu)
+        r = raw / M
         total += r
         out["items"].append(
             {
                 "key": "rsus",
-                "label": "Unvested RSUs / PSUs (all assumed to vest)",
+                "label": "Unvested RSUs / PSUs (all assumed to vest)" + why,
                 "value": r,
+                **held(why),
                 **_source(rsu, cik),
             }
         )
     if opts is not None and opts.get("val"):
-        n = float(opts["val"]) / M
-        k = float(strike["val"]) if strike and strike.get("val") is not None else None
+        raw, why = on_today(opts)
+        n = raw / M
+        k = on_today(strike, per_share=True)[0] if strike and strike.get("val") is not None else None
         if price and k is not None:
             net = n * max(0.0, 1 - k / price)
             label = f"Options {n:,.2f}M at ${k:,.2f} average strike, net of buyback at ${price:,.2f}"
@@ -234,7 +259,11 @@ def dilution(cf: dict[str, Any], price: float | None, cik: str = "") -> dict[str
             net = n
             label = "Options outstanding (no strike or price: counted in full)"
         total += net
-        out["items"].append({"key": "options", "label": label, "value": net, **_source(opts, cik)})
+        out["items"].append(
+            {"key": "options", "label": label + why, "value": net, **held(why), **_source(opts, cik)}
+        )
+    if splits:
+        out["share_basis"] = ss.note({"splits": [x.as_dict() for x in splits]})
     if len(out["items"]) == 1:
         gap = dilutive_gap(cf, cik)
         if gap:
@@ -269,10 +298,12 @@ def dilutive_gap(cf: dict[str, Any], cik: str = "") -> dict[str, Any] | None:
     )
     if basic is None or float(best["val"]) <= float(basic["val"]):
         return None
+    k = ss.factor_at(ss.detect(cf).splits, str(best.get("filed") or ""))
     return {
         "key": "dilutive_gap",
-        "label": "Dilutive securities per the filing (weighted diluted - basic; RSUs, options untagged)",
-        "value": (float(best["val"]) - float(basic["val"])) / M,
+        "label": "Dilutive securities per the filing (weighted diluted - basic; RSUs, options untagged)"
+        + (f" (filed before the split: restated x {k:.6g})" if k != 1 else ""),
+        "value": (float(best["val"]) - float(basic["val"])) * k / M,
         **_source(best, cik),
     }
 
