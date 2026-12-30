@@ -300,6 +300,7 @@ class ViewAgent:
         from erw.domain.stages.stage6_templates import substantive
         from erw.services import report_doc as rd
         from erw.services import report_draft as rdft
+        from erw.services.report_draft import stale
 
         inh = ctx.input.inherited
         brief = inh.get(StageId.BRIEF.key) or {}
@@ -419,7 +420,32 @@ class ViewAgent:
                 have = {"__report_doc__": "x"}  # an older report written as one document: leave it alone
             drafts = []
             for sec in draft.sections:
-                if have.get("__report_doc__") or have.get(rd._key(sec.title)):
+                if have.get("__report_doc__"):
+                    continue
+                if have.get(rd._key(sec.title)):
+                    # the section has its text: propose a redraft only of drafted sentences whose figures
+                    # changed since (never the analyst's own sentences, never without showing the change)
+                    current = next(
+                        s
+                        for s in view.get("sections") or []
+                        if isinstance(s, dict) and rd._key(s.get("title", "")) == rd._key(sec.title)
+                    )
+                    st = stale.find(view, current, sec.claims)
+                    if st:
+                        value = stale.proposal_value(current, st)
+                        drafts.append(value)
+                        out.append(
+                            Proposal(
+                                agent_id=AGENT,
+                                target_path="draft_sections[]",
+                                proposed_value=value,
+                                rationale=stale.summary(sec.title, st)
+                                + " Accepting replaces only these sentences; your own edits stay.",
+                                confidence=0.6,
+                                claim_type=ClaimType.AI_GENERATED,
+                                evidence=_claim_evidence(st.claims, r),
+                            )
+                        )
                     continue
                 existing = next(
                     (

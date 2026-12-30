@@ -43,7 +43,7 @@ def test_a_justified_flag_becomes_an_assumption_sentence_with_its_benchmark():
     est = _section(d, "estimates")
     assert "**Assumptions outside their benchmarks.**" in est.body
     claim = next(c for c in est.claims if WHY in c["text"])
-    assert claim["text"].startswith("We assume net margin of 16.0% in FY2026E, above the company's own range")
+    assert claim["text"].startswith("We assume net margin of 16.0% in FY26E, above the company's own range")
     assert claim["claim_type"] == ClaimType.ANALYST_ASSUMPTION.value
     assert "[[chart:key_assumptions]]" in claim["text"]
     assert any(ref.startswith("stage4:") for ref in claim["object_refs"])

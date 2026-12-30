@@ -189,7 +189,8 @@ def merge_drafts(view: dict[str, Any]) -> dict[str, Any]:
     added below the existing text otherwise, and is inserted after the last section of ``after`` that
     the report has when the report has no such section (with the draft's ``id`` when it is free, so
     exhibits proposed for that section land in it). Its claims (one per drafted sentence, with claim
-    type and evidence) join ``claims`` tied to the section."""
+    type and evidence) join ``claims`` tied to the section. A draft with ``_replace`` ([[old sentence, new
+    sentence], ...]) is a redraft: it replaces those sentences where they still stand and adds nothing."""
     from erw.domain.stages.stage6_templates import substantive
 
     out = dict(view)
@@ -207,6 +208,33 @@ def merge_drafts(view: dict[str, Any]) -> dict[str, Any]:
         if not text:
             continue
         sec = next((s for s in secs if _key(s.get("title", "")) == _key(title)), None)
+        pairs = [p for p in d.get("_replace") or [] if isinstance(p, (list, tuple)) and len(p) == 2]
+        if pairs:
+            # a redraft of stale sentences (erw.services.report_draft.stale): only a sentence that still
+            # stands in the text word for word is replaced; the rest of the section is not touched
+            if sec is None:
+                continue
+            fresh = {
+                str(c.get("text") or "").strip(): c for c in d.get("_claims") or [] if isinstance(c, dict)
+            }
+            for old_text, new_text in pairs:
+                old_text, new_text = str(old_text), str(new_text)
+                if not old_text or str(sec.get("body") or "").count(old_text) != 1:
+                    continue  # the analyst changed it since the redraft was proposed: leave it
+                sec["body"] = str(sec["body"]).replace(old_text, new_text)
+                for i, c in enumerate(claims):
+                    if (
+                        isinstance(c, dict)
+                        and c.get("section_id") == sec["id"]
+                        and str(c.get("text") or "").strip() == old_text
+                    ):
+                        claims[i] = {
+                            **c,
+                            **fresh.get(new_text, {}),
+                            "text": new_text,
+                            "section_id": sec["id"],
+                        }
+            continue
         if sec is None:
             taken = {s.get("id") for s in secs}
             sid = str(d.get("id") or "")

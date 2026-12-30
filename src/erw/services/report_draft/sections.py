@@ -17,9 +17,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from erw.engine import basis as bs
+from erw.ingest import name_check
 from erw.services import scorecard as sc
+from erw.services.report_draft import build, outlook
 from erw.services.report_draft import business as bz
-from erw.services.report_draft import outlook
 from erw.services.report_draft import saas as saas_text
 from erw.services.report_draft import text as tx
 from erw.services.report_draft.analysis import (
@@ -467,9 +468,17 @@ def business(c: Ctx) -> Writer:
         for x in biz.get("driver_tree") or []
         if isinstance(x, dict) and str(x.get("kind")) == "cost"
     ]
-    if rev_drv:
-        w.say(f"We model revenue from {join_names(bz.lc_names(rev_drv[:4]))}", ASSUMPTION, c.r(2)).cite(
-            "revenue_build"
+    built = build.revenue_build(d.forecast)
+    if built:
+        # how the approved Stage 4 model builds revenue, read from the model itself (never the industry
+        # pack's driver names: four companies with four builds all said "customers x ARPU ...")
+        w.say(f"We model revenue from {built}", ASSUMPTION, c.r(4)).cite("revenue_build")
+    elif rev_drv:
+        w.say(
+            f"Stage 2 names {join_names(bz.lc_names(rev_drv[:4]))} as the revenue drivers; no forecast is "
+            "approved yet, so the report cannot say how revenue is modelled",
+            ASSUMPTION,
+            c.r(2),
         )
     if cost_drv:
         w.say(f"The main cost drivers are {join_names(bz.lc_names(cost_drv[:4]))}", ASSUMPTION, c.r(2))
@@ -486,6 +495,7 @@ def business(c: Ctx) -> Writer:
     elif f.h("net_margin") is not None:
         w.say(f"In {f.last} the net margin was {pct(f.h('net_margin'))}", FACT, c.r(3))
     kpis = [str(k.get("name")) for k in biz.get("kpis") or [] if isinstance(k, dict) and k.get("name")]
+    kpis = [k for k in kpis if name_check.well_formed(k)]  # a sentence fragment is not a KPI's name
     if kpis:
         w.say(f"We track {join_names(kpis[:5])} each quarter", JUDGMENT, c.r(2))
     w.end()
@@ -1937,6 +1947,10 @@ def risks(c: Ctx) -> Writer:
         JUDGMENT,
         c.r(2, 4, 5),
     ).cite("risk_matrix")
+    cushion = _cushion(c)
+    if cushion:
+        # what limits the damage from any risk is said once, here: not as "the mitigant" of each of them
+        w.say(f"Against all of them, {cushion}", FACT, c.r(3))
     w.end()
     outlook.scenario_warnings(c, w)
     for i, r in enumerate(c.risks, start=1):
@@ -1962,15 +1976,17 @@ def risks(c: Ctx) -> Writer:
                 urls=[r.mitigation_source] if r.mitigation_source else None,
             )
         else:
-            w.say(f"Mitigation: {_generic_mitigant(c)}", ASSUMPTION, c.r(3))
+            where = "the 10-K (Items 1 and 7)" if r.from_10k and c.src.tenk else "the documents read"
+            w.note(f"Mitigation: none specific to this risk was found in {where}; state yours")
         if r.downside:
             w.say(f"In the model: {r.downside}", ASSUMPTION, c.r(4, 5))
         w.end()
     return w
 
 
-def _generic_mitigant(c: Ctx) -> str:
-    """What limits a risk when the 10-K offers no specific mitigant: the balance sheet and margins."""
+def _cushion(c: Ctx) -> str:
+    """The balance sheet or margin that limits the damage from any risk, as one fact, or "" when the
+    figures show no cushion (net debt with no cash figure, an operating loss): none is claimed then."""
     f = c.f
     cash = (f.h("cash") or 0) + (f.h("securities") or 0)
     debt = f.h("debt")
@@ -1986,9 +2002,9 @@ def _generic_mitigant(c: Ctx) -> str:
             f"debt of {musd(debt)}"
         )
     om = f.h("op_margin")
-    if om is not None:
+    if om is not None and om > 0:
         return f"an operating margin of {pct(om)} in {f.last} leaves a cushion before losses"
-    return "no specific mitigant found in the filings; state yours"
+    return ""
 
 
 # ------------------------------------------------------------------ catalysts

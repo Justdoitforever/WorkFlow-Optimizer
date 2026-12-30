@@ -62,7 +62,9 @@ class Writer:
         docs: list[str] | None = None,
     ) -> Writer:
         """Add a sentence to the current paragraph, tagged with its claim type and evidence."""
-        text = clean(text)
+        # one fiscal-year style in everything the engine writes: text copied from the model's own notes
+        # ("FY2027E is set by the quarters reported so far") is put in the report's style here
+        text = fiscal_years(clean(text))
         if not text:
             return self
         text = _stop(text)
@@ -79,7 +81,7 @@ class Writer:
         docs: list[str] | None = None,
     ) -> Writer:
         self.end()
-        text = clean(text)
+        text = fiscal_years(clean(text))
         if text:
             text = _stop(text)
             self.blocks.append(f"- {text}")
@@ -142,7 +144,7 @@ class Writer:
     def note(self, text: str) -> Writer:
         """A note to the analyst inside the current paragraph (in italics): what was not found or could
         not be read. Not a claim about the company, so it carries no label."""
-        text = clean(text)
+        text = fiscal_years(clean(text))
         if text:
             self._para.append(f"_{_stop(text)}_")
         return self
@@ -322,6 +324,7 @@ _PAST = set(
     "won wrote became brought came chose found got knew lost put said cut".split()
 )
 _NOT_VERBS = {"believe", "expect", "anticipate", "estimate", "intend", "think", "plan"}
+_NOT_A_VERB = {"or", "and", "nor", "as", "like", "along", "together", "both", "either", "too"}
 
 
 def third_person(sentence: str, name: str) -> str:
@@ -334,6 +337,8 @@ def third_person(sentence: str, name: str) -> str:
     def verb(m: re.Match[str]) -> str:
         lead, adverb, w = m.group(1), m.group(2) or "", m.group(3)
         low = w.lower()
+        if low in _NOT_A_VERB:  # "We or our providers", "We and our partners": no verb to conjugate
+            return f"{short} {adverb}{w}"
         if low in _NOT_VERBS:
             return f"{'Management' if lead == 'We' else 'management'} {adverb}{_conj(low)}"
         return f"{short} {adverb}{_IRREGULAR.get(low) or _conj(low)}"

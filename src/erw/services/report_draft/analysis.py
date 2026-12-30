@@ -21,6 +21,7 @@ from typing import Any
 
 from erw.engine import basis as bs
 from erw.engine import non_gaap as ng
+from erw.services import doc_screen
 from erw.services import scorecard as sc
 from erw.services.report_draft import text as tx
 from erw.services.report_draft.sources import Sources
@@ -864,6 +865,14 @@ def broker_sentences(src: Sources) -> list[Quote]:
                 if not tx.about_company(s, own, others):
                     continue
                 if sum(ch.isdigit() for ch in s) > len(s) * 0.25:  # a table row read as text
+                    continue
+                # the one screen every reader of documents goes through: page furniture, table rows,
+                # questions and disclosure wording are never quoted, and a quote carries no header,
+                # footer, bullet or sidebar heading the PDF reader ran into it
+                if not doc_screen.prose(s, "broker_report"):
+                    continue
+                s = doc_screen.clean_quote(s)
+                if len(s) < 50:
                     continue
                 out.append(
                     Quote(

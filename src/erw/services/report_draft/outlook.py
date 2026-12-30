@@ -121,12 +121,35 @@ def span(lo: float, hi: float) -> str:
 
 
 # ------------------------------------------------------------------ business: the KPIs
+def _named(ks: list[ol.Kpi] | None) -> tuple[list[ol.Kpi] | None, list[str]]:
+    """(the KPIs whose label is a name, the labels that are not): a label lifted from the middle of a
+    sentence ("inherently variable at our customers' discretion", "As of October") is never printed as a
+    key metric (erw.ingest.name_check). The second list goes into a note, so the analyst can rename it."""
+    from erw.ingest import name_check
+
+    if not ks:
+        return ks, []
+    good = [k for k in ks if name_check.well_formed(k.label)]
+    return good, [k.label for k in ks if not name_check.well_formed(k.label)]
+
+
+def _unnamed_note(w: Writer, bad: list[str]) -> None:
+    if bad:
+        w.note(
+            f"{len(bad)} approved KPI{'s' if len(bad) > 1 else ''} left out because the label is not a "
+            "name (a piece of a sentence): "
+            + "; ".join(f"“{b}”" for b in bad[:3])
+            + ". Rename it in Stage 3 to use it here"
+        )
+
+
 def kpi_business(c: Ctx, w: Writer) -> None:
     """The KPIs that drive revenue (history, forecast, the Street) and the rest as context only."""
-    ks = ol.kpis(_fc(c), list(c.d.kpis or []))
+    ks, bad = _named(ol.kpis(_fc(c), list(c.d.kpis or [])))
     if not _fc(c):
         return
     w.lead("Key performance indicators")
+    _unnamed_note(w, bad)
     if ks is None:
         w.note(
             "The approved forecast does not list the Stage 3 KPIs (it was approved before Stage 4 recorded "
@@ -193,7 +216,7 @@ def kpi_business(c: Ctx, w: Writer) -> None:
 def kpi_table(c: Ctx, w: Writer) -> bool:
     """History and forecast of the KPIs the forecast uses, plus the latest context KPIs. False when the
     approved forecast lists no KPI (the caller keeps its own table)."""
-    ks = ol.kpis(_fc(c), list(c.d.kpis or []))
+    ks, _bad = _named(ol.kpis(_fc(c), list(c.d.kpis or [])))
     if not ks:
         return False
     years = []

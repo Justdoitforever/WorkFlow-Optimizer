@@ -286,6 +286,34 @@ def prose(s: str, doc_type: str = "") -> bool:
     return _kind(s, doc_type)[0] in PROSE
 
 
+# a sidebar's heading run into a sentence by the PDF reader ("... free cash flow of $2.44B tracked Quarterly
+# Forecasts (FYE Nov) meaningfully above expectations"): headings brokers print beside the text
+_SIDEBAR = re.compile(
+    r"\s+(?:(?:Quarterly|Annual) (?:Forecasts|Estimates)(?: \((?:FYE?|CY|FY)[^)]{0,20}\))?|"
+    r"(?:Key (?:Data|Metrics|Changes|Statistics)|Price Performance|Company (?:Data|Summary|Description)|"
+    r"Valuation (?:Summary|Metrics)|(?:Estimates?|Financial|Earnings) Summary|(?:Stock|Trading|Market) "
+    r"Data) \((?:FYE?|CY|FY)[^)]{0,20}\))(?=\s)"
+)
+_BULLET = re.compile(r"^\s*(?:\([-+=~]\)|[-–—•·▪■►*+]|\d{1,2}[.)])\s+")
+_FOOTER = re.compile(r"\s*(?:©|\bCOPYRIGHT\b|\bPage \d+ of \d+\b).*$")
+_PREFIX = r"(?:non|pre|post|re|co|multi|mid|sub|semi|anti|over|under|high|low|single|double|year|quarter)"
+
+
+def clean_quote(s: str) -> str:
+    """A sentence as a report may quote it: without the page furniture a PDF reader runs into it (a list
+    bullet, a page header's contact line, a footer, a sidebar's heading in the middle of the sentence) and
+    with the hyphens a line break split put back ("non- GAAP", "newly -acquired", a soft hyphen). The
+    words of the sentence are not changed. "" when nothing of a sentence is left."""
+    t = re.sub(r"[\ufffe\uffff\u00ad]\s*", "-", str(s or ""))
+    t = _FOOTER.sub("", _PHONE.sub(" ", t))
+    t = _BULLET.sub("", t)
+    t = _SIDEBAR.sub("", t)
+    t = re.sub(rf"\b({_PREFIX})- (?=\w)", r"\1-", t, flags=re.I)
+    t = re.sub(r"(?<=[a-z]) -(?=[a-z])", "-", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    return t if len(t.split()) >= 4 else ""
+
+
 def evidence_check(topic_name: str, keywords: Iterable[str]) -> Callable[[str], bool]:
     """The check a cited sentence must pass to back ``topic_name``: prose, and :func:`supports`."""
     kws = tuple(keywords)

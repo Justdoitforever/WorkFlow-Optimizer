@@ -33,6 +33,7 @@ from typing import Any
 
 from erw.domain.stages.stage6_templates import ReportTemplate, substantive
 from erw.engine import basis as bs
+from erw.ingest import name_check
 from erw.services.report_draft import analysis, answers, catalysts, esg, risks, sections, update
 from erw.services.report_draft import text as tx
 from erw.services.report_draft.sources import Sources, load
@@ -183,6 +184,7 @@ def draft(
             claims = [{**cl, "text": link_exhibits(str(cl.get("text") or ""), {})} for cl in claims]
         if REWRITER is not None:
             body, claims = _rewrite(body, claims, spec.title)
+        claims = [_dated(cl, src) for cl in claims]
         out.append(
             DraftSection(
                 id=f"s{i + 1}",
@@ -208,6 +210,23 @@ def draft(
         _conclusions(c),
         names=[*tx.names_of(src.company, src.ticker), src.short],
     )
+
+
+def _dated(claim: dict[str, Any], src: Sources) -> dict[str, Any]:
+    """A consensus claim with the date its consensus was taken (``as_of``): the newest report date among
+    the broker documents it cites, else the run's as-of date (when its Street figures were read). A claim
+    of another type, or one already dated, is returned as it is; with no date known none is made up, and
+    the report checks then say the claim has none."""
+    if claim.get("claim_type") != "consensus" or claim.get("as_of"):
+        return claim
+    cited = {str(e) for e in claim.get("evidence_ids") or []}
+    dates = sorted(
+        str(rec.get("report_date") or "")[:10]
+        for rec in src.docs
+        if str(rec.get("doc_id") or "") in cited and str(rec.get("report_date") or "").strip()
+    )
+    when = dates[-1] if dates else str(getattr(src.data, "as_of", "") or "")[:10]
+    return {**claim, "as_of": when} if when else claim
 
 
 def _conclusions(c: sections.Ctx) -> dict[int, str]:
@@ -287,7 +306,7 @@ def _fields(c: sections.Ctx, template: ReportTemplate) -> dict[str, Any]:
         out["kpis_to_monitor"] = [
             str(k.get("name"))
             for k in (d.business or {}).get("kpis") or []
-            if isinstance(k, dict) and k.get("name")
+            if isinstance(k, dict) and k.get("name") and name_check.well_formed(str(k.get("name")))
         ][:6]
         pm = sections.premortem(c).body()
         if not pm.startswith("_"):  # a note that nothing could be drafted is not a pre-mortem

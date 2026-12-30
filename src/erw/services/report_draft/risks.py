@@ -230,8 +230,9 @@ _PHRASES: tuple[tuple[str, str], ...] = (
 )
 
 
-def title(headline: str, company: str, names: list[str] | None = None) -> str:
-    """A risk's title in 3 to 7 words, built from its headline (a 10-K risk-factor heading or a broker's
+def _title(headline: str, company: str, names: list[str] | None = None) -> tuple[str, str]:
+    """(title, the prepared headline it was cut from). A risk's title in 3 to 7 words, built from its
+    headline (a 10-K risk-factor heading or a broker's
     risk sentence) the way a broker names a risk: "Damage to reputation or brands", "Inability to
     maintain sales channels", "Legal risks from civil and governmental proceedings". The headline itself
     stays the risk's description. Rules about how risk factors are worded, nothing about any company."""
@@ -313,18 +314,69 @@ def title(headline: str, company: str, names: list[str] | None = None) -> str:
     for cand in cands:
         t = _noun_phrase(cand)
         if len(t.split()) >= 3:
-            return t
+            return t, s
         short = short or t
     if short:  # a one- or two-word risk ("Climate change"): what the company is exposed to
-        return f"Exposure to {short[0].lower() + short[1:] if not short[:2].isupper() else short}"
+        return f"Exposure to {short[0].lower() + short[1:] if not short[:2].isupper() else short}", s
     t = _noun_phrase(re.split(r",? (?:which|and,? if|and,? as a result|and if)\b", s)[0])
-    if len(t.split()) >= 3:
-        return t
-    words = [w for w in s.split() if w != _CO][:7]
-    while words and words[-1].lower().strip(",;:") in _BREAK:
-        words.pop()
-    t = " ".join(words).strip(" ,;:")
-    return t[:1].upper() + t[1:]
+    return (t if len(t.split()) >= 3 else ""), s
+
+
+def _repairs(s: str) -> list[str]:
+    """Other titles for a prepared headline (``_title``'s second value), tried when the first is not a
+    well-formed noun phrase. Each reads the title off the heading's own grammar; none invents words."""
+    out: list[str] = []
+    s = re.sub(r"^(?:If|Should|Because|In the event that|To the extent that) ", "", s)
+    # "CO may be subject to (risks from) X", "CO is required to comply with X": the thing itself
+    m = re.match(
+        r"^CO (?:(?:may|could|might|will) (?:also )?be|is|are) (?:subject to|required to comply with|"
+        r"exposed to)(?: (?:risks?|liabilit(?:y|ies)|claims) (?:from|related to|relating to|associated with|"
+        r"arising from))? (.+)$",
+        s,
+    )
+    if m:
+        out.append(_noun_phrase(re.split(r" that (?:could|may|might)\b", m.group(1))[0]))
+    # "(Its) success depends in part on X": dependence on X; "Demand for pumps depends on capital
+    # spending": demand for pumps dependent on capital spending
+    m = re.match(
+        r"^(.+?) (?:depends?|relies|rely|is dependent|are dependent)"
+        r"(?: \w+ly| in (?:large )?part| to a \w+ extent)? (?:up)?on (.+)$",
+        s,
+        re.I,
+    )
+    if m and not re.search(r"\bCO\b", m.group(1)):
+        generic = re.match(
+            r"^(?:future )?(?:success|growth|business|performance|results|revenue|ability to \w+)$",
+            m.group(1),
+            re.I,
+        )
+        out.append(
+            _noun_phrase(
+                f"Dependence on {m.group(2)}" if generic else f"{m.group(1)} dependent on {m.group(2)}"
+            )
+        )
+    # the subject, when it is not the company: "Sales to larger enterprise customers may involve ..."
+    m = re.match(
+        r"^((?:[\w’'&/-]+,? ){1,7}?[\w’'&/-]+),? (?:may|could|might|would|will|can|do|does|did|is|are|"
+        r"was|were|has|have)\b",
+        s,
+    )
+    if m and not re.search(r"\bCO\b", m.group(1)):
+        out.append(_noun_phrase(m.group(1)))
+    return [t for t in out if t]
+
+
+def title(headline: str, company: str, names: list[str] | None = None) -> str:
+    """A risk's title in 2 to 7 words, a well-formed noun phrase (``erw.ingest.name_check``), or "" when
+    none can be made from the heading: the caller then leaves the risk out and says so. A fragment of the
+    heading ("Failure to -scale", "Sales to larger enterprise customers may involve") is never a title."""
+    from erw.ingest import name_check
+
+    t, prepared = _title(headline, company, names)
+    for cand in [t, *_repairs(prepared)]:
+        if cand and name_check.well_formed(cand, "title"):
+            return cand
+    return ""
 
 
 def _ing(verb: str) -> str:
@@ -333,6 +385,20 @@ def _ing(verb: str) -> str:
     if verb in _GERUND:
         return _GERUND[verb]
     return verb[:-1] + "ing" if verb.endswith("e") and not verb.endswith("ee") else verb + "ing"
+
+
+def _base(verb: str) -> str:
+    """A third-person verb's base form: "does" -> "do", "relies" -> "rely", "faces" -> "face"."""
+    v = verb.lower()
+    if v in ("does", "goes"):
+        return v[:-2]
+    if v.endswith("ies") and len(v) > 4:
+        return v[:-3] + "y"
+    if re.search(r"(?:ss|sh|ch|x|z)es$", v):
+        return v[:-2]
+    if v.endswith("s") and not v.endswith(("ss", "us", "is")):
+        return v[:-1]
+    return v
 
 
 def _infinitive(stem: str) -> str:
@@ -386,6 +452,12 @@ def _noun_phrase(clause: str) -> str:
     """A clause as a short noun phrase (at most 7 words), or "" when it cannot be made one."""
     s = clause.strip(" ,;:.")
     s = re.sub(r"\b(?:resulting|arising|stemming) from\b", "from", s)
+    s = re.sub(
+        r"^(?:any )?(?:actual or perceived|perceived or actual|actual or alleged|real or perceived) ",
+        "",
+        s,
+        flags=re.I,
+    )
     full = s
     s = re.sub(r"\s+(?:have|has|had) \w+ed(?: and)?$", "", s)
     s = re.sub(
@@ -418,6 +490,10 @@ def _noun_phrase(clause: str) -> str:
             verb = m.group(1).lower()
             if verb in ("is", "are", "be", "has", "have", "was", "were", "may", "can", "could", "might"):
                 return ""
+            if verb in _BREAK or verb in ("the", "a", "an", "its", "their"):
+                return ""  # "CO or its providers ...": no verb follows the company
+            if not re.match(r"^CO (?:may|might|could|will)\b", full):
+                verb = _base(verb)  # "CO does business" -> "Doing business"
             s = f"{_ing(verb).capitalize()} {m.group(2)}"
         elif re.match(r"^CO\b", s):
             return ""
@@ -425,6 +501,7 @@ def _noun_phrase(clause: str) -> str:
         r"^(Failure to|Inability to) (\w+?)ing\b", lambda m: f"{m.group(1)} {_infinitive(m.group(2))}", s
     )
     s = re.sub(r"^(?:any|a|an|the|certain|significant|substantial)\s+", "", s, flags=re.I)
+    s = re.sub(r"\b(?:these|those|such) (?=\w)", "", s)  # they point back at a sentence the title lacks
     s = re.sub(r"\b(?:CO|it) with\b", "", s)  # "provide us with quality merchandise" -> "provide quality ..."
     if re.search(r"\bCO\b", s):
         s = re.sub(r"\s*\bCO\b\s*", " ", s)
@@ -440,11 +517,12 @@ def _noun_phrase(clause: str) -> str:
         first, _, rest = s.partition(" ")
         rest = re.sub(rf"\b{_ADJ} and {_ADJ} (?=\w)", "", rest)  # "relevant and comprehensive digital"
         rest = re.sub(
-            r"\b(?:a|an|the|any|certain|significant|substantial|potential|"
-            r"\w+(?:ally|ively|ently|antly|ously|fully|ingly|edly|ately)|timely)\b\s*",
+            r"(?<![\w-])(?:a|an|the|any|these|those|such|certain|significant|substantial|potential|"
+            r"[\w-]+(?:ally|ively|ently|antly|ously|fully|ingly|edly|ately)|timely)\b\s*",
             "",
             rest,
         )
+        rest = re.sub(r"\b(to|not) (?:and|or) ", r"\1 ", rest)  # "to timely and cost-effectively scale"
         rest = re.sub(
             r"\bto (\w+) or (\w+) (to|with|for|on)\b", r"to \2 \3", rest
         )  # "identify or respond to"
@@ -466,6 +544,16 @@ def _noun_phrase(clause: str) -> str:
     while words and (words[-1].lower().strip(",;:") in _BREAK or words[-1].lower() in ("a", "an", "the")):
         words.pop()
     t = " ".join(words).strip(" ,;:")
+    if len(words) < len(s.split()) and re.search(r"\bto \w+$", t):
+        # the cut fell between a verb and its object ("Failure to expand | and train direct sales force"):
+        # keep the first verb with the object, or give up rather than print half a phrase
+        m = re.match(r"^(.*\bto \w+) (?:and|or) \w+ (.+)$", s)
+        words = f"{m.group(1)} {m.group(2)}".split()[:7] if m else []
+        while words and words[-1].lower().strip(",;:") in _BREAK:
+            words.pop()
+        t = " ".join(words).strip(" ,;:")
+        if re.search(r"\bto \w+$", t):
+            return ""
     t = re.sub(r"^(?:the|a|an) ", "", t, flags=re.I)
     return t[:1].upper() + t[1:] if t else ""
 
@@ -507,11 +595,16 @@ def build(src: Sources, f: Fin, limit: int = 6) -> list[Risk]:
 
     out: list[Risk] = []
     used: set[str] = set()
+    mitigants: set[str] = set()  # 10-K sentences already given as a mitigant: none is said twice
+    untitled: list[str] = []
     for fac in sorted(factors, key=rank):
         if len(out) >= limit:
             break
         fw = tx.words_of(fac.headline)
         name = title(fac.headline, src.short, own)
+        if not name:
+            untitled.append(short_quote(fac.headline, 16))
+            continue
         if any(
             len(tx.words_of(r.name) & tx.words_of(name)) >= max(2, len(tx.words_of(name)) - 1) for r in out
         ):
@@ -519,7 +612,13 @@ def build(src: Sources, f: Fin, limit: int = 6) -> list[Risk]:
         backing = _backing(fw, quotes, used)
         used |= {q.text for q in backing}
         url = fragment_url(tenk.url, fac.headline) if tenk else ""
-        out.append(_rate(src, f, fac, name, fw, backing, url, words))
+        out.append(_rate(src, f, fac, name, fw, backing, url, words, mitigants))
+    if untitled:
+        src.notes.append(
+            f"{len(untitled)} 10-K risk factor{'s' if len(untitled) > 1 else ''}: no well-formed title "
+            "could be made from the heading, so the risk is left out (a fragment is never printed). Add by "
+            "hand if material: " + "; ".join(f"“{u}”" for u in untitled[:4])
+        )
     # broker risks the 10-K headlines did not cover
     for q in quotes:
         if len(out) >= limit:
@@ -559,6 +658,7 @@ def _rate(
     backing: list[Quote],
     url: str,
     words: set[str],
+    mitigants: set[str] | None = None,
 ) -> Risk:
     prob, why = 2, []
     if backing:
@@ -595,26 +695,53 @@ def _rate(
         from_10k=True,
     )
     r.description = r.description[:1].upper() + r.description[1:]
-    r.mitigation, r.mitigation_source = _mitigation(src, fw)
+    r.mitigation, r.mitigation_source = _mitigation(src, fw, mitigants)
     r.downside = _downside(src, f, fac.headline + " " + fac.body[:400])
     return r
 
 
-def _mitigation(src: Sources, fw: set[str]) -> tuple[str, str]:
-    """A sentence from the 10-K (Item 1 or 7) that names what limits this risk, else ("", "")."""
+# wording that states a mitigant outright; other MITIGANT words ("reserves", "offset", "insurance") also
+# turn up in accounting text, so they need more of the risk's own words around them
+_STRONG_MITIGANT = re.compile(
+    r"\b(?:diversif\w+|hedg\w+|mitigat\w+|redundan\w+|second sources?|multiple suppliers|backup|"
+    r"contingency|long-term (?:contracts?|agreements?)|multi-year (?:contracts?|agreements?))\b",
+    re.I,
+)
+
+
+_ACCOUNTING = re.compile(
+    r"\b(?:(?:expenses?|costs?|revenues?|income|liabilit(?:y|ies)|assets?) (?:also |primarily |generally )?"
+    r"(?:includes?|consists?|comprises?|represents?)|consists? (?:primarily |mainly )?of|"
+    r"(?:primarily|mainly|largely) (?:related|due|attributable) to|net cash (?:used|provided)|"
+    r"(?:increased|decreased|declined|grew) (?:by )?\$?\d)",
+    re.I,
+)
+
+
+def _mitigation(src: Sources, fw: set[str], used: set[str] | None = None) -> tuple[str, str]:
+    """A sentence from the 10-K (Item 1 or 7) that names what limits **this** risk, else ("", ""): it
+    must share the risk's own words (two with outright mitigant wording, three otherwise) and must not
+    already be the mitigant of another risk (``used``). No sentence found is said as such by the caller;
+    one sentence is never repeated under several risks (SaaS rehearsal gap 9)."""
     tenk = src.tenk
     if not tenk:
         return "", ""
+    used = used if used is not None else set()
     best: tuple[int, str] = (0, "")
     for part in ("business", "mdna"):
         for s in tx.filing_sentences(tenk.parts.get(part, "")):
-            if len(s) > 380 or not MITIGANT.search(s) or tx.boilerplate(s):
+            if len(s) > 380 or s in used or not MITIGANT.search(s) or tx.boilerplate(s):
                 continue
+            if _ACCOUNTING.search(s):
+                continue  # what a line item includes, or why a cash flow moved: not what limits a risk
             n = len(fw & tx.words_of(s))
+            if n < (2 if _STRONG_MITIGANT.search(s) else 3):
+                continue
             if n > best[0]:
                 best = (n, s)
-    if best[0] >= 2:
+    if best[0]:
         s = best[1]
+        used.add(s)
         return third_person(s, src.short), fragment_url(tenk.url, s)
     return "", ""
 

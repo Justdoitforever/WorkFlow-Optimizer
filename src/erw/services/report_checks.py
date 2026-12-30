@@ -557,7 +557,7 @@ def claim_items(view: dict[str, Any], inherited: dict[str, Any], ctx: Context | 
                     WARNING,
                     "A consensus claim should cite Street data (a broker report or a data export)",
                 )
-            elif not _DATE.search(blob):
+            elif not str(c.get("as_of") or "").strip() and not _DATE.search(blob):
                 add(
                     "type",
                     WARNING,

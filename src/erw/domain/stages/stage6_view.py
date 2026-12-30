@@ -23,6 +23,9 @@ class Claim(BaseModel):
     # Report editor: the section whose text contains this claim (the claim's ``text`` is the exact
     # sentence tagged in that section). Empty for claims that are not tied to report text.
     section_id: str = ""
+    # a consensus claim: the date the consensus was taken (ISO), so the reader and the report checks know
+    # how old the Street figure is. Empty for other claims and when no date is known.
+    as_of: str = ""
 
 
 class ReportSection(BaseModel):

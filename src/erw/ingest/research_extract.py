@@ -30,6 +30,7 @@ from statistics import median
 from typing import Any
 
 from erw.ingest import kpi_templates as kt
+from erw.ingest import name_check
 from erw.ingest.company_identity import CompanyIdentity, from_names
 from erw.ingest.kpi_vocab import FAMILIES, canonical, family_of
 from erw.ingest.pdf_pages import Page, Row, Word
@@ -1806,6 +1807,10 @@ def general_kpis(s: str, period: str, page: int) -> list[Statement]:
         if gm:
             label = gm.group(1)
         if len(label) < 3 or LABEL_STOP.search(label) or LABEL_PRONOUN.search(label):
+            continue
+        if name_check.problem(label):
+            # the words before the number are the middle of a sentence, not a measure's name ("inherently
+            # variable at our customers' discretion", "As of October"): no KPI is made of them
             continue
         std, basis = metric_of(label)
         if std and not std.startswith(("kpi.", "seg.", "fin.")):
