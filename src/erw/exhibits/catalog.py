@@ -1525,7 +1525,7 @@ def _band_def(item: str) -> ChartDef:
         needs=(
             f"Stage 5 {label} history"
             if item not in ("pe", "pb")
-            else "Stage 5 multiple history, or share prices (free, unofficial) and 3+ years of reported "
+            else "Stage 5 multiple history, or share prices and 3+ years of reported "
             + ("EPS" if item == "pe" else "book value")
         ),
         applies=applies,
@@ -2458,7 +2458,7 @@ _DEFS: list[ChartDef] = [
         "Share price performance",
         "summary",
         SUMMARY,
-        "share-price history (free, unofficial source)",
+        "share-price history (Tiingo or Yahoo Finance)",
         _price_applies,
         _price_build,
         front=1,

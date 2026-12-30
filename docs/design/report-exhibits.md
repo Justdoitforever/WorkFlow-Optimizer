@@ -209,5 +209,6 @@ to the PDF for charts), source and caption.
   - share prices.
 - **Share prices:** weekly split-adjusted closes from Yahoo Finance's public chart JSON. It is free and
   keyless, but unofficial and for personal use only. Cached for a day under `data/cache/prices/`, labelled
-  "Yahoo Finance (unofficial)", and switched off with `ERW_PRICES_YAHOO=0`. Tests set it off.
+  "Yahoo Finance (unofficial)", and switched off with `ERW_PRICES_YAHOO=0`. With `ERW_TIINGO_KEY` set, Tiingo
+  is the main source (`erw.ingest.prices_tiingo`) and Yahoo only stands in, saying why. Tests set it off.
 - No paid source or API key.

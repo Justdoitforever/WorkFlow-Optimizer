@@ -175,7 +175,7 @@ class ValuationAgent:
         self.broker_views = broker_views or uploaded_broker_views
         self.fetch_sic = fetch_sic or sec_sic
         self.fetch_facts = fetch_facts or sec_facts
-        self.market = market  # None: erw.ingest.market_data (Damodaran, unofficial price history)
+        self.market = market  # None: erw.ingest.market_data (Damodaran, price history)
         self.fetch_peer = fetch_peer or sec_peer
 
     def method_proposals(self, ctx: AgentContext, inputs: dict[str, Any]) -> list[Proposal]:
@@ -303,7 +303,7 @@ def wacc_proposals(
     ctx: AgentContext, inputs: dict[str, Any], market: Any = None, fetch_sic: SicFetcher | None = None
 ) -> list[Proposal]:
     """Discount-rate inputs from free sources, each labelled: Damodaran implied ERP and industry betas,
-    a weekly regression beta (unofficial price history), cost of debt from the filings and a synthetic
+    a weekly regression beta (price history), cost of debt from the filings and a synthetic
     rating spread, a target capital structure, the statutory tax rate and the last close. Only for
     inputs still on defaults, and only when the brief names a ticker."""
     from erw.ingest import market_data as md
@@ -584,8 +584,8 @@ def wacc_proposals(
                 _p(
                     "inputs.share_price",
                     {"value": round(h["last"], 2), "date": h["last_date"], "source": src},
-                    f"Last close ${h['last']:,.2f} on {h['last_date']} from an unofficial "
-                    "source; check it against your terminal or exchange.",
+                    f"Last close ${h['last']:,.2f} on {h['last_date']} from {h['source']}; "
+                    "check it against your terminal or exchange.",
                     ClaimType.REPORTED_FACT,
                     0.7,
                     [Evidence(source_type="url", ref=h["source"], locator=h["last_date"])],

@@ -44,18 +44,18 @@ class ForecastAgent:
         ticker = str((brief.get("company") or {}).get("ticker") or "").strip().upper()
         if ticker:
             from erw.config import settings
-            from erw.ingest import prices_yahoo
+            from erw.ingest import prices_tiingo
 
             try:
-                prices = prices_yahoo.load(ticker, settings().cache_dir, fetch=self.price_fetch)
+                prices, source = prices_tiingo.weekly(ticker, settings().cache_dir, self.price_fetch)
             except Exception:  # noqa: BLE001 - a price source problem must not block the forecast
-                prices = []
+                prices, source = [], ""
             if prices:
                 day, close = prices[-1]
-                return {"value": close, "date": day, "source": prices_yahoo.SOURCE}
+                return {"value": close, "date": day, "source": source}
         ctx.notes.append(
             "Buyback price: no share price could be read"
-            + (f" for {ticker} from Yahoo Finance (unofficial)" if ticker else " (no ticker in the brief)")
+            + (f" for {ticker} from Tiingo or Yahoo Finance" if ticker else " (no ticker in the brief)")
             + ", so the default is a labelled placeholder. Add the price under Add inputs and run the agent "
             "again."
         )

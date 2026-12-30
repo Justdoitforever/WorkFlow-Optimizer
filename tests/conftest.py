@@ -151,8 +151,10 @@ def _own_documents_folder(monkeypatch, tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def _no_price_downloads(monkeypatch):
-    """Tests never call out for share prices (erw.ingest.prices_yahoo); tests that need prices pass them."""
+    """Tests never call out for share prices (erw.ingest.prices_yahoo); tests that need prices pass them. An
+    empty key also keeps the owner's Tiingo key in .env from being read."""
     monkeypatch.setenv("ERW_PRICES_YAHOO", "0")
+    monkeypatch.setenv("ERW_TIINGO_KEY", "")
 
 
 @pytest.fixture(autouse=True)

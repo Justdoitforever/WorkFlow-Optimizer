@@ -416,11 +416,11 @@ def load_context(ticker: str, run_id: str | None) -> dict[str, Any]:
             out["estimates_error"] = f"{type(exc).__name__}: {exc}"
     try:
         from erw.config import settings
-        from erw.ingest import prices_yahoo
+        from erw.ingest import prices_tiingo
 
-        prices = prices_yahoo.load(ticker, settings().cache_dir)
+        prices, source = prices_tiingo.weekly(ticker, settings().cache_dir)
         if prices:
-            out["prices"], out["price_source"] = prices, prices_yahoo.SOURCE
+            out["prices"], out["price_source"] = prices, source
     except Exception:  # noqa: BLE001
         pass
     return out

@@ -3,11 +3,12 @@
 * Damodaran (NYU Stern, free): US industry betas, D/E and tax rates (``Betas.html``), the implied equity
   risk premium by month (``ERPbymonth.xlsx``) and the interest-coverage -> rating -> default-spread table
   (``ratings.html``). Cached for 7 days.
-* Price history: Yahoo Finance's chart endpoint, unofficial and keyless, cached for a day and always
-  labelled "unofficial". Used for a regression beta (weekly returns vs the S&P 500) and the last close.
-  Turn it off with ``ERW_PRICE_HISTORY=0``.
+* Price history: Tiingo when ``ERW_TIINGO_KEY`` is set (:mod:`erw.ingest.prices_tiingo`); else, or when
+  Tiingo cannot answer, Yahoo Finance's chart endpoint, unofficial and keyless, cached for a day and always
+  labelled "unofficial" (and why Tiingo was not used). Used for a regression beta (weekly returns vs the
+  S&P 500) and the last close. Turn both off with ``ERW_PRICE_HISTORY=0``.
 
-Nothing here needs a key or an account. Every function returns None (or empty) when offline, so the
+Nothing here requires a key or an account. Every function returns None (or empty) when offline, so the
 agent falls back to asking the analyst.
 """
 
@@ -25,6 +26,8 @@ from datetime import UTC, date, datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
+
+from erw.ingest import prices_tiingo
 
 UA = {"User-Agent": "Mozilla/5.0 (research workbench; personal use)"}
 DAMODARAN = "https://pages.stern.nyu.edu/~adamodar/New_Home_Page/datafile/"
@@ -322,7 +325,7 @@ def relever(unlevered: float, de: float, tax: float) -> float:
     return unlevered * (1 + (1 - tax) * de)
 
 
-# ------------------------------------------------------------------ price history (unofficial)
+# ------------------------------------------------------------------ price history
 def prices_enabled() -> bool:
     return os.environ.get("ERW_PRICE_HISTORY", "1").strip().lower() not in ("0", "false", "no", "off")
 
@@ -365,8 +368,22 @@ def price_history(
     base: Path | None = None,
     adjusted: bool = True,
 ) -> dict[str, Any] | None:
+    """Prices from Tiingo when a key is set, else from Yahoo; ``source`` says which, and why not Tiingo.
+    ``fetch`` reads the Yahoo chart through a stub."""
     if not prices_enabled() or not ticker:
         return None
+    if fetch is None and prices_tiingo.enabled() and not ticker.startswith("^"):
+        try:
+            return prices_tiingo.history(ticker, rng, interval, adjusted)
+        except prices_tiingo.TiingoError as exc:
+            h = _yahoo_history(ticker, rng, interval, None, base, adjusted)
+            return {**h, "source": prices_tiingo.fallback_label(h["source"], str(exc))} if h else None
+    return _yahoo_history(ticker, rng, interval, fetch, base, adjusted)
+
+
+def _yahoo_history(
+    ticker: str, rng: str, interval: str, fetch: Fetcher | None, base: Path | None, adjusted: bool = True
+) -> dict[str, Any] | None:
     t = ticker.upper().replace(".", "-")
     url = CHART_URL.format(t=urllib.parse.quote(t), r=rng, i=interval)
     body = _cached(f"chart_{t}_{rng}_{interval}.json", url, DAY, fetch, base)
@@ -409,12 +426,27 @@ def regression_beta(stock: list[tuple[str, float]], market: list[tuple[str, floa
 def beta_from_prices(
     ticker: str, fetch: Fetcher | None = None, base: Path | None = None, rng: str = "2y"
 ) -> dict[str, Any] | None:
-    """Weekly regression beta vs the S&P 500 over ``rng`` (2 years weekly: the Bloomberg default)."""
-    s = price_history(ticker, rng, "1wk", fetch, base)
-    m = price_history("^GSPC", rng, "1wk", fetch, base)
+    """Weekly regression beta vs the S&P 500 over ``rng`` (2 years weekly: the Bloomberg default). Both
+    series come from one source: Tiingo dates a week by its last trading day, Yahoo by its first."""
+    if not prices_enabled() or not ticker:
+        return None
+    s = m = None
+    why = ""
+    if fetch is None and prices_tiingo.enabled():
+        try:
+            s = prices_tiingo.history(ticker, rng, "1wk")
+            m = prices_tiingo.history(prices_tiingo.MARKET_PROXY, rng, "1wk")
+            s["source"] += f", with the {prices_tiingo.MARKET_PROXY} fund for the S&P 500"
+        except prices_tiingo.TiingoError as exc:
+            s, why = None, str(exc)
+    if s is None:
+        s = _yahoo_history(ticker, rng, "1wk", fetch, base)
+        m = _yahoo_history("^GSPC", rng, "1wk", fetch, base)
+        if s and why:
+            s["source"] = prices_tiingo.fallback_label(s["source"], why)
     if not s or not m:
         return None
     got = regression_beta(s["points"], m["points"])
     if got:
-        got.update(index="S&P 500", frequency="weekly", source=PRICE_SOURCE, as_of=date.today().isoformat())
+        got.update(index="S&P 500", frequency="weekly", source=s["source"], as_of=date.today().isoformat())
     return got
