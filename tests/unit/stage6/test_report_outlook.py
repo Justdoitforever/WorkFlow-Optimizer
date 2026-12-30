@@ -342,7 +342,7 @@ def test_bank_year_to_date_of_another_measure_is_not_turned_into_a_quarter():
 def test_no_guidance_is_said_and_nothing_is_compared_with_it():
     d = _draft(software(guidance=False))
     est = _section(d, "estimates")
-    assert "No company guidance for Q4 FY26 was accepted in Stage 4" in est.body
+    assert "No company guidance for Q4 FY26 revenue as an amount was accepted in Stage 4" in est.body
     assert not [c for c in est.claims if c["claim_type"] == GUIDANCE and "Q4 FY26" in c["text"]]
     head = next(line for line in est.body.splitlines() if line.startswith("| Quarter"))
     assert "Guidance" not in head and "Street" not in head

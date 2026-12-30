@@ -337,8 +337,8 @@ def _remaining(c: Ctx, w: Writer, cy: ol.CurrentYear) -> None:
     guided = [by_q[q].guidance for q in cy.remaining if q in by_q and by_q[q].guidance]
     if len(guided) != len(cy.remaining):
         w.note(
-            f"No company guidance for {names} was accepted in Stage 4, so the year is not compared with "
-            "guidance"
+            f"No company guidance for {names} revenue as an amount was accepted in Stage 4, so the "
+            "year is not compared with guidance"
         )
         return
     lo = cy.ytd + sum(float(g.get("low", g.get("mid")) or 0) for g in guided if g)

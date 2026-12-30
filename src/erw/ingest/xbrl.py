@@ -242,6 +242,18 @@ def _period(row: dict[str, Any], kind: str) -> tuple[str, str] | None:
 
 
 STALE_DAYS = 350  # a whole fiscal year behind the latest annual report
+UNSPLIT_FUNDING = "ShortTermBorrowings"
+
+
+def line_concepts(key: str, concepts: list[str], gaap: dict[str, Any]) -> list[str]:
+    """The concepts that stand for a standard line at this company. Short-term borrowings are the current
+    part of debt only on a balance sheet split into current and noncurrent. A bank's is not: they are part
+    of its funding, and read as current debt they would pass for the whole of its debt."""
+    if key == "current_debt" and not gaap.get("LiabilitiesCurrent"):
+        return [c for c in concepts if c != UNSPLIT_FUNDING]
+    return concepts
+
+
 FILING_FORMS = ("10-K", "10-Q", "10-K/A", "10-Q/A", "20-F", "40-F")
 QUARTERLY_FORMS = ("10-Q", "10-Q/A")
 
@@ -377,7 +389,8 @@ def extract(companyfacts: dict[str, Any], years: int = 4, quarters: int = 4) -> 
     fy_ends, quarter_ends = calendar(companyfacts, years, quarters)
     out: list[ReportedFact] = []
     for key, label, concepts, kind, unit in LINE_ITEMS:
-        cands = [(c, gaap.get(c, {}).get("units", {}).get(unit, [])) for c in concepts]
+        names = line_concepts(key, concepts, gaap)
+        cands = [(c, gaap.get(c, {}).get("units", {}).get(unit, [])) for c in names]
         found = _chosen(cands, key, label, kind, unit, cik)
         if key == "diluted_shares":
             found = _with_undiluted(found, gaap, cik)

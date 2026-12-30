@@ -348,7 +348,8 @@ def latest_balances(cf: dict[str, Any], cik: str = "", after: str = "") -> dict[
     if not ref or (after and ref[:10] <= after[:10]):
         return {}
     cik = cik or str(cf.get("cik") or "")
-    tags = {c[0]: tuple(c[2]) for c in xbrl.LINE_ITEMS}
+    gaap = (cf.get("facts") or {}).get("us-gaap") or {}
+    tags = {c[0]: tuple(xbrl.line_concepts(c[0], c[2], gaap)) for c in xbrl.LINE_ITEMS}
     out: dict[str, dict[str, Any]] = {}
     for key in BALANCE_KEYS:
         r = latest(cf, tags.get(key, ()))
