@@ -292,6 +292,7 @@ def _p(
 
 
 MIN_R2 = 0.25  # below this the regression beta is noise: use the bottom-up industry beta
+MAX_FILED_YIELD = 0.15  # interest expense / debt above this is not a borrowing cost (debt repaid in the year)
 
 
 def wacc_proposals(
@@ -434,13 +435,72 @@ def wacc_proposals(
             )
         )
 
-    if _is_default(inputs, "cost_of_debt") and profile not in ("bank", "insurer", "broker"):
+    bridge = inputs.get("bridge") or {}
+    b_debt = val._num(bridge.get("debt"))
+    all_debt = (b_debt if b_debt is not None else debt) + (val._num(bridge.get("leases")) or 0.0)
+    cash = (val._num(bridge.get("cash")) or val._num(base.get("cash")) or 0.0) + (
+        val._num(bridge.get("investments")) or val._num(base.get("securities")) or 0.0
+    )
+    net_cash = cash > all_debt
+    kd_from_cover = "synthetic rating from interest coverage" in str(
+        (inputs.get("cost_of_debt") or {}).get("source")
+        if isinstance(inputs.get("cost_of_debt"), dict)
+        else ""
+    )
+    if (_is_default(inputs, "cost_of_debt") or kd_from_cover) and profile not in (
+        "bank",
+        "insurer",
+        "broker",
+    ):
         rf = val._num(inputs.get("risk_free")) or 0.045
         interest, ebit = val._num(base.get("interest_expense")), val._num(base.get("operating_income"))
-        spreads = m.damodaran_spreads()
         filed = (abs(interest) / debt) if interest and debt else None
-        rating = md.synthetic_rating(ebit / abs(interest), spreads) if spreads and interest and ebit else None
-        if rating:
+        cover = ebit / abs(interest) if interest and ebit is not None else None
+        # interest cover says something about credit only for a company that borrows on its earnings: not
+        # for one with net cash (cover measures a token debt) or with no operating profit to cover with
+        cover_usable = cover is not None and cover > 0 and not net_cash and all_debt > 0
+        spreads = m.damodaran_spreads() if cover_usable else None
+        rating = md.synthetic_rating(cover, spreads) if spreads and cover_usable else None
+        if all_debt <= 0 and (b_debt is not None or base.get("debt") is not None):
+            ctx.notes.append(
+                "Cost of debt: the company has no debt, so the WACC is the cost of equity (all-equity) and "
+                "no cost of debt is proposed."
+            )
+        elif not cover_usable and filed and 0 < filed <= MAX_FILED_YIELD:
+            why_not = (
+                "the company holds net cash"
+                if net_cash
+                else f"interest cover is {cover:.1f}x, with no operating profit to cover the interest"
+                if cover is not None
+                else "interest cover cannot be measured"
+            )
+            src = (
+                f"Yield on the company's own debt: interest expense / debt in the base year "
+                f"{base.get('label', '')} (SEC filings). No rating is read off interest cover because "
+                f"{why_not}"
+            )
+            if kd_from_cover or _is_default(inputs, "cost_of_debt"):
+                out.append(
+                    _p(
+                        "inputs.cost_of_debt",
+                        {"value": round(filed, 4), "source": src, "claim_type": "reported_fact"},
+                        src + ". A convertible's coupon understates what straight debt would cost: replace "
+                        "it with the yield on the company's bonds or its credit rating's spread if you have "
+                        "one.",
+                        ClaimType.REPORTED_FACT,
+                        0.6,
+                        [],
+                    )
+                )
+        elif not cover_usable:
+            ctx.notes.append(
+                "Cost of debt: not proposed. A rating read off interest cover does not apply ("
+                + ("the company holds net cash" if net_cash else "no operating profit covers the interest")
+                + "), and the filings give no usable interest expense / debt"
+                + (f" ({filed:.1%})" if filed else "")
+                + ". Enter the yield on the company's debt or its rating's spread."
+            )
+        elif rating and spreads and not kd_from_cover:
             kd = rf + (rating["spread"] or 0.0)
             src = (
                 f"Risk-free {rf:.2%} + {rating['rating']} default spread {rating['spread']:.2%} (synthetic "
@@ -462,7 +522,7 @@ def wacc_proposals(
                     [Evidence(source_type="url", ref=spreads["source"], page=spreads["url"])],
                 )
             )
-        elif filed:
+        elif filed and not kd_from_cover:
             src = f"Interest expense / debt in the base year {base.get('label', '')} (SEC filings)"
             out.append(
                 _p(
@@ -476,7 +536,18 @@ def wacc_proposals(
             )
 
     if _is_default(inputs, "target_debt_weight") and ind and ind.get("de") is not None and betas:
-        if profile not in ("bank", "insurer", "broker"):
+        if all_debt <= 0 or net_cash:
+            # the industry's average leverage is not this company's: its own (market) weights stand
+            ctx.notes.append(
+                "Target capital structure: not proposed from the industry average, because the company "
+                + (
+                    "has no debt (all-equity WACC)."
+                    if all_debt <= 0
+                    else "holds net cash; the debt weight is "
+                )
+                + ("" if all_debt <= 0 else "its own debt at market weights.")
+            )
+        elif profile not in ("bank", "insurer", "broker"):
             w = ind["de"] / (1 + ind["de"])
             src = (
                 f"{ind_name} average D/E {ind['de']:.1%} -> D/(D+E) {w:.1%} ({bd['source']}, "
@@ -723,7 +794,10 @@ def _basis_key(choice: dict[str, Any], views: list[dict[str, Any]] | None) -> st
     stage = (choice.get("stage") or {}).get("id", "")
     brokers = sorted({f"{e['broker']}:{e['method']}" for e in mo.broker_entries(views)})
     primary = (choice.get("primary") or {}).get("method", "")
-    return f"{choice.get('profile', '')}|{primary}|{stage}|{','.join(brokers)}"
+    # a terminal-value rule from the industry library joins the key only when there is one, so method
+    # choices stored before the rule existed are proposed again for those industries and no others
+    tv = str((choice.get("terminal_value") or {}).get("normalise") or "")
+    return f"{choice.get('profile', '')}|{primary}|{stage}|{','.join(brokers)}" + (f"|tv:{tv}" if tv else "")
 
 
 def _broker_evidence(views: list[dict[str, Any]] | None) -> list[Evidence]:

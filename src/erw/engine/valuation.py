@@ -59,6 +59,14 @@ OPTIONAL_RATE_KEYS = ("size_premium", "target_debt_weight")
 DISCOUNT_KEYS = (*WACC_KEYS, *OPTIONAL_RATE_KEYS, "terminal_growth", "exit_multiple", "exit_metric")
 TERMINAL_KEYS = ("terminal_growth", "exit_multiple", "exit_metric")
 TV_SHARE_LIMIT = 0.75
+# Terminal value on thin earnings. A terminal-year EBIT (or EBITDA, or net income) below this share of
+# revenue is too thin to put a multiple on or to grow for ever: an early-stage company, a cyclical at a
+# trough, a turnaround. The terminal value then rests on normalised earnings (a mid-cycle or mature-peer
+# margin, source stated) or an EV/revenue exit multiple, or the method is left out. Never a negative value.
+THIN_MARGIN = 0.05
+MIN_CYCLE_YEARS = 5  # reported years needed before their average margin is called mid-cycle
+MIN_MATURE_PEERS = 3  # mature peers needed before their median margin is used
+MATURE_PEER_GROWTH = 0.15  # peers growing slower than this, with an operating profit, are mature
 EXIT_GAP_LIMIT = 0.25
 DEFAULT_SOURCE_PREFIX = "Default"  # inputs whose source still starts with this have not been sourced
 
@@ -144,6 +152,14 @@ DEFAULT_INPUTS: dict[str, Any] = {
     },
     "industry": {},  # industry-only inputs: cap_rate, gains_on_sale, cet1_ratio, ...
     "sotp": [],  # [{segment, metric, metric_value, multiple, basis}]
+    # how the general DCF's terminal value is built when the terminal year's earnings are thin or the
+    # industry normalises over the cycle (see ``terminal_basis``). normalise: None = by the rules,
+    # "off" = the forecast's own terminal year whatever it is, "mid_cycle" / "mature_peers" = that basis
+    "terminal": {
+        "normalise": None,
+        "normalised_margin": {"value": None, "source": ""},  # the analyst's own normal operating margin
+        "exit_revenue_multiple": {"value": None, "source": ""},  # EV / revenue exit, for thin earnings
+    },
     "peer_set": [],  # Stage 2 peers' SEC fundamentals (erw.ingest.peer_fundamentals), from the agent
 }
 
@@ -432,6 +448,8 @@ def wacc_rates(inp: dict[str, Any]) -> dict[str, float]:
     target = _num(inp.get("target_debt_weight"))
     if target is not None:
         w_d = min(max(target, 0.0), 1.0)
+    if no_debt(inp):
+        w_d = 0.0  # a company with no debt has an all-equity WACC, whatever its industry's average
     ke, ke_t = rf + beta * erp + size, rf + tbeta * erp + size
     kd_at = kd * (1 - tax)
     return {
@@ -444,6 +462,247 @@ def wacc_rates(inp: dict[str, Any]) -> dict[str, float]:
         "wacc": (1 - w_d) * ke + w_d * kd_at,
         "terminal_wacc": (1 - w_d) * ke_t + w_d * kd_at,
     }
+
+
+def no_debt(inp: dict[str, Any]) -> bool:
+    """True when the bridge says the company has no debt and no leases counted as debt (both known and
+    zero). Unknown debt (None) is not "no debt"."""
+    b = inp.get("bridge") or {}
+    debt = _num(b.get("debt"))
+    return debt is not None and debt + (_num(b.get("leases")) or 0.0) <= 0
+
+
+def capital_structure_note(inp: dict[str, Any], rates: dict[str, float]) -> str:
+    """One line on where the debt weight comes from, and what the cost of debt does to the WACC."""
+    if no_debt(inp):
+        return (
+            "No debt on the balance sheet: the WACC is the cost of equity (all-equity), and the cost of "
+            "debt feeds nothing."
+        )
+    b = inp["bridge"]
+    net_cash = (_num(b.get("cash")) or 0.0) + (_num(b.get("investments")) or 0.0)
+    net_cash -= (_num(b.get("debt")) or 0.0) + (_num(b.get("leases")) or 0.0)
+    basis = (
+        "the target capital structure"
+        if _num(inp.get("target_debt_weight")) is not None
+        else "market values (debt against share price x diluted shares)"
+    )
+    out = f"Debt weight {rates['debt_weight']:.1%} from {basis}."
+    if net_cash > 0:
+        out += f" The company holds net cash of ${net_cash:,.0f}M."
+    return out
+
+
+def rate_problems(inp: dict[str, Any], rates: dict[str, float]) -> list[tuple[str, str]]:
+    """Discount-rate inputs that make a DCF meaningless (not merely debatable): (short reason without
+    figures, for a report sentence; the full reason with the figures)."""
+    out = []
+    kd = _num(inp.get("cost_of_debt"))
+    if rates["debt_weight"] > 0 and kd is not None and kd >= rates["cost_of_equity"] > 0:
+        out.append(
+            (
+                "the cost of debt entered is above the cost of equity",
+                f"The pre-tax cost of debt ({kd:.1%}) is at or above the cost of equity "
+                f"({rates['cost_of_equity']:.1%}): lenders rank ahead of shareholders, so this is not a "
+                "going concern's borrowing cost (a rating read off negative or near-zero interest cover "
+                "gives this). Use the yield on the company's own debt.",
+            )
+        )
+    g = _num(inp.get("terminal_growth")) or 0.0
+    if g >= rates["terminal_wacc"]:
+        out.append(
+            (
+                "terminal growth is not below the discount rate",
+                f"Terminal growth {g:.1%} is not below the terminal WACC {rates['terminal_wacc']:.1%}.",
+            )
+        )
+    return out
+
+
+# ------------------------------------------------------------------ terminal value basis
+def history_margins(forecast: dict[str, Any]) -> dict[str, float]:
+    """Reported operating (EBIT) margins by fiscal year, from the Stage 4 forecast's history rates."""
+    rates = ((forecast.get("schedules") or {}).get("base_rates") or {}).get("ebit_margin") or {}
+    by = rates.get("by_year") if isinstance(rates, dict) else None
+    return {
+        str(k): float(v)
+        for k, v in (by or {}).items()
+        if isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v)
+    }
+
+
+def mature_peers(inp: dict[str, Any]) -> list[dict[str, Any]]:
+    """Stage 2 peers (``inputs.peer_set``, SEC annual figures) that are mature: growing slower than
+    MATURE_PEER_GROWTH with an operating profit. Peers marked context only are left out."""
+    out = []
+    for p in inp.get("peer_set") or []:
+        if not isinstance(p, dict) or p.get("context_only"):
+            continue
+        g, m = _num(p.get("revenue_growth")), _num(p.get("operating_margin"))
+        if g is not None and m is not None and g < MATURE_PEER_GROWTH and m > 0:
+            out.append(p)
+    return out
+
+
+def normalised_margin(forecast: dict[str, Any], inp: dict[str, Any]) -> dict[str, Any]:
+    """The operating margin a terminal value may rest on instead of the forecast's own terminal year, with
+    its source: the analyst's, else the company's own mid-cycle margin (the average of its reported years,
+    at least MIN_CYCLE_YEARS of them, or the number the industry rule asks for), else the median of at least
+    MIN_MATURE_PEERS mature peers. ``{value, basis, source}``, or ``{value: None, unavailable: [why]}``:
+    a margin that cannot be sourced is not guessed."""
+    t = inp.get("terminal") or {}
+    rule = (inp.get("method") or {}).get("terminal_value") or {}
+    mode = t.get("normalise") or None
+    typed: dict[str, Any] = t["normalised_margin"] if isinstance(t.get("normalised_margin"), dict) else {}
+    if _num(typed) is not None:
+        src = str(typed.get("source") or "").strip()
+        return {
+            "value": _num(typed),
+            "basis": "analyst",
+            "source": src or "Analyst's normalised operating margin (no source written)",
+        }
+    why: list[str] = []
+    order = ["mature_peers", "mid_cycle"] if mode == "mature_peers" else ["mid_cycle", "mature_peers"]
+    if mode in ("mid_cycle", "mature_peers"):
+        order = [mode]
+    for basis in order:
+        if basis == "mid_cycle":
+            hist = history_margins(forecast)
+            need = max(int(_num(rule.get("min_years")) or MIN_CYCLE_YEARS), 2)
+            years = list(hist)[-int(_num(rule.get("years")) or len(hist) or 1) :]
+            vals = [hist[y] for y in years]
+            if len(vals) < need:
+                why.append(
+                    f"Mid-cycle margin: {len(vals)} reported year(s) of operating margin, {need} needed."
+                )
+                continue
+            avg = sum(vals) / len(vals)
+            if avg <= THIN_MARGIN:
+                why.append(
+                    f"Mid-cycle margin: the company's own {years[0]} to {years[-1]} average is {avg:.1%}, "
+                    "not a normal level of profit to value."
+                )
+                continue
+            return {
+                "value": avg,
+                "basis": "mid_cycle",
+                "years": years,
+                "source": f"Mid-cycle operating margin {avg:.1%}: the average of the company's reported "
+                f"{years[0]} to {years[-1]} ({len(vals)} years, low {min(vals):.1%}, high {max(vals):.1%}; "
+                "SEC filings, Stage 3)",
+            }
+        peers = mature_peers(inp)
+        if len(peers) < MIN_MATURE_PEERS:
+            n_all = len([p for p in inp.get("peer_set") or [] if isinstance(p, dict)])
+            why.append(
+                f"Mature-peer margin: {len(peers)} of the {n_all} Stage 2 peer(s) with SEC figures are "
+                f"mature (growth below {MATURE_PEER_GROWTH:.0%} with an operating profit), "
+                f"{MIN_MATURE_PEERS} needed."
+            )
+            continue
+        vals = sorted(float(p["operating_margin"]) for p in peers)
+        med = median(vals)
+        names = ", ".join(str(p.get("ticker") or p.get("name") or "?") for p in peers)
+        return {
+            "value": med,
+            "basis": "mature_peers",
+            "peers": [str(p.get("ticker") or "") for p in peers],
+            "source": f"Mature-peer operating margin {med:.1%}: the median of {len(peers)} mature Stage 2 "
+            f"peers ({names}; latest annual reports on SEC EDGAR)",
+        }
+    return {"value": None, "unavailable": why}
+
+
+def terminal_basis(path: CasePath, forecast: dict[str, Any], inp: dict[str, Any]) -> dict[str, Any]:
+    """What the general DCF's terminal value rests on for one case, and why.
+
+    * The forecast's own terminal year, when its earnings are a normal level of profit.
+    * Normalised earnings when they are thin (below THIN_MARGIN of revenue) or negative, when the industry
+      rule says margins are normalised over the cycle (``inputs.method.terminal_value``, from the industry
+      library), or when the analyst typed a normalised margin: terminal EBIT = revenue x that margin, and
+      the change in EBIT flows to free cash flow after tax. The source of the margin is part of the result.
+    * An EV / revenue exit multiple, when the analyst entered one and earnings are thin.
+    * Otherwise no value for that method, with the reason. The exit value is never negative.
+    """
+    t = inp.get("terminal") or {}
+    rule = (inp.get("method") or {}).get("terminal_value") or {}
+    mode = t.get("normalise") or None
+    exit_metric = str(inp.get("exit_metric") or "ev_ebit")
+    if exit_metric not in MULTIPLES:
+        exit_metric = "ev_ebit"
+    key = MULTIPLES[exit_metric][1]
+    rev, ebit, fcf = path.revenue[-1], path.ebit[-1], path.fcf[-1]
+    metric = path.metric(key)[-1]
+    margin = ebit / rev if rev else None
+    thin = rev <= 0 or (key != "revenue" and metric / rev < THIN_MARGIN) or (margin or 0.0) < THIN_MARGIN
+    xm = _num(inp.get("exit_multiple")) or 0.0
+    out: dict[str, Any] = {
+        "period": path.periods[-1],
+        "revenue": rev,
+        "margin": margin,
+        "thin": thin,
+        "fcf": fcf,
+        "exit_metric": exit_metric,
+        "exit_multiple": xm,
+        "metric_value": metric,
+        "normalised": None,
+        "notes": [],
+    }
+    typed = _num(t.get("normalised_margin")) is not None
+    by_rule = rule.get("normalise") == "mid_cycle"
+    wanted = mode != "off" and (thin or by_rule or typed or mode in ("mid_cycle", "mature_peers"))
+    if wanted and rev > 0 and margin is not None:
+        norm = normalised_margin(forecast, inp)
+        if norm.get("value") is not None and (norm["value"] > THIN_MARGIN or norm["basis"] == "analyst"):
+            tax = path.tax[-1] if path.tax and path.tax[-1] > 0 else (_num(inp.get("tax_rate")) or 0.0)
+            shift = (norm["value"] - margin) * rev
+            out["normalised"] = {**norm, "tax_rate": tax, "ebit": norm["value"] * rev}
+            out["fcf"] = fcf + shift * (1 - tax)
+            if key == "ebit":
+                out["metric_value"] = norm["value"] * rev
+            elif key == "ebitda":
+                out["metric_value"] = norm["value"] * rev + path.da[-1]
+            elif key == "net_income":
+                out["metric_value"] = path.net_income[-1] + shift * (1 - tax)
+            why = (
+                f"the terminal year's operating margin is {margin:.1%}, too thin to value"
+                if thin
+                else str(rule.get("why") or "margins are normalised over the cycle for this industry")
+                if by_rule and not typed
+                else "the analyst set it"
+            )
+            out["notes"].append(
+                f"Terminal value on a normalised operating margin of {norm['value']:.1%} instead of the "
+                f"forecast's {path.periods[-1]} margin of {margin:.1%}: {why}. {norm['source']}. The change "
+                f"in EBIT reaches free cash flow after tax at {tax:.0%}."
+            )
+        elif thin or by_rule:
+            out["notes"] += list(norm.get("unavailable") or [])
+    x_rev = _num(t.get("exit_revenue_multiple"))
+    if thin and x_rev and x_rev > 0 and key != "revenue":
+        src = str((t.get("exit_revenue_multiple") or {}).get("source") or "").strip()
+        out.update(exit_metric="ev_sales", exit_multiple=x_rev, metric_value=rev)
+        out["notes"].append(
+            f"Exit value on EV / revenue of {x_rev:.1f}x, because the terminal year's earnings are too thin "
+            f"for an earnings multiple ({src or 'no source written'})."
+        )
+    elif thin and key != "revenue" and out["normalised"] is None:
+        out["exit_problem"] = (
+            f"{path.periods[-1]} {MULTIPLES[exit_metric][0].split('/')[-1].strip()} is "
+            + (f"{metric / rev:.1%} of revenue" if rev > 0 else "not measurable against revenue")
+            + f" (below {THIN_MARGIN:.0%}): an exit multiple on it is not a value. Enter an EV / revenue "
+            "exit multiple or a normalised margin, with its source."
+        )
+    if "exit_problem" not in out and out["exit_multiple"] * out["metric_value"] <= 0:
+        out["exit_problem"] = "The exit multiple times the terminal-year figure is not positive."
+    if out["fcf"] <= 0:
+        out["perpetuity_problem"] = (
+            f"{path.periods[-1]} free cash flow is {out['fcf']:,.0f}"
+            + (" after normalising the margin" if out["normalised"] else "")
+            + ": a perpetuity on a cash outflow is not a value."
+            + ("" if out["normalised"] else " A normalised margin with its source would give one.")
+        )
+    return out
 
 
 def year_ends(base_end: date | None, n: int) -> list[date | None]:
@@ -483,7 +742,17 @@ def dcf(
     exit_metric: str,
     times: list[tuple[float, float, float]],
     mid_year: bool,
+    term: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """Present value of the forecast's free cash flow plus a terminal value, two ways. ``term`` is the
+    case's ``terminal_basis``; without one the forecast's own terminal year is used, and a method whose
+    terminal value would not be positive has no value (NaN) rather than a negative one."""
+    if term is None:
+        term = {
+            "fcf": path.fcf[-1],
+            "exit_metric": exit_metric,
+            "metric_value": path.metric(MULTIPLES.get(exit_metric, MULTIPLES["ev_ebit"])[1])[-1],
+        }
     rows, pv = [], 0.0
     for p, f, (frac, t, _end) in zip(path.periods, path.fcf, times, strict=True):
         df = (1 + wacc) ** -t
@@ -500,29 +769,34 @@ def dcf(
             }
         )
     t_n = times[-1][2]  # end of the final forecast year
-    metric_n = path.metric(MULTIPLES.get(exit_metric, MULTIPLES["ev_ebit"])[1])[-1]
-    ebit_n = path.ebit[-1]
+    metric_n = float(term["metric_value"])
+    fcf_n = float(term["fcf"])
     out: dict[str, Any] = {"schedule": rows, "pv_fcf": pv, "t_final": t_n}
-    # perpetuity: Gordon on the final year's FCF, discounted from mid-year when the flows are
-    tv_g = path.fcf[-1] * (1 + g) / (twacc - g) if twacc > g else math.nan
+    # perpetuity: Gordon on the final year's (normalised) FCF, discounted from mid-year when the flows are
+    ok_g = twacc > g and fcf_n > 0 and not term.get("perpetuity_problem")
+    tv_g = fcf_n * (1 + g) / (twacc - g) if ok_g else math.nan
     t_tv_g = max(t_n - 0.5, 0.0) if mid_year else t_n
     pv_tv_g = tv_g * (1 + wacc) ** -t_tv_g
     out["perpetuity"] = {
         "tv": tv_g,
         "pv_tv": pv_tv_g,
         "ev": pv + pv_tv_g,
-        "tv_share": pv_tv_g / (pv + pv_tv_g) if pv + pv_tv_g else math.nan,
-        "implied_exit_multiple": tv_g / ebit_n if ebit_n else math.nan,
+        "tv_share": pv_tv_g / (pv + pv_tv_g) if ok_g and pv + pv_tv_g else math.nan,
+        "implied_exit_multiple": tv_g / metric_n if ok_g and metric_n > 0 else math.nan,
+        "fcf": fcf_n,
     }
     tv_x = exit_multiple * metric_n
+    ok_x = tv_x > 0 and not term.get("exit_problem")
+    if not ok_x:
+        tv_x = math.nan
     pv_tv_x = tv_x * (1 + wacc) ** -t_n
-    implied_g = (tv_x * twacc - path.fcf[-1]) / (tv_x + path.fcf[-1]) if tv_x + path.fcf[-1] else math.nan
+    implied_g = (tv_x * twacc - fcf_n) / (tv_x + fcf_n) if ok_x and tv_x + fcf_n else math.nan
     out["exit"] = {
         "tv": tv_x,
         "pv_tv": pv_tv_x,
         "ev": pv + pv_tv_x,
-        "tv_share": pv_tv_x / (pv + pv_tv_x) if pv + pv_tv_x else math.nan,
-        "metric": exit_metric,
+        "tv_share": pv_tv_x / (pv + pv_tv_x) if ok_x and pv + pv_tv_x else math.nan,
+        "metric": str(term.get("exit_metric") or exit_metric),
         "metric_value": metric_n,
         "implied_growth": implied_g,
     }
@@ -605,7 +879,6 @@ def value_cases(forecast: dict[str, Any], inp: dict[str, Any]) -> dict[str, Any]
     rates = wacc_rates(inp)
     w, tw = rates["wacc"], rates["terminal_wacc"]
     g = _num(inp["terminal_growth"]) or 0.0
-    xm = _num(inp["exit_multiple"]) or 0.0
     metric = str(inp.get("exit_metric") or "ev_ebit")
     mid = bool(inp.get("mid_year", True))
     base = (forecast.get("schedules") or {}).get("base") or {}
@@ -616,14 +889,25 @@ def value_cases(forecast: dict[str, Any], inp: dict[str, Any]) -> dict[str, Any]
         path = paths[case]
         ends = year_ends(_date(base.get("fy_end")), len(path.periods))
         times = timing(ends, val_date, mid)
-        d = dcf(path, w, tw, g, xm, metric, times, mid)
+        term = terminal_basis(path, forecast, inp)
+        d = dcf(path, w, tw, g, term["exit_multiple"], metric, times, mid, term)
         c = comps(path, inp)
         values = {
             "dcf_perpetuity": per_share(d["perpetuity"]["ev"], inp),
             "dcf_exit_multiple": per_share(d["exit"]["ev"], inp),
             "comps": (c.get("per_share") or {}).get("median"),
         }
-        used = {m: weights.get(m, 0.0) for m in METHODS if weights.get(m, 0.0) > 0}
+        # a method the terminal-value rules leave out has no value: the others carry its weight
+        dropped = {
+            m: term[k]
+            for m, k in (("dcf_perpetuity", "perpetuity_problem"), ("dcf_exit_multiple", "exit_problem"))
+            if term.get(k)
+        }
+        asked = {m: weights.get(m, 0.0) for m in METHODS if weights.get(m, 0.0) > 0}
+        used = {m: wt for m, wt in asked.items() if m not in dropped}
+        tot_w = sum(used.values())
+        if dropped and used and tot_w > 0:
+            used = {m: wt / tot_w * sum(asked.values()) for m, wt in used.items()}
         computable = all(values[m] is not None for m in used)
         blended = sum((values[m] or 0.0) * wt for m, wt in used.items()) if used and computable else None
         cases[case] = {
@@ -631,6 +915,8 @@ def value_cases(forecast: dict[str, Any], inp: dict[str, Any]) -> dict[str, Any]
             "comps": c,
             "values": values,
             "weights": used,
+            "dropped": dropped,
+            "terminal": term,
             "blended": blended,
             "periods": path.periods,
             "fcf": path.fcf,
@@ -642,12 +928,57 @@ def value_cases(forecast: dict[str, Any], inp: dict[str, Any]) -> dict[str, Any]
         cw = {c: 1 / len(present) for c in present}
     total = sum(cw.get(c, 0.0) for c in present)
     weighted = (sum(cases[c]["blended"] * cw.get(c, 0.0) for c in present) / total) if total else None
+    status = dcf_status(cases, rates, inp)
     return {
         "rates": rates,
         "cases": cases,
         "case_weights": {c: cw.get(c, 0.0) for c in cases},
-        "weighted": weighted,
+        # a DCF that fails its own checks is not a value: nothing downstream may show it as one
+        "weighted": weighted if status["usable"] else None,
+        "weighted_unchecked": weighted,
+        "dcf_status": status,
         "valuation_date": val_date.isoformat(),
+    }
+
+
+def dcf_status(cases: dict[str, Any], rates: dict[str, float], inp: dict[str, Any]) -> dict[str, Any]:
+    """Whether the general DCF may be shown as a value or a cross-check: ``{usable, reasons, notes}``.
+    Not usable when the base case has no positive value on its weighted methods (a terminal value the rules
+    leave out, a negative equity value) or when a discount-rate input makes the result meaningless.
+    ``notes`` say what the terminal value rests on when it is not the forecast's own terminal year."""
+    base = cases.get("base")
+    if not base:
+        return {"usable": False, "reasons": ["No base case in the forecast."], "notes": []}
+    problems = rate_problems(inp, rates)
+    short, reasons = [a for a, _ in problems], [b for _, b in problems]
+    term = base.get("terminal") or {}
+    if base.get("blended") is None and not _num((inp.get("bridge") or {}).get("diluted_shares")):
+        reasons.append("No diluted share count: the DCF has no value per share.")
+        short.append("there is no diluted share count")
+    elif base.get("blended") is None:
+        reasons += list(dict.fromkeys(base.get("dropped", {}).values())) or [
+            "The base case has no value on its weighted methods."
+        ]
+        reasons += [n for n in term.get("notes") or [] if n not in reasons and not term.get("normalised")]
+        short.append(
+            "the forecast's final year has no profit or cash flow to rest a terminal value on, and no "
+            "normalised margin or revenue multiple is sourced"
+            if base.get("dropped")
+            else "the base case has no value on its weighted methods"
+        )
+    elif base["blended"] <= 0:
+        reasons.append(
+            f"The base-case equity value is negative ({base['blended']:,.2f} a share): the forecast's cash "
+            "flows do not cover the debt."
+        )
+        short.append("the forecast's cash flows do not cover the debt")
+    notes = list(term.get("notes") or [])
+    notes += [f"{METHOD_LABELS[m]} left out: {why}" for m, why in (base.get("dropped") or {}).items()]
+    return {
+        "usable": not reasons,
+        "reasons": reasons,
+        "short": "; ".join(short),
+        "notes": [n for n in notes if n not in reasons],
     }
 
 
@@ -757,9 +1088,11 @@ def sensitivities(forecast: dict[str, Any], inp: dict[str, Any]) -> dict[str, An
         mid,
     )
     metric = str(inp.get("exit_metric") or "ev_ebit")
+    term = terminal_basis(path, forecast, inp)
+    x0 = term["exit_multiple"]  # the EV / revenue exit multiple when that is what the exit value rests on
 
     def dcf_ps(w: float, g: float, x: float, which: str, p: CasePath = path) -> float | None:
-        d = dcf(p, w, w - spread, g, x, metric, times, mid)
+        d = dcf(p, w, w - spread, g, x, metric, times, mid, term)
         return per_share(d[which]["ev"], inp)
 
     waccs = [w0 + s for s in (-0.01, -0.005, 0.0, 0.005, 0.01)]
@@ -915,15 +1248,32 @@ def checks(result: dict[str, Any], inp: dict[str, Any], forecast: dict[str, Any]
             )
         )
     elif base:
+        status = result.get("dcf_status") or {"usable": True, "reasons": [], "notes": []}
+        out.append(
+            _check(
+                "General DCF rests on a usable terminal value and discount rate",
+                bool(status["usable"]),
+                " ".join(status["reasons"])
+                or " ".join(status["notes"])
+                or "The terminal value rests on the forecast's own terminal year.",
+                ov,
+            )
+        )
+        term = base.get("terminal") or {}
+        xm = _num(term.get("exit_multiple")) or xm
+    has_g = bool(base) and dcf_applies and math.isfinite(base["dcf"]["perpetuity"]["ev"])
+    has_x = bool(base) and dcf_applies and math.isfinite(base["dcf"]["exit"]["ev"])
+    if base and has_g:
         tv = base["dcf"]["perpetuity"]["tv_share"]
         out.append(
             _check(
                 f"Terminal value share of EV below {TV_SHARE_LIMIT:.0%}",
                 math.isfinite(tv) and tv < TV_SHARE_LIMIT,
-                f"Base perpetuity: {tv:.0%}",
+                f"Base perpetuity: {tv:.0%}" if math.isfinite(tv) else "Not computable: no perpetuity value.",
                 ov,
             )
         )
+    if base and has_g and has_x:
         imp = base["dcf"]["perpetuity"]["implied_exit_multiple"]
         gap = abs(imp / xm - 1) if xm and math.isfinite(imp) else math.inf
         out.append(
@@ -936,6 +1286,7 @@ def checks(result: dict[str, Any], inp: dict[str, Any], forecast: dict[str, Any]
                 ov,
             )
         )
+    if base and has_x:
         ig = base["dcf"]["exit"]["implied_growth"]
         out.append(
             _check(
@@ -947,7 +1298,7 @@ def checks(result: dict[str, Any], inp: dict[str, Any], forecast: dict[str, Any]
                 ov,
             )
         )
-    else:
+    if not base:
         out.append(_check("Base case present in the forecast", False, "No base case in Stage 4.", ov))
     pt = result.get("price_target") or {}
     dcf_x = next((c for c in pt.get("cross_checks") or [] if c.get("method") == "dcf"), None)
@@ -1056,21 +1407,32 @@ def checks(result: dict[str, Any], inp: dict[str, Any], forecast: dict[str, Any]
         out.append(_check("Comparable companies: at least 3 peers", n >= 3, f"{n} peer multiple(s).", ov))
     if base:
         d, items = base["dcf"], bridge_items(inp)
-        ev = d["perpetuity"]["ev"]
+        which = "perpetuity" if base["values"]["dcf_perpetuity"] is not None else "exit"
+        ev = d[which]["ev"]
         shares = _num(inp["bridge"].get("diluted_shares"))
-        eq = equity_value(ev, items)
-        ps = base["values"]["dcf_perpetuity"]
-        ok = shares is not None and ps is not None and abs(eq / shares - ps) < 1e-6
-        out.append(
-            _check(
-                "Equity bridge reconciles (EV + net cash items = equity value per share)",
-                ok,
-                f"EV {ev:,.0f} -> equity {eq:,.0f} / {shares or 0:,.0f} shares."
-                if shares
-                else "Diluted share count missing.",
-                ov,
+        ps = base["values"]["dcf_perpetuity" if which == "perpetuity" else "dcf_exit_multiple"]
+        if not math.isfinite(ev):
+            out.append(
+                _check(
+                    "Equity bridge reconciles (EV + net cash items = equity value per share)",
+                    True,
+                    "Not applicable: the general DCF has no enterprise value to bridge (see its check).",
+                    ov,
+                )
             )
-        )
+        else:
+            eq = equity_value(ev, items)
+            ok = shares is not None and ps is not None and abs(eq / shares - ps) < 1e-6
+            out.append(
+                _check(
+                    "Equity bridge reconciles (EV + net cash items = equity value per share)",
+                    ok,
+                    f"EV {ev:,.0f} -> equity {eq:,.0f} / {shares or 0:,.0f} shares."
+                    if shares
+                    else "Diluted share count missing.",
+                    ov,
+                )
+            )
     return out
 
 
@@ -1134,6 +1496,8 @@ MIN_PEERS_FOR_MEDIAN = 3  # fewer peers with a multiple: the median is shown, ne
 
 
 def _dcf_value(result: dict[str, Any]) -> float | None:
+    if not (result.get("dcf_status") or {"usable": True})["usable"]:
+        return None  # a DCF that fails its own checks is not a cross-check
     base = result["cases"].get("base") or {}
     vals = base.get("values") or {}
     v = base.get("blended") if base.get("blended") is not None else vals.get("dcf_perpetuity")
@@ -1256,6 +1620,13 @@ def price_target_block(
                 row["note"] = saas["dcf"]["base"].get("sbc_note", "")
             elif saas_note:
                 row["note"] = saas_note
+            elif dcf_v is None:
+                st = result.get("dcf_status") or {}
+                row["note"] = "Left out: " + (
+                    " ".join(st.get("reasons") or []) or "the general DCF has no value for the base case."
+                )
+            elif (result.get("dcf_status") or {}).get("notes"):
+                row["note"] = " ".join(result["dcf_status"]["notes"])
         elif m == "residual_income":
             row["value"] = tg.residual_income(forecast, ke, g).get("per_share")
         elif m == "nav":
@@ -1408,8 +1779,12 @@ def _blend(
             elif m == "dcf":
                 v = sv.dcf_value(saas, case)
                 waits = (((saas.get("dcf") or {}).get(case)) or {}).get("note")  # e.g. no terminal margin
-                if v is None and not waits:
-                    v = ((result["cases"].get(case) or {}).get("values") or {}).get("dcf_perpetuity")
+                if v is None and not waits and not saas and (result.get("dcf_status") or {}).get("usable"):
+                    # no industry template with a DCF of its own: the general DCF, when it passes its checks
+                    cv = result["cases"].get(case) or {}
+                    v = cv.get("blended")
+                    if v is None:
+                        v = (cv.get("values") or {}).get("dcf_perpetuity")
                 per_case[case] = v
             elif m in mt.MULTIPLE_METHODS and _num((xrows.get(m) or {}).get("multiple")) is not None:
                 x = float(xrows[m]["multiple"])
@@ -1540,10 +1915,12 @@ def compute(
         "cost_of_equity": round(rates["cost_of_equity"], 4),
         "after_tax_cost_of_debt": round(rates["after_tax_cost_of_debt"], 4),
         "debt_weight": round(rates["debt_weight"], 4),
+        "debt_weight_note": capital_structure_note(inp, rates),
         "wacc": round(rates["wacc"], 4),
         "terminal_wacc": round(rates["terminal_wacc"], 4),
         "terminal_growth": src("terminal_growth"),
         "exit_multiple": {**src("exit_multiple"), "metric": inp.get("exit_metric", "ev_ebit")},
+        "terminal_basis": _terminal_summary((result["cases"].get("base") or {}).get("terminal")),
         "net_cash_musd": {
             "value": items["cash"] - items["debt"] - items["leases"],
             "source": inp["bridge"].get("source", ""),
@@ -1610,6 +1987,7 @@ def compute(
         "results": {
             "valuation_date": result["valuation_date"],
             "weighted_value": _round(result["weighted"]),
+            "dcf_status": result["dcf_status"],
             "share_price": price,
             "upside": round(result["weighted"] / price - 1, 4) if price and result["weighted"] else None,
             "case_weights": result["case_weights"],
@@ -1657,6 +2035,26 @@ def compute(
     if result["cases"].get("base"):
         payload["tv_share"] = round(result["cases"]["base"]["dcf"]["perpetuity"]["tv_share"], 4)
     return _clean(payload)
+
+
+def _terminal_summary(term: dict[str, Any] | None) -> dict[str, Any]:
+    """The base case's terminal-value basis, for the page and the report."""
+    if not term:
+        return {}
+    norm = term.get("normalised") or {}
+    return {
+        "period": term.get("period"),
+        "margin": term.get("margin"),
+        "thin": bool(term.get("thin")),
+        "normalised_margin": norm.get("value"),
+        "normalised_basis": norm.get("basis", ""),
+        "normalised_source": norm.get("source", ""),
+        "exit_metric": term.get("exit_metric"),
+        "exit_multiple": term.get("exit_multiple"),
+        "exit_problem": term.get("exit_problem", ""),
+        "perpetuity_problem": term.get("perpetuity_problem", ""),
+        "notes": list(term.get("notes") or []),
+    }
 
 
 def _prev_weighted(valuation: dict[str, Any] | None) -> float | None:

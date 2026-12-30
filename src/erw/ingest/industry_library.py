@@ -102,6 +102,20 @@ def valuation_stages(module_id: str | None) -> dict[str, Any]:
     return {}
 
 
+def terminal_value(module_id: str | None, profile: str = "") -> dict[str, Any]:
+    """How the general DCF's terminal value treats the cycle for this industry: the module's own
+    ``terminal_value`` rule ({normalise: "mid_cycle", min_years, why}), else the rule for the valuation
+    profile (``valuation_defaults.terminal_value_by_profile``), else {} (the forecast's own terminal year,
+    unless its earnings are too thin to value)."""
+    for m in _raw().get("modules") or []:
+        if module_id and m.get("id") == module_id and isinstance(m.get("terminal_value"), dict):
+            return {**m["terminal_value"], "module": module_id}
+    by_profile = (_raw().get("valuation_defaults") or {}).get("terminal_value_by_profile") or {}
+    if profile and isinstance(by_profile.get(profile), dict):
+        return {**by_profile[profile], "profile": profile}
+    return {}
+
+
 def reasonableness(module_id: str | None) -> list[dict[str, Any]]:
     """A module's own reasonableness rules for a forecast (erw.engine.sanity): each names a line of the
     forecast, a rule (floor, ceiling, history_range, history_peak, gains_leverage) and where the

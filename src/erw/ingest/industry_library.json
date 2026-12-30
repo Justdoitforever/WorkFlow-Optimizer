@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "about": "The industry library: one module per industry or business model. id and label; forecast_template (optional Stage 4 template for the industry, e.g. bank; absent = the general three-statement model); sic (SEC SIC code prefixes, longest prefix wins); segment_words (words that name a business of this kind in a segment's name or description, for matching a module to each segment); measures (what brokers model: key, label, wordings, unit usd_m | usd | pct | count | x, kind stock | flow | rate, optional breakdown_of); pack (Stage 2 methodology: revenue and cost drivers, KPIs, external factors, sample peers; null when not written yet). families: the KPI vocabulary (key, label, regex pattern on the normalised label, industries = module ids or 'any'). esg_topics: the ESG and governance topics (pillar E, S or G, label, regex words that find the topic in a 10-K); each module's esg_material lists the topics material to that industry, with why (board, pay and ownership governance is material everywhere; generic is the fallback). Read through erw.ingest.industry_library; add an industry by adding a module here, not code. Design: docs/design/company-first-industry-fit.md.",
+  "about": "The industry library: one module per industry or business model. id and label; forecast_template (optional Stage 4 template for the industry, e.g. bank; absent = the general three-statement model); sic (SEC SIC code prefixes, longest prefix wins); segment_words (words that name a business of this kind in a segment's name or description, for matching a module to each segment); measures (what brokers model: key, label, wordings, unit usd_m | usd | pct | count | x, kind stock | flow | rate, optional breakdown_of); pack (Stage 2 methodology: revenue and cost drivers, KPIs, external factors, sample peers; null when not written yet). families: the KPI vocabulary (key, label, regex pattern on the normalised label, industries = module ids or 'any'). esg_topics: the ESG and governance topics (pillar E, S or G, label, regex words that find the topic in a 10-K); each module's esg_material lists the topics material to that industry, with why (board, pay and ownership governance is material everywhere; generic is the fallback). terminal_value (optional, per module): how the general DCF's terminal value treats the cycle (normalise mid_cycle = the terminal year's margin is the company's own average over its reported years, at least min_years of them; why = the practice it follows); valuation_defaults.terminal_value_by_profile is the same rule for a valuation profile (erw.engine.methods.profile_of) no module covers. Read through erw.ingest.industry_library; add an industry by adding a module here, not code. Design: docs/design/company-first-industry-fit.md.",
   "esg_topics": {
     "ghg_emissions": {"pillar": "E", "label": "Greenhouse gas emissions", "words": ["greenhouse gas", "GHG", "emissions", "carbon", "net[- ]zero", "climate change"]},
     "energy_management": {"pillar": "E", "label": "Energy use", "words": ["energy consumption", "energy use", "energy efficien", "renewable energy", "power consumption", "data centers? (?:energy|power)"]},
@@ -147,6 +147,7 @@
     {
       "id": "oil_gas_ep",
       "label": "Oil & gas",
+      "terminal_value": {"normalise": "mid_cycle", "min_years": 5, "why": "commodity prices set margins; practitioners value on mid-cycle (normalised price deck) earnings, not the spot year"},
       "esg_material": [{"topic": "ghg_emissions", "why": "emissions rules and carbon prices change costs and the value of reserves"}, {"topic": "water_waste", "why": "produced water, spills and pollution bring fines and permit risk"}, {"topic": "labor_safety", "why": "field operations carry injury and fatality risk"}, {"topic": "physical_climate_risk", "why": "storms disrupt production and facilities"}, {"topic": "business_ethics", "why": "operations in many jurisdictions carry corruption risk"}],
       "sic": ["1311", "1321", "1381", "1382", "1389", "2911", "2990", "4922", "4923", "5171", "5172"],
       "segment_words": ["upstream", "downstream", "exploration", "production", "refining", "crude oil", "natural gas", "lng", "midstream", "pipelines", "energy products", "chemical products", "drilling"],
@@ -272,6 +273,7 @@
     {
       "id": "semis_accelerated_compute",
       "label": "Semiconductors",
+      "terminal_value": {"normalise": "mid_cycle", "min_years": 5, "why": "semiconductor demand and pricing run in cycles of three to five years; a terminal value on a peak or trough year misstates the business"},
       "esg_material": [{"topic": "water_waste", "why": "chip fabrication uses large volumes of water and hazardous chemicals"}, {"topic": "energy_management", "why": "fabs and the data centers that run the chips use large amounts of power"}, {"topic": "supply_chain_standards", "why": "conflict minerals and a concentrated supplier base"}, {"topic": "human_capital", "why": "engineering talent drives product cycles"}, {"topic": "ghg_emissions", "why": "manufacturing emissions and customers' energy footprint"}],
       "sic": ["3674", "3672", "3577", "3576", "3559", "3825"],
       "segment_words": ["semiconductor", "semiconductors", "chips", "gpu", "graphics", "processors", "compute", "networking", "foundry", "wafer", "memory", "analog", "data center"],
@@ -387,6 +389,7 @@
     {
       "id": "autos",
       "label": "Autos",
+      "terminal_value": {"normalise": "mid_cycle", "min_years": 5, "why": "vehicle volumes and pricing follow the consumer credit cycle; analysts value on mid-cycle margins"},
       "esg_material": [{"topic": "product_footprint", "why": "fuel-economy and emissions rules set the product mix and the cost of compliance"}, {"topic": "product_safety_quality", "why": "recalls and safety defects bring large costs"}, {"topic": "supply_chain_standards", "why": "battery minerals and supplier labor standards"}, {"topic": "labor_safety", "why": "plants carry injury risk and union relations matter"}, {"topic": "ghg_emissions", "why": "vehicle and plant emissions are regulated"}],
       "sic": ["3711", "3714", "3713"],
       "segment_words": ["automotive", "vehicles", "vehicle", "cars", "trucks", "electric vehicles", "automobiles", "auto parts", "dealerships"],
@@ -411,6 +414,7 @@
     {
       "id": "airlines",
       "label": "Airlines",
+      "terminal_value": {"normalise": "mid_cycle", "min_years": 5, "why": "fuel, capacity and demand shocks swing margins from losses to peaks; analysts value on mid-cycle margins"},
       "esg_material": [{"topic": "ghg_emissions", "why": "fuel burn is the largest emission source and carbon costs are rising"}, {"topic": "labor_safety", "why": "unionized workforce; labor relations drive costs and disruptions"}, {"topic": "customer_conduct", "why": "consumer protection rules on refunds and delays"}, {"topic": "physical_climate_risk", "why": "weather disrupts operations"}],
       "sic": ["4512", "4522"],
       "segment_words": ["airline", "airlines", "passenger", "mainline", "regional carriers", "air travel", "loyalty program", "cargo"],
@@ -452,6 +456,7 @@
     {
       "id": "transport_logistics",
       "label": "Transport & logistics",
+      "terminal_value": {"normalise": "mid_cycle", "min_years": 5, "why": "freight volumes and rates follow the industrial cycle; analysts value on mid-cycle margins"},
       "esg_material": [{"topic": "ghg_emissions", "why": "fuel use is the main emission source and a large cost"}, {"topic": "labor_safety", "why": "drivers and warehouse staff carry injury risk"}, {"topic": "human_capital", "why": "driver and labor availability limit capacity"}],
       "sic": ["4011", "4013", "4213", "4215", "4731", "4513", "44"],
       "segment_words": ["railroad", "rail", "freight", "trucking", "truckload", "less-than-truckload", "ltl", "intermodal", "logistics", "package", "parcel", "express", "ground", "supply chain", "shipping"],
@@ -803,6 +808,7 @@
     {
       "id": "industrials",
       "label": "Industrials & capital goods",
+      "terminal_value": {"normalise": "mid_cycle", "min_years": 5, "why": "capital-goods orders follow the investment cycle; analysts value on mid-cycle margins"},
       "esg_material": [{"topic": "labor_safety", "why": "plants and field work carry injury risk"}, {"topic": "ghg_emissions", "why": "manufacturing emissions and customers' demand for efficient products"}, {"topic": "product_safety_quality", "why": "product defects bring liability"}, {"topic": "water_waste", "why": "hazardous waste and remediation liabilities"}, {"topic": "supply_chain_standards", "why": "supplier standards and conflict minerals"}],
       "sic": ["352", "353", "354", "355", "356", "358", "359", "3621", "372", "3743", "3760", "3812"],
       "segment_words": ["machinery", "equipment", "aerospace", "defense", "construction industries", "resource industries", "energy and transportation", "industrial automation", "building technologies", "commercial airplanes", "engines", "aftermarket", "electrical", "agriculture"],
@@ -910,6 +916,7 @@
       }
     }
   ],
+  "valuation_defaults": {"terminal_value_by_profile": {"cyclical": {"normalise": "mid_cycle", "min_years": 5, "why": "earnings follow the economic cycle; analysts value cyclical companies on mid-cycle margins"}, "semis": {"normalise": "mid_cycle", "min_years": 5, "why": "semiconductor demand and pricing run in cycles; analysts value on mid-cycle margins"}}},
   "families": [
     {"key": "kpi.net_new_arr", "label": "Net new ARR", "pattern": "net new (?:total )?arr|\\bnnarr\\b|incremental (?:total )?arr", "industries": ["software_saas", "internet_platforms"]},
     {"key": "kpi.arr", "label": "ARR", "pattern": "\\barr\\b|annual(?:ized)? recurring revenue", "industries": ["software_saas", "internet_platforms"]},

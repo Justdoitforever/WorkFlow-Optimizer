@@ -837,7 +837,7 @@ def _ff_build(d: ReportData, o: dict[str, Any]) -> Built:
         text = (
             f"Price target {ps(d.target)} vs a {ps(price)} share price "
             f"({pct(d.target / price - 1, 0, sign=True)})"
-            + (f"; probability-weighted DCF value {ps(w)}" if w and not _dcf_excluded(d) else "")
+            + (f"; {_dcf_label(d)} {ps(w)}" if w and not _dcf_excluded(d) else "")
         )
     src = [_est(d) and f"{OURS} (Stage 5 valuation)"]
     if any(r["kind"] == "market" for r in rows):
@@ -850,6 +850,11 @@ def _ff_build(d: ReportData, o: dict[str, Any]) -> Built:
         + ("; pale bars are cross-checks" if any(r.get("role") == "cross-check" for r in rows) else ""),
         source=_src(d, *src),
     )
+
+
+def _dcf_label(d: ReportData) -> str:
+    """What the DCF value next to the target is: the general DCF's, or an industry template's own."""
+    return str(sc.dcf_cross_check(d.valuation, d.forecast).get("label") or "probability-weighted DCF value")
 
 
 def _dcf_excluded(d: ReportData) -> bool:
@@ -1201,7 +1206,7 @@ def _vsum_build(d: ReportData, o: dict[str, Any]) -> Built:
         text = (
             f"Price target {ps(d.target)}"
             + (f", {pct(d.target / price - 1, 0, sign=True)} vs the {ps(price)} price" if price else "")
-            + (f"; probability-weighted DCF value {ps(w)}" if w is not None else "")
+            + (f"; {_dcf_label(d)} {ps(w)}" if w is not None else "")
         )
     return Built(
         table=table, takeaway=text, units="$ per share", source=_src(d, f"{OURS} (Stage 5 valuation)")

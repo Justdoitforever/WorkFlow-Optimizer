@@ -113,8 +113,69 @@ def target_weighted_value(valuation: dict[str, Any], forecast: dict[str, Any]) -
     return v if v is not None and v > 0 else weighted_value(valuation, forecast)
 
 
+def dcf_cross_check(valuation: dict[str, Any], forecast: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The DCF value that may be shown next to the price target, and why there is none when there is none:
+    ``{value, label, why}``.
+
+    * The method choice leaves the DCF out (a bank): no value.
+    * An industry template has a DCF of its own (software: SBC as a cost, growth faded): that DCF,
+      probability-weighted across the cases, or no value while it waits for an input. The general DCF
+      never stands in for it.
+    * Otherwise the general DCF's probability-weighted value, unless Stage 5 says it fails its own checks
+      (``results.dcf_status``: a terminal value on thin or negative earnings, a cost of debt above the cost
+      of equity, a negative equity value)."""
+    if not dcf_used(valuation):
+        return {"value": None, "label": "", "why": "The method choice leaves the DCF out for this business."}
+    saas = (valuation.get("saas") or {}).get("dcf")
+    if isinstance(saas, dict) and saas:
+        cw = (
+            (valuation.get("results") or {}).get("case_weights") or (forecast or {}).get("case_weights") or {}
+        )
+        vals = {c: _num((d or {}).get("per_share")) for c, d in saas.items() if isinstance(d, dict)}
+        have = {c: v for c, v in vals.items() if v is not None}
+        base: dict[str, Any] = saas["base"] if isinstance(saas.get("base"), dict) else {}
+        if have.get("base") is None:
+            return {
+                "value": None,
+                "label": "",
+                "why": str(base.get("note") or "The industry template's DCF has no base-case value yet.")
+                + " The general DCF does not stand in for it.",
+            }
+        tot = sum(_num(cw.get(c)) or 0.0 for c in have)
+        v = sum(have[c] * (_num(cw.get(c)) or 0.0) for c in have) / tot if tot > 0 else have["base"]
+        return {
+            "value": v,
+            "label": "probability-weighted DCF value (SBC as a cost)"
+            if tot > 0
+            else "DCF value (SBC as a cost)",
+            "why": "",
+        }
+    status = (valuation.get("results") or {}).get("dcf_status")
+    if isinstance(status, dict) and status.get("usable") is False:
+        return {
+            "value": None,
+            "label": "",
+            "why": "The DCF is not shown as a cross-check: " + " ".join(status.get("reasons") or []),
+            "short": str(status.get("short") or "it fails its own checks"),
+        }
+    gv = _general_weighted(valuation, forecast or {})
+    notes = " ".join((status or {}).get("notes") or []) if isinstance(status, dict) else ""
+    return {"value": gv, "label": "probability-weighted DCF value", "why": "", "notes": notes}
+
+
 def weighted_value(valuation: dict[str, Any], forecast: dict[str, Any]) -> float | None:
-    """Probability-weighted value per share: Stage 5's own figure, else cases weighted by Stage 4."""
+    """Probability-weighted DCF value per share that may be shown (see ``dcf_cross_check``), or the
+    cases weighted by Stage 4 for older valuations. None when the DCF fails its checks or is left out by
+    an industry template's own."""
+    if (valuation.get("saas") or {}).get("dcf") or isinstance(
+        (valuation.get("results") or {}).get("dcf_status"), dict
+    ):
+        return _num(dcf_cross_check(valuation, forecast)["value"])
+    return _general_weighted(valuation, forecast)
+
+
+def _general_weighted(valuation: dict[str, Any], forecast: dict[str, Any]) -> float | None:
+    """Stage 5's probability-weighted value of the general method mix, else cases weighted by Stage 4."""
     for row in valuation.get("football_field") or []:
         if isinstance(row, dict) and str(row.get("case", "")).lower() in WEIGHTED:
             v = _num(row.get("blended"))

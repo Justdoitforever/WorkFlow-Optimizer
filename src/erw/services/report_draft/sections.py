@@ -166,6 +166,20 @@ def _upside(c: Ctx) -> float | None:
     return c.target / c.price - 1 if c.target and c.price else None
 
 
+def _dcf_cross_text(c: Ctx) -> str:
+    """'; the probability-weighted DCF value of $x is the cross-check', or why the DCF is not one: it fails
+    its own checks (said in words, without figures), or the target is itself the DCF."""
+    x = sc.dcf_cross_check(c.d.valuation, c.d.forecast)
+    pt = c.d.valuation.get("price_target") or {}
+    if pt.get("dcf_only"):
+        return ""  # the target is the DCF: it cannot also check itself (the basis sentence says so)
+    if x.get("value"):
+        return f"; the {x['label']} of {money(x['value'])} is the cross-check"
+    if x.get("short"):
+        return f"; the DCF is not shown as a cross-check because {x['short']}"
+    return ""
+
+
 def _value_basis(c: Ctx) -> str:
     label = sc.price_target_label(c.d.valuation)
     return label or "the approved valuation"
@@ -292,12 +306,7 @@ def summary(c: Ctx) -> Writer:
             c.r(5),
         ).cite("price")
         w.say(
-            f"The target rests on {_value_basis(c)}"
-            + (
-                f"; the probability-weighted DCF value of {money(d.weighted)} is the cross-check"
-                if d.weighted and sc.dcf_used(d.valuation)
-                else ""
-            ),
+            f"The target rests on {_value_basis(c)}" + _dcf_cross_text(c),
             ASSUMPTION,
             c.r(5),
         ).cite("valuation_summary")

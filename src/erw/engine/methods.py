@@ -133,6 +133,9 @@ class Choice:
     rule_of_40: dict[str, Any] | None = None
     segments: list[str] = field(default_factory=list)
     stage: dict[str, Any] | None = None  # software_stage(): growth / profitability stage, weights, why
+    # the industry's rule for the general DCF's terminal value (normalise margins over the cycle), from the
+    # industry library; None = the forecast's own terminal year unless its earnings are too thin to value
+    terminal_value: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         out = {
@@ -150,6 +153,8 @@ class Choice:
             out["rule_of_40"] = self.rule_of_40
         if self.stage is not None:
             out["stage"] = self.stage
+        if self.terminal_value:
+            out["terminal_value"] = self.terminal_value
         return out
 
 
@@ -342,7 +347,30 @@ def _staged(f: Facts, stage: dict[str, Any], signals: list[str]) -> Choice:
     return Choice("software", label, primary, cross, excluded, signals, [], r40, list(f.segments), stage)
 
 
+def terminal_rule(f: Facts) -> dict[str, Any] | None:
+    """The industry library's terminal-value rule for this company (its module by SIC, else its Stage 2
+    pack, else its valuation profile), or None."""
+    from erw.ingest import industry_library as il
+
+    by_sic = il.module_for_sic(f.sic) if f.sic else None
+    for mid in (by_sic.id if by_sic else "", f.pack_id):
+        rule = il.terminal_value(mid) if mid else {}
+        if rule:
+            return rule
+    return il.terminal_value(None, profile_of(f)) or None
+
+
 def choose(f: Facts) -> Choice:
+    """The method choice (``_choose``) with the industry's terminal-value rule attached."""
+    c = _choose(f)
+    if applies(c.as_dict(), "dcf"):
+        c.terminal_value = terminal_rule(f)
+        if c.terminal_value:
+            c.signals.append("Terminal value on mid-cycle margins: " + str(c.terminal_value.get("why", "")))
+    return c
+
+
+def _choose(f: Facts) -> Choice:
     """Primary method, cross-checks and exclusions for one company, each with a reason."""
     prof = profile_of(f)
     signals: list[str] = []

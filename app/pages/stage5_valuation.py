@@ -44,7 +44,7 @@ from erw.engine import method_options as mo
 from erw.engine import methods as mt
 from erw.engine import saas_valuation as sv
 from erw.engine import valuation as val
-from erw.services.scorecard import dcf_used, target_case_value
+from erw.services.scorecard import dcf_cross_check, dcf_used, target_case_value
 
 STAGE = StageId.VALUATION
 P = "val"
@@ -222,6 +222,7 @@ def form_values(payload: dict[str, Any], forecast: dict[str, Any]) -> dict[str, 
         "valuation_date": inp.get("valuation_date") or date.today().isoformat(),
         "mid_year": ["mid"] if inp.get("mid_year", True) else [],
         "exit_metric": inp.get("exit_metric", "ev_ebit"),
+        **terminal_form(inp),
         "comps_multiple": inp.get("comps_multiple", "ev_ebit"),
         "w_perp": round((_num(w.get("dcf_perpetuity")) or 0) * 100, 2),
         "w_exit": round((_num(w.get("dcf_exit_multiple")) or 0) * 100, 2),
@@ -235,6 +236,37 @@ def form_values(payload: dict[str, Any], forecast: dict[str, Any]) -> dict[str, 
         "overrides": override_rows(payload),
         **target_form(inp),
         "peer_set": [dict(p) for p in inp.get("peer_set") or []],
+    }
+
+
+def terminal_form(inp: dict[str, Any]) -> dict[str, Any]:
+    """The terminal-value basis controls from the merged inputs (``inputs.terminal``)."""
+    t = inp.get("terminal") or {}
+    nm = t.get("normalised_margin") if isinstance(t.get("normalised_margin"), dict) else {}
+    xr = t.get("exit_revenue_multiple") if isinstance(t.get("exit_revenue_multiple"), dict) else {}
+    return {
+        "tv_normalise": t.get("normalise") or "",
+        "tv_margin": round(_num(nm) * 100, 4) if _num(nm) is not None else None,
+        "tv_margin_source": nm.get("source", ""),
+        "tv_revx": _num(xr),
+        "tv_revx_source": xr.get("source", ""),
+    }
+
+
+def terminal_inputs(f: dict[str, Any]) -> dict[str, Any]:
+    """``inputs.terminal`` from the form (percent -> fraction)."""
+    m, x = _num(f.get("tv_margin")), _num(f.get("tv_revx"))
+    mode = f.get("tv_normalise")
+    return {
+        "normalise": mode if mode in ("off", "mid_cycle", "mature_peers") else None,
+        "normalised_margin": {
+            "value": m / 100 if m is not None else None,
+            "source": (f.get("tv_margin_source") or "").strip(),
+        },
+        "exit_revenue_multiple": {
+            "value": x if x and x > 0 else None,
+            "source": (f.get("tv_revx_source") or "").strip(),
+        },
     }
 
 
@@ -252,6 +284,7 @@ def inputs_from_form(f: dict[str, Any], forecast: dict[str, Any] | None = None) 
         "valuation_date": f.get("valuation_date") or date.today().isoformat(),
         "mid_year": "mid" in (f.get("mid_year") or []),
         "exit_metric": f.get("exit_metric") or "ev_ebit",
+        "terminal": terminal_inputs(f),
         "comps_multiple": f.get("comps_multiple") or "ev_ebit",
         "method_weights": {
             "dcf_perpetuity": (_num(f.get("w_perp")) or 0) / 100,
@@ -670,20 +703,25 @@ def dcf_table(payload: dict[str, Any], case: str) -> Any:
                     html.Tr(
                         [
                             html.Td("Terminal value share of EV"),
-                            html.Td(f"{perp.get('tv_share') or 0:.0%}", className="erw-num"),
-                            html.Td(f"{ex.get('tv_share') or 0:.0%}", className="erw-num"),
+                            html.Td(_share(perp.get("tv_share")), className="erw-num"),
+                            html.Td(_share(ex.get("tv_share")), className="erw-num"),
                         ]
                     ),
                     html.Tr(
                         [
                             html.Td("Cross-check"),
                             html.Td(
-                                f"implies {perp.get('implied_exit_multiple') or 0:.1f}x "
-                                f"{val.MULTIPLES.get(ex.get('metric') or 'ev_ebit', ('EV / EBIT',))[0]}",
+                                f"implies {perp['implied_exit_multiple']:.1f}x "
+                                f"{val.MULTIPLES.get(ex.get('metric') or 'ev_ebit', ('EV / EBIT',))[0]}"
+                                if perp.get("implied_exit_multiple") is not None
+                                else "–",
                                 className="erw-num",
                             ),
                             html.Td(
-                                f"implies {ex.get('implied_growth') or 0:.1%} growth", className="erw-num"
+                                f"implies {ex['implied_growth']:.1%} growth"
+                                if ex.get("implied_growth") is not None
+                                else "no exit value",
+                                className="erw-num",
                             ),
                         ]
                     ),
@@ -794,6 +832,11 @@ def _fmt_unit(v: Any, unit: str) -> str:
     }.get(unit, f"{v}")
 
 
+def _share(v: Any) -> str:
+    """A terminal-value share, or a dash when the method has no terminal value."""
+    return f"{v:.0%}" if isinstance(v, int | float) else "–"
+
+
 def wacc_table(payload: dict[str, Any]) -> Any:
     wb = payload.get("wacc_build") or {}
     rows = []
@@ -816,7 +859,7 @@ def wacc_table(payload: dict[str, Any]) -> Any:
     for key, label in (
         ("cost_of_equity", "Cost of equity"),
         ("after_tax_cost_of_debt", "After-tax cost of debt"),
-        ("debt_weight", "Debt weight (market values)"),
+        ("debt_weight", "Debt weight"),
         ("wacc", "WACC"),
         ("terminal_wacc", "Terminal WACC"),
     ):
@@ -827,7 +870,12 @@ def wacc_table(payload: dict[str, Any]) -> Any:
                         html.Td(label),
                         html.Td(f"{wb[key]:.2%}", className="erw-num"),
                         html.Td("Derived"),
-                        html.Td("calculated", className="erw-src"),
+                        html.Td(
+                            (wb.get("debt_weight_note") or "calculated")
+                            if key == "debt_weight"
+                            else "calculated",
+                            className="erw-src",
+                        ),
                     ],
                     className="erw-strong" if key in ("wacc", "terminal_wacc") else None,
                 )
@@ -856,9 +904,10 @@ def dcf_applies(payload: dict[str, Any]) -> bool:
 
 
 def dcf_note(payload: dict[str, Any]) -> Any:
-    """Why the DCF controls are hidden and what values the shares instead; None when the DCF applies."""
+    """Why the DCF controls are hidden and what values the shares instead. When the DCF applies: what its
+    terminal value rests on when that is not the forecast's own final year, or why it has no value."""
     if dcf_applies(payload):
-        return None
+        return dcf_basis_note(payload)
     choice = method_choice(payload)
     why = next(
         (str(e.get("reason") or "") for e in choice.get("excluded") or [] if e.get("method") == "dcf"), ""
@@ -878,6 +927,50 @@ def dcf_note(payload: dict[str, Any]) -> Any:
             ),
         ],
         className="erw-plan-note mb-2",
+    )
+
+
+def _dcf_tile(payload: dict[str, Any], has_target: bool) -> Any:
+    """The DCF tile: the DCF that may be shown (an industry template's own, else the general one when it
+    passes its checks), or a dash with the reason."""
+    res = payload.get("results") or {}
+    price = res.get("share_price")
+    x = dcf_cross_check(payload, {})
+    v = x.get("value")
+    label = "DCF probability-weighted" if has_target else "Probability-weighted value"
+    if "SBC as a cost" in str(x.get("label") or ""):
+        label = "Software DCF, probability-weighted"
+    if v is None:
+        return _tile(label, "–", "not shown: " + str(x.get("short") or "no value yet"))
+    up = v / price - 1 if price else None
+    return _tile(label, _money(v), f"{_pct(up)} vs price {_money(price)}" if price else "no share price", up)
+
+
+def dcf_basis_note(payload: dict[str, Any]) -> Any:
+    """The general DCF's own verdict on itself (``results.dcf_status``): the reasons it is not a value,
+    or what its terminal value rests on (a normalised margin and its source, an EV / revenue exit). None
+    when it rests on the forecast's own final year and passes."""
+    st = (payload.get("results") or {}).get("dcf_status") or {}
+    lines = list(st.get("reasons") or []) if st.get("usable") is False else list(st.get("notes") or [])
+    if not lines:
+        return None
+    saas = bool((payload.get("saas") or {}).get("dcf"))
+    head = (
+        "The general DCF is not a value for this company and is not shown as a cross-check"
+        + (" (the price target uses the software DCF below, not this one)" if saas else "")
+        + ":"
+        if st.get("usable") is False
+        else "What the general DCF's terminal value rests on:"
+    )
+    return html.Div(
+        [
+            html.I(
+                className="bi bi-exclamation-triangle" if st.get("usable") is False else "bi bi-info-circle"
+            ),
+            html.Div([html.Span(head), html.Ul([html.Li(x) for x in lines], className="mb-0")]),
+        ],
+        className="erw-plan-note mb-2",
+        id=f"{P}-dcf-basis",
     )
 
 
@@ -927,14 +1020,7 @@ def results(payload: dict[str, Any], case: str = "base") -> Any:
     tiles = html.Div(
         [
             *pt_tile,
-            _tile(
-                "DCF probability-weighted" if pt_tile else "Probability-weighted value",
-                _money(weighted),
-                f"{_pct(res.get('upside'))} vs price {_money(price)}" if price else "no share price",
-                res.get("upside"),
-            )
-            if dcf
-            else None,
+            _dcf_tile(payload, bool(pt_tile)) if dcf else None,
             *(case_tiles if not dcf else []),
             *[
                 _tile(
@@ -1690,9 +1776,76 @@ def work_area() -> html.Div:
                                     ),
                                 ],
                                 md=4,
-                            )
+                            ),
+                            dbc.Col(
+                                [
+                                    html.Label("Terminal-year margin", className="erw-label"),
+                                    dbc.Select(
+                                        id=f"{P}-tv-normalise",
+                                        options=[
+                                            {
+                                                "label": "By the rules (normalise thin or cyclical)",
+                                                "value": "",
+                                            },
+                                            {"label": "The forecast's own final year", "value": "off"},
+                                            {
+                                                "label": "Mid-cycle: own reported average",
+                                                "value": "mid_cycle",
+                                            },
+                                            {"label": "Mature peers' median", "value": "mature_peers"},
+                                        ],
+                                        value="",
+                                        size="sm",
+                                    ),
+                                ],
+                                md=4,
+                            ),
                         ],
                         className="g-2 mt-2",
+                    ),
+                    dbc.Row(
+                        [
+                            dbc.Col(
+                                [
+                                    html.Label("Normalised operating margin (%)", className="erw-label"),
+                                    _num_input("tv-margin", "none: by the rules"),
+                                ],
+                                md=2,
+                            ),
+                            dbc.Col(
+                                [
+                                    html.Label("Its source", className="erw-label"),
+                                    dbc.Input(id=f"{P}-tv-margin-source", size="sm", placeholder="required"),
+                                ],
+                                md=4,
+                            ),
+                            dbc.Col(
+                                [
+                                    html.Label("EV / revenue exit multiple (x)", className="erw-label"),
+                                    _num_input("tv-revx", "for thin earnings"),
+                                ],
+                                md=2,
+                            ),
+                            dbc.Col(
+                                [
+                                    html.Label("Its source", className="erw-label"),
+                                    dbc.Input(id=f"{P}-tv-revx-source", size="sm", placeholder="required"),
+                                ],
+                                md=4,
+                            ),
+                        ],
+                        className="g-2 mt-1",
+                    ),
+                    html.Div(
+                        "When the final forecast year's operating profit is below 5% of revenue (a "
+                        "loss-maker, a cyclical at a trough, a turnaround), a multiple on it or a "
+                        "perpetuity of it is not a value. The terminal value then rests on a "
+                        "normalised margin (the company's own average over its reported years, or the"
+                        " median of at least three mature peers), on an EV / revenue exit multiple "
+                        "you enter here, or the method is left out and the page says why. Industries "
+                        "that normalise over the cycle (the industry library says which) use the mid-"
+                        "cycle margin in any year.",
+                        className="erw-muted small mt-1",
                     ),
                 ],
                 "Rates in %. This stage owns the discount rate, capital structure and terminal value "
@@ -3092,6 +3245,11 @@ FORM_IDS = [
     ("valuation-date", "value"),
     ("mid-year", "value"),
     ("exit-metric", "value"),
+    ("tv-normalise", "value"),
+    ("tv-margin", "value"),
+    ("tv-margin-source", "value"),
+    ("tv-revx", "value"),
+    ("tv-revx-source", "value"),
     ("comps-multiple", "value"),
     ("w-perp", "value"),
     ("w-exit", "value"),
@@ -3129,6 +3287,11 @@ FORM_KEYS = [
     "valuation_date",
     "mid_year",
     "exit_metric",
+    "tv_normalise",
+    "tv_margin",
+    "tv_margin_source",
+    "tv_revx",
+    "tv_revx_source",
     "comps_multiple",
     "w_perp",
     "w_exit",
