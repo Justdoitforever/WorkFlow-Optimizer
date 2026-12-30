@@ -179,6 +179,51 @@ terminal export or the brokers' notes the analyst uploads.
 - **Units in row labels** are read: "(cents)", "(millions)", "MBoed", "MMBoe", "($ per Bbl)".
 - **Not read yet.** Tables inside the 10-K / 10-Q (text only), and a measure given only as a growth
   rate ("cRPO grew 11%").
+### Driver defaults: latest twelve months, the year in progress, and case ranges
+
+- **Flow ratios start from the latest twelve months.** A margin, a cost share or a tax rate defaults to
+  the twelve months to the latest reported quarter when the quarters are filed (`erw.engine.latest`), not
+  to the last fiscal year, and the note shows both ("Latest twelve months to …: 7.4% (FY2025: 6.6%)").
+  A ratio on balances (days of sales, leverage) keeps the fiscal year end: quarter-end balances are
+  seasonal. When a quarter is missing no twelve-month figure is made, and the fiscal year is used and named.
+- **A year in progress is one fact shared by its drivers.** When the current year is set by the quarters
+  already reported, every driver of that year is solved together to the same total, in proportion to what
+  each was before (`erw.engine.calibration.share`); no one driver takes the whole difference.
+- **No cliff after the first year.** From the calibrated year a driver glides to its long-run value in
+  equal steps (`calibration.glide`). A year-on-year move larger than 1.5x the path's typical move and 1.5x
+  the largest move the company has reported is flagged (`history.jump.<driver>`); with fewer than three
+  reported years only a move of 3x the typical one is flagged, and the flag says history was not used.
+- **Upside and downside stay inside a stated range** (`calibration.case_range`): the company's own
+  reported range widened by its spread, cut to the industry's `driver_ranges` in the library where the
+  module has them. A value that was held shows what it was held to and why. With fewer than three reported
+  values only the industry range is used; with neither, the case is not held and that is said.
+
+### Report text is read from the model, not from the industry pack
+
+- **How revenue is modelled** is one sentence read from the approved Stage 4 model
+  (`erw.services.report_draft.build`): the build that is switched on, with the base case's first-year
+  drivers. The industry pack's driver names describe the industry, not this company's model, and are
+  named as Stage 2's only when no forecast is approved.
+- **A mitigant belongs to its risk.** A 10-K sentence is offered as a risk's mitigant only when it shares
+  that risk's own words; it is used for one risk only; a description of an accounting policy is not a
+  mitigant. Where none is found the draft says so. What limits the damage from any risk (net cash, the
+  operating margin) is said once for all of them, and an operating loss is never called a cushion.
+- **Names are names** (`erw.ingest.name_check`). A KPI label or a risk title lifted from a sentence must
+  be a noun phrase: not a clause, a date, a fragment cut at a hyphen, or words that start or end on a
+  connecting word. A risk title is repaired from its heading's own grammar ("We may not scale X" becomes
+  "Failure to scale X"; "Our success depends on X" becomes "Dependence on X"); when it cannot be, the
+  risk is left out and listed. Risk-factor headings are written as full sentences in every industry, so
+  this is general.
+- **Broker quotes are sentences, not page furniture.** Every quote passes the document screen
+  (`doc_screen.prose`, then `doc_screen.clean_quote`): no bullet sign, contact line, footer or sidebar
+  heading run into the sentence, and hyphens split by a line break are joined.
+- **A decided section goes stale when its figures change.** The drafted sentences still standing exactly
+  as drafted are compared with a fresh draft; where only the figures differ a redraft is proposed showing
+  was and now. Accepting replaces those sentences only. A sentence the analyst edited is theirs and is
+  never proposed for replacement.
+- **One fiscal-year style, and dated consensus.** Everything the engine writes uses the short style
+  (FY26, FY26E). A consensus claim records the date its consensus was taken (the newest cited broker
+  note, else the run's as-of date); with no date the report check warns.
 
 ## Cyclical industries (airlines, autos, oil and gas, semiconductors, industrials, transport)
 
@@ -215,6 +260,16 @@ terminal export or the brokers' notes the analyst uploads.
   own name is read past; other qualifiers make it a part. Net new ARR is a flow of the quarter or year.
 - **Guidance often includes ARR or net new ARR**, not only revenue and EPS. It is stored under the
   library measure's key and is not compared with a statement line.
+- **Retention and new business move together in a year in progress.** When reported quarters set the
+  year, net retention and new-customer revenue share the difference in proportion; putting all of it on
+  new customers made the next year fall off a cliff (found on SNOW: 15.7% new-customer revenue, then 3.4%).
+- **Deferred revenue and billings are seasonal** (renewals bunch in the fiscal fourth quarter), so their
+  ratios keep the fiscal year end; cost shares (S&M, R&D, G&A, SBC) start from the latest twelve months.
+- **`driver_ranges`** holds the range a case value stays inside for net and gross retention (on ARR
+  and on revenue). They are library defaults, wide on purpose, each with its source text.
+- **The report names the build that is on**: ARR growth and conversion to revenue, net retention plus new
+  customers, cRPO growth and coverage, customers times revenue per customer, or subscription growth.
+  Four software companies had the same sentence before; each has its own now.
 
 ## Banks (`banks`)
 
@@ -236,6 +291,15 @@ terminal export or the brokers' notes the analyst uploads.
 - **"Client assets" is not AUM.** The wording was removed from `kpi.aum`.
 - **Release statements are short.** A bank's release gives a summary income statement; most balance
   sheet lines are in the supplement. Few rows tie, and the rest wait for the 10-Q.
+- **Ratios on average balances keep the fiscal year.** Net interest margin, yields and costs of funds are
+  on average balances and are not taken from a twelve-month sum of quarters. The efficiency ratio, the
+  fee growth base and the tax rate start from the latest twelve months.
+- **`driver_ranges`** holds the range a case value stays inside for the efficiency ratio, net interest
+  margin, the net charge-off rate and the credit cost (library defaults, wide on purpose).
+- **The report says which build is on**: net interest income built from the balance sheet (yields and
+  funding costs on average balances), or average earning assets times an assumed margin, plus fee income.
+- **Not done:** a bank's year in progress is not set from reported quarters (the general and software
+  templates do this); the first forecast year is the model's own.
 
 ## Pharma & biotech (`pharma_biotech`)
 
