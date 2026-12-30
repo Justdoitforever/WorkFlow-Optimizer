@@ -85,6 +85,55 @@ A multiple the analyst changes keeps a source only if they write the justificati
 "no source recorded". No source of forward estimates has been added: forward multiples come only from a
 terminal export or the brokers' notes the analyst uploads.
 
+### Stock splits, reverse splits and stock dividends
+
+- **Rule.** Every share count and per-share figure is on today's share basis. A figure filed before a
+  split is multiplied (shares) or divided (per share) by the split's factor; what the filing printed is
+  kept beside it. The basis of a figure is set by the date of the filing it came from, not by its period:
+  after a split the same year can sit in the data on both bases (`erw.ingest.share_splits`).
+- **Evidence needed.** The same period refiled on a new share basis, plus a second witness: another
+  restated share count, the split-ratio fact, or restated EPS. A price source's split list is a
+  cross-check only. A single unconfirmed count, or a ratio tag alone, becomes a flag and nothing is
+  restated.
+- **Traps found.** The split-ratio fact is filed in either direction (a 1-for-8 reverse split as 8 or as
+  0.125). A filing tagged in thousands or units by mistake looks like a 1,000-for-1 split and is ignored
+  unless the ratio fact agrees. A 5% stock dividend is a split with factor 1.05.
+- **Carried.** Stage 3 statements and the Excel model (with "As filed" and "Adjustment" columns), the
+  equity bridge's share counts and option strikes, broker per-share estimates and price targets dated
+  before the split, and a Stage 5 check that model diluted shares x price is within 0.75x to 1.34x of the
+  market cap used in enterprise value.
+- **Not handled, and said on the page.** Share classes with different economic rights, ADR ratio changes,
+  tracking stocks. Peers' share counts in the comps table are not yet restated.
+- **Found on:** CRWD (4-for-1): the 10-K years stayed on the old basis while the latest quarters were on
+  the new one, so diluted EPS and the share count were four times apart inside one history.
+
+### Growth that includes an acquisition or a divestiture
+
+- **Practice.** A year's growth that includes a bought business is not a trend. Analysts start from
+  organic growth: this year less what deals added, over last year.
+- **What is read** (`erw.ingest.acquisitions`). Deal sizes from XBRL facts every filer tags (goodwill
+  acquired, cash paid for businesses, divestiture proceeds): they show that a year has a deal and how
+  large, material at 5% of revenue. What the deal added comes only from the annual report's sentences
+  ("the acquisition of X contributed approximately $399 million of revenue"), as does the company's own
+  organic or constant-currency growth. The XBRL company file leaves out per-deal facts.
+- **Which measures besides revenue** is per industry: `acquired_measures` in the library.
+- **Rules.** A figure for a part of a measure is not the measure. Two figures that disagree are not
+  reconciled. A sentence covering two periods (a 10-Q's "three and nine months") is not a year. A material
+  deal with no usable sentence is flagged and growth stays as reported. Cash paid can be negative in a
+  stock deal (cash acquired exceeds cash paid): size is read as an absolute value.
+- **Effect.** Stage 4 starts each growth driver from the organic rate when the latest year has one
+  (`history.prefer_organic`); the history keeps growth as reported, and the note shows both.
+- **Limits.** Only the latest two annual reports are read. Acquired balances that appear only in a
+  purchase-price table are not read. Constant-currency growth is shown, not used as the default.
+- **Found on:** CRM: revenue growth of 9.6% included $399m from an acquisition (8.5% organic).
+
+### Units in imported files
+
+- A CSV or Excel import states its unit in a table heading ("In percent", "In millions of USD"), a Unit
+  column, a bracket in the label ("Gross margin (%)") or a block heading. The import reads all four
+  (`erw.ingest.user_import.parse_unit`); percentages and basis points are stored as fractions. A single
+  letter in brackets is a footnote, not a unit.
+
 ## Cyclical industries (airlines, autos, oil and gas, semiconductors, industrials, transport)
 
 - **Practice.** Analysts value a cyclical company on mid-cycle earnings, not on the year the forecast
@@ -107,11 +156,23 @@ terminal export or the brokers' notes the analyst uploads.
 - **Mature peers decide the terminal margin**, so the peer set matters more here than elsewhere: three
   mature peers that report SBC are needed. See "Peer sets" below.
 
+- **Deals change cRPO, RPO and ARR, not only revenue** (`acquired_measures`). A filing often gives the
+  acquired amount for total RPO only. That is not the current part: cRPO growth is then left as reported
+  and the note says a deal is in it. Found on CRM (about $2.2bn of RPO from an acquisition).
+- **Retention figures arrive as 126 or as 1.26.** The import now reads the stated unit; the template still
+  reads a plain number between 50 and 300 as a percentage, because runs already hold such figures.
+
 ## Banks (`banks`)
 
 - **No unlevered DCF.** Deposits and debt are the bank's raw material, so there is no WACC and no cost of
   debt; value rests on tangible book and the cost of equity. None of the DCF rules above apply, and the
   agent proposes no cost of debt or capital structure for a bank, an insurer or a broker.
+
+- **Deals change loans and deposits** (`acquired_measures`). Organic loan and deposit growth is the
+  default when the annual report states the acquired balance in a sentence. Bank deals are usually paid in
+  stock, so "cash paid for acquisitions" is negative (cash acquired); goodwill acquired is the better size
+  measure. Found on COF: $108.2bn of acquired loans; 2025 revenue growth of 36.6% is flagged, not adjusted,
+  because the filing does not state what the deal added to revenue.
 
 ## Pharma & biotech (`pharma_biotech`)
 
@@ -119,3 +180,9 @@ terminal export or the brokers' notes the analyst uploads.
   mature-peer margin that describes it: the general DCF says it has no value rather than producing one.
   Practitioners value these on risk-adjusted pipeline NPV, which the app does not build; this is listed
   as a follow-up, not hidden.
+
+## Retail (`retail`) and restaurants (`restaurants`)
+
+- **Deals add stores or restaurants.** `acquired_measures` reads a sentence such as "the acquisition of X
+  added 120 stores" as a count. No forecast driver uses it yet: it is shown on Segments & KPIs.
+
