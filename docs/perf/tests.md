@@ -103,11 +103,11 @@ The workflow now:
 | Trigger | Jobs | Counted minutes (estimate) |
 |---|---|---:|
 | Every push to `main`, every pull request | Linux: ruff, format check, mypy, **the whole suite with `--slow`** | 4 to 6 |
-| Monday 06:00 UTC, or `gh workflow run CI -f matrix=true` | the same on Windows and macOS, and the setup scripts on all three | about 110 |
+| Monday 06:00 UTC, or `gh workflow run CI -f matrix=true` | the same on Windows, and the setup scripts on Linux and Windows (macOS was dropped on 2026-12-29: it is not supported) | about 15 |
 | Several pushes within a run | only the newest is tested (`concurrency`, cancel in progress) | |
 
-- To put Windows and macOS back on every push, set the repository variable `CI_FULL_MATRIX_ON_PUSH` to
-  `true`. At about 100 counted minutes a push that needs a paid plan or a public repository.
+- To put Windows and the setup scripts back on every push, set the repository variable `CI_FULL_MATRIX_ON_PUSH` to
+  `true`. At about 15 counted minutes a push, the free plan covers roughly 130 pushes a month.
 - **A failed run on `main` opens an issue "CI is red on main"** (or adds a comment to the open one) and
   the next green run closes it.
 - **`scripts/ci_status.py`** says green, red (job and step) or *not running* (exit code 2) from any

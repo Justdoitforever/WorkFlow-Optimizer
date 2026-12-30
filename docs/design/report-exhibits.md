@@ -191,7 +191,7 @@ its reason and the source stages as evidence, reviewed like any other proposal.
 
 **Why reportlab plus kaleido:**
 
-- reportlab is already a dependency, is pure Python and installs from a wheel on Windows, macOS and Linux.
+- reportlab is already a dependency, is pure Python and installs from a wheel on Windows and Linux.
 - WeasyPrint needs the GTK/Pango DLLs on Windows. Playwright needs a separate ~150 MB Chromium download.
 - kaleido (MIT, free) turns the same Plotly figure into a PNG through the installed Chrome or Edge, so
   the PDF shows what the app shows. A whole report renders in one browser session (~5 s start-up).

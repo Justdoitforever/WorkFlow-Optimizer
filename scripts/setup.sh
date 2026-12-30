@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-time setup for the Equity Research Workbench on macOS and Linux.
+# One-time setup for the Equity Research Workbench on Linux.
 #   1. Checks for uv (Python package manager); offers to install it with the official installer.
 #   2. Installs Python 3.12 (if needed) and the dependencies with `uv sync`.
 #   3. Creates .env from .env.example and asks for your SEC contact (name + email) and analyst name.

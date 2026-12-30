@@ -3,12 +3,12 @@ name: CI
 # What runs when (docs/perf/tests.md has the reasons and the minutes):
 #
 #   push to main, pull request   test: Linux, lint + types + the WHOLE suite, slow tests included
-#   Monday 06:00 UTC, or by hand  the same on Windows and macOS, and the setup scripts on all three
+#   Monday 06:00 UTC, or by hand  the same on Windows, and the setup scripts on Linux and Windows
 #   (gh workflow run CI -f matrix=true)
 #
-# The Windows and macOS jobs do not run on every push because this is a private repository: a Windows
-# minute counts as 2 and a macOS minute as 10 against the included 2,000 a month, and the six-job matrix
-# on every push used the whole month in two days (2026-11-19/20). After that GitHub started no job at
+# macOS is not supported or tested. The Windows jobs do not run on every push because this is a private
+# repository: a Windows minute counts as 2 against the included 2,000 a month, and a six-job matrix (macOS
+# too, then) on every push used the whole month in two days (2026-11-19/20). After that GitHub started no job at
 # all and every push showed as failed for three days. To put the matrix back on every push, set the
 # repository variable CI_FULL_MATRIX_ON_PUSH to "true" (Settings > Secrets and variables > Actions).
 
@@ -21,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       matrix:
-        description: "Also run Windows, macOS and the setup scripts"
+        description: "Also run Windows and the setup scripts"
         type: boolean
         default: true
 
@@ -55,17 +55,13 @@ jobs:
       # stopped running shows in the log.
       - run: uv run pytest -q --slow -ra
 
-  test-other-os:
-    name: test (${{ matrix.os }})
+  test-windows:
+    name: test (windows-latest)
     if: >-
       github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' && inputs.matrix) ||
       (github.event_name == 'push' && vars.CI_FULL_MATRIX_ON_PUSH == 'true')
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -80,7 +76,7 @@ jobs:
       - run: uv run pytest -q --slow -ra
 
   setup-scripts:
-    # A fresh clone must set up non-interactively on every OS (no personal data needed).
+    # A fresh clone must set up non-interactively on Linux and Windows (no personal data needed).
     name: setup script (${{ matrix.os }})
     if: >-
       github.event_name == 'schedule' ||
@@ -89,7 +85,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -101,7 +97,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/setup.ps1 -Light -NonInteractive -Analyst ci
-      - name: setup (macOS / Linux)
+      - name: setup (Linux)
         if: runner.os != 'Windows'
         run: ./scripts/setup.sh --light --non-interactive --analyst ci
       - name: app builds and serves
@@ -125,7 +121,7 @@ jobs:
   # job cannot run either: scripts/ci_status.py catches that case from a checkout.
   red-main:
     name: report a red main
-    needs: [test, test-other-os, setup-scripts]
+    needs: [test, test-windows, setup-scripts]
     if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5

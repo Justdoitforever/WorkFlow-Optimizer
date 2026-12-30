@@ -8,9 +8,9 @@ Editing an approved upstream output marks downstream stages **STALE**; nothing i
 Design source: the *Equity Research Workbench: Product & Technical Blueprint* (stack 7.1, repo
 layout 7.4, hand-off contracts 2.4, data model 6.6).
 
-## Setup (Windows, macOS, Linux)
+## Setup (Windows, Linux)
 
-Works on any computer with internet access; nothing in the repo is tied to one machine. You need
+Works on any Windows or Linux computer with internet access (macOS is not supported or tested); nothing in the repo is tied to one machine. You need
 [git](https://git-scm.com/downloads). The setup script installs everything else: it offers to install
 [uv](https://docs.astral.sh/uv/), which brings Python 3.12 and the dependencies.
 
@@ -19,7 +19,7 @@ git clone https://github.com/Justdoitforever/WorkFlow-Optimizer.git
 cd WorkFlow-Optimizer
 ```
 
-| | Windows | macOS / Linux |
+| | Windows | Linux |
 |---|---|---|
 | 1. Set up (once) | double-click **`setup.cmd`** | `./scripts/setup.sh` |
 | 2. Start the app | double-click **`run.cmd`** | `./scripts/run.sh` |
@@ -39,7 +39,7 @@ Each computer keeps its own database (`data/erw.db`) and download cache (`data/c
 whatever folder the app is started from. They are not synced through GitHub; copy `data/erw.db` to move
 your research between computers.
 
-Manual alternative (any OS): `uv sync`, copy `.env.example` to `.env` and fill it in, then
+Manual alternative: `uv sync`, copy `.env.example` to `.env` and fill it in, then
 `uv run python -m app`.
 
 Tests and checks (see [CONTRIBUTING.md](CONTRIBUTING.md)):

@@ -6,7 +6,7 @@
 * ``private_mb``: memory that is the process's alone (Windows "private bytes"; Linux anonymous pages
   plus swap).
   It does not shrink when pages are swapped out, so it is the figure to watch for growth.
-* ``peak_mb``: the highest ``private_mb`` so far (Windows), or the highest ``rss_mb`` (Linux, macOS).
+* ``peak_mb``: the highest ``private_mb`` so far (Windows), or the highest ``rss_mb`` (Linux).
 
 A figure the platform cannot give is left out; :func:`usage` returns ``{}`` when nothing can be measured.
 ``/healthz`` reports this, and the live server's supervisor restarts the app when it passes a limit
@@ -80,24 +80,6 @@ def _linux(pid: int) -> dict[str, float]:
     return usage
 
 
-def _mac(pid: int) -> dict[str, float]:
-    import subprocess
-
-    done = subprocess.run(  # noqa: S603 - a fixed system tool
-        ["/bin/ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True, timeout=10
-    )
-    text = done.stdout.strip()
-    if done.returncode != 0 or not text.isdigit():
-        return {}
-    usage = {"rss_mb": int(text) / 1024}
-    if pid == os.getpid():
-        import resource
-
-        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss  # type: ignore[attr-defined,unused-ignore]
-        usage["peak_mb"] = peak / MB  # bytes on macOS
-    return usage
-
-
 def usage(pid: int | None = None) -> dict[str, float]:
     """``{"rss_mb", "private_mb", "peak_mb"}`` (those that can be measured) for ``pid`` or this process,
     rounded to 0.1 MB. ``{}`` when the process is gone or the platform gives nothing."""
@@ -107,8 +89,6 @@ def usage(pid: int | None = None) -> dict[str, float]:
             raw = _windows(pid)
         elif sys.platform.startswith("linux"):
             raw = _linux(pid)
-        elif sys.platform == "darwin":
-            raw = _mac(pid)
         else:
             raw = {}
     except Exception:  # noqa: BLE001 - a measurement must never break the caller

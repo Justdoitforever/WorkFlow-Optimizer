@@ -213,7 +213,7 @@ def test_ci_status_tells_red_from_not_running():
     }
     red = {"name": "test (ubuntu-latest)", "conclusion": "failure", "steps": [step]}
     unstarted = {"name": "test (windows-latest)", "conclusion": "failure", "steps": []}
-    skipped = {"name": "test (macos-latest)", "conclusion": "skipped", "steps": []}
+    skipped = {"name": "setup script (windows-latest)", "conclusion": "skipped", "steps": []}
 
     assert ci.classify([ok, skipped])[0] == ci.OK
     code, lines = ci.classify([red, ok])

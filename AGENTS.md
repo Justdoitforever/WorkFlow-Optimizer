@@ -61,7 +61,7 @@ suite at once is what made each run take ten minutes (alone it takes about one).
 |---|---|---|---|
 | While working | `uv run python scripts/test_changed.py` | The tests for the files you changed (by area and by name), their slow tests included, plus a small smoke set. `--list` shows the selection. | 10 to 30 s |
 | Before every push | `uv run python scripts/prepush.py` | `ruff check`, `ruff format --check`, `mypy`, then the **fast tier** (`uv run pytest -q`: every test not marked `slow`), then the slow tests of the areas you changed. Stops at the first failure. | about 1.5 min |
-| On every push to `main` | GitHub Actions (`.github/workflows/ci.yml`) | Lint, types and the **whole suite, slow tests included** (`pytest --slow`), on Linux. Windows, macOS and the setup scripts run weekly and on request. | none of yours |
+| On every push to `main` | GitHub Actions (`.github/workflows/ci.yml`) | Lint, types and the **whole suite, slow tests included** (`pytest --slow`), on Linux. Windows and the setup scripts run weekly and on request. | none of yours |
 | After pushing, and before starting on top of `main` | `uv run python scripts/ci_status.py` | Says whether CI on `main` is green, red (with the failing step) or **not running at all**. | 5 s |
 
 Rules:

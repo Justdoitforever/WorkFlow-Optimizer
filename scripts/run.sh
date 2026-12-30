@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start the Equity Research Workbench on macOS / Linux, then open http://127.0.0.1:8050 (or ERW_PORT).
+# Start the Equity Research Workbench on Linux, then open http://127.0.0.1:8050 (or ERW_PORT).
 # Run ./scripts/setup.sh first.
 set -euo pipefail
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

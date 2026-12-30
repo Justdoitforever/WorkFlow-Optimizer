@@ -9,7 +9,7 @@
 * **Appendix** (one column): catalysts, risks, thesis breaks, KPIs, key questions, claims and evidence, and
   the disclaimer.
 
-Why reportlab: it is pure Python (BSD), already a dependency, installs from a wheel on Windows, macOS and
+Why reportlab: it is pure Python (BSD), already a dependency, installs from a wheel on Windows and
 Linux and needs no system libraries. WeasyPrint needs GTK/Pango DLLs on Windows; printing HTML with
 Playwright needs a separate ~150 MB browser download and a browser process per export. Charts are Plotly
 figures turned into PNG by kaleido (erw.exhibits.render), which uses the Chrome or Edge already
