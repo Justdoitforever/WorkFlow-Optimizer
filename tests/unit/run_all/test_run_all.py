@@ -279,3 +279,62 @@ def test_a_failing_flag_source_adds_nothing_and_keeps_the_list(wf, runs, monkeyp
     monkeypatch.setattr(sanity, "attention", boom)
     items = attention.build(wf, run.run_id, None)
     assert items and not [i for i in items if i.kind == attention.FLAG]
+
+
+# ------------------------------------------------------------------ Stage 5 is calculated on the server
+def _through_forecast(wf, run_id):
+    from tests.unit.stage5.test_valuation_engine import forecast
+
+    approve_through(wf, run_id, StageId.HISTORY)
+    approve_stage(wf, run_id, StageId.FORECAST, forecast())
+
+
+def test_stage_5_gets_a_stored_valuation_without_the_page(wf, run_id):
+    from tests.unit.stage5.test_valuation_engine import INPUTS
+
+    _through_forecast(wf, run_id)
+    accepted = {"inputs": INPUTS}  # what accepting the agent's suggestions leaves on the draft
+    wf.create_draft(run_id, StageId.VALUATION, accepted)
+    job = run_all.run(wf, run_id, run_agent=Agents(), companyfacts=CF)
+    step = next(s for s in job["steps"] if s["stage"] == 5)
+    assert any(n.startswith("Valuation calculated") for n in step["notes"])
+    payload = wf.current(run_id, StageId.VALUATION).payload
+    assert payload["methods"] and payload["results"]["weighted_value"]
+    assert payload["inputs"]["share_price"]["value"] == 40.0  # no input was changed
+    # nothing is out of date: what is left is the analyst's (failing checks need a reason), never "Calculate"
+    left = [
+        i for item in rd.readiness(wf, run_id, StageId.VALUATION).items for i in getattr(item, "issues", [])
+    ]
+    assert not any("Calculate" in str(i) for i in left)
+    assert str(wf.status(run_id, StageId.VALUATION)).endswith("draft")  # and it never approves
+
+
+def test_stage_5_is_not_recalculated_when_it_is_already_right_or_typed_by_hand(wf, run_id):
+    from erw.services import valuation_calc
+    from tests.unit.stage5.test_valuation_engine import INPUTS
+
+    _through_forecast(wf, run_id)
+    wf.create_draft(run_id, StageId.VALUATION, {"inputs": INPUTS})
+    assert valuation_calc.refresh(wf, run_id)[0] is True
+    assert valuation_calc.refresh(wf, run_id) == (False, "")  # already matches its inputs
+    wf.update_draft(run_id, StageId.VALUATION, VALID[StageId.VALUATION])  # typed by hand: no engine inputs
+    done, said = valuation_calc.refresh(wf, run_id)
+    assert done is False and "typed by hand" in said
+    assert wf.current(run_id, StageId.VALUATION).payload["methods"] == VALID[StageId.VALUATION]["methods"]
+
+
+def test_a_valuation_that_cannot_be_calculated_is_said_and_the_draft_is_kept(wf, run_id, monkeypatch):
+    from erw.engine import valuation as val
+    from erw.services import valuation_calc
+    from tests.unit.stage5.test_valuation_engine import INPUTS
+
+    _through_forecast(wf, run_id)
+    wf.create_draft(run_id, StageId.VALUATION, {"inputs": INPUTS})
+
+    def boom(*a, **k):
+        raise ZeroDivisionError("no shares")
+
+    monkeypatch.setattr(val, "compute", boom)
+    done, said = valuation_calc.refresh(wf, run_id)
+    assert done is False and "could not be calculated" in said and "no shares" in said
+    assert not wf.current(run_id, StageId.VALUATION).payload.get("methods")

@@ -9,6 +9,11 @@ does one stage's worth of machine work, and after each approval the next press c
 It never approves, submits or sends back anything, and it never touches a stage that is in review or
 out of date (those wait for the analyst's decision).
 
+Stage 5 has one more step: its valuation is computed in the browser by the page's Calculate button, so a
+draft nobody opened had no result and could not be approved. After the Stage 5 agents, the valuation is
+computed and stored on the server from the approved forecast and the inputs the draft holds
+(:func:`erw.services.valuation_calc.refresh`).
+
 What is left for the analyst is listed by :mod:`erw.services.attention`.
 
 **Background job.** :func:`start` runs it on a thread and returns at once; the page polls :func:`state`.
@@ -194,6 +199,15 @@ def run(
                     step["notes"].append(
                         "SEC EDGAR could not be read for the check, so nothing was accepted for you."
                     )
+            if stage == StageId.VALUATION:
+                # Stage 5 has no stored result until someone presses Calculate on its page: compute it
+                # here from the approved forecast and the inputs the draft holds (no input is changed)
+                tell(f"Stage {n}: calculating the valuation…", stage)
+                from erw.services import valuation_calc
+
+                _, said = valuation_calc.refresh(wf, run_id)
+                if said:
+                    step["notes"].append(said)
             after = rd.readiness(wf, run_id, stage)
             step["left"] = after.pending_suggestions
             step["state"] = after.state

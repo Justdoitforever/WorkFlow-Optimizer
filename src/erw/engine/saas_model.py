@@ -204,7 +204,11 @@ def _yearly(values: dict[str, float], fy_ends: list[str]) -> dict[str, float]:
 
 
 def _ratio_value(v: float) -> float | None:
-    """A retention rate as a fraction: 1.25 or 125 (%) -> 1.25; anything else is not a retention rate."""
+    """A retention rate as a fraction: 1.25 or 125 (%) -> 1.25; anything else is not a retention rate.
+
+    The Stage 3 import now reads the unit a file states ("In percent", a Unit column, "(%)" in the label:
+    erw.ingest.user_import), so a new import stores 1.25. The 50-300 reading stays for figures stored
+    before that (a run holding 126 as a plain number), which would otherwise drop out of the build."""
     if 0.5 <= v <= 3.0:
         return v
     if 50.0 <= v <= 300.0:

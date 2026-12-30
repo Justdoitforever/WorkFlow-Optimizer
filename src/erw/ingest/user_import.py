@@ -9,6 +9,10 @@ The reader is deliberately tolerant, because every terminal exports a little dif
 * an optional "12 Months Ending" / "3 Months Ending" row under the header gives the period end dates;
 * an optional field-code column (Bloomberg mnemonics such as ``SALES_REV_TURN``) improves matching;
 * "In Millions of USD" / "Thousands" / "Billions" anywhere above the table sets the scale;
+* units are read wherever the file states them, nearest first: a ``Unit`` column beside the label, a unit in
+  brackets at the end of the label (``NRR (%)``, ``Net debt ($bn)``), a heading over a block of rows
+  (``KPIs (in percent)``), ``In percent`` above the table. A percentage is stored as a fraction (126 under
+  "In percent" is 1.26), a multiple as it is, a count as a count, money at the scale stated;
 * indentation (leading spaces, ``+`` / ``-`` prefixes) gives the hierarchy; rows without numbers are
   headings, and a heading such as "Balance Sheet" or "Segments" switches the statement;
 * estimate columns (``E``, ``Est``, ``BEst``) and LTM / current columns are skipped for history.
@@ -200,6 +204,7 @@ class Line:
     cells: dict[int, str] = field(default_factory=dict)  # period index -> "Sheet!C12"
     mnemonic: str = ""
     style: str = ""  # layout style when the reader knows it (a segment with parts is a subtotal)
+    scale: int | None = None  # the line's own scale when its unit says one ("$bn"); else the table's
 
 
 @dataclass
@@ -339,6 +344,75 @@ def _unit_of(label: str) -> str:
     return "USD"
 
 
+@dataclass(frozen=True)
+class UnitSpec:
+    """A unit the file states: the fact unit, what a figure is multiplied by to store it (0.01 for a
+    percentage), and for money and share counts the scale ("bn" = 1,000,000,000; None = the table's)."""
+
+    unit: str  # USD | USD/shares | shares | pure | count
+    factor: float = 1.0
+    scale: int | None = None
+    said: str = ""  # the words in the file
+
+
+_SCALE_WORDS = (
+    (r"bn|bln|billions?|b", 1_000_000_000),
+    (r"mn|mm|mln|millions?|m", 1_000_000),
+    (r"k|thousands?|000s?|000's", 1_000),
+)
+_CURRENCY = r"\$|usd|us\$|eur|€|gbp|£|jpy|¥|cny|cad|chf|aud|hkd|twd|krw|inr"
+UNIT_HEADER = re.compile(r"^(units?|uom|unit of measure|measure(ment)?( unit)?)$", re.I)
+IN_PERCENT = re.compile(
+    r"\b(?:in|as)\s+(?:a\s+)?(?:%|percent(?:ages?)?|pct)(?!\w)|^\(?\s*(?:%|percent)\s*\)?$", re.I
+)
+LABEL_UNIT = re.compile(r"[\(\[]\s*(?:in\s+)?([^()\[\]]{1,24}?)\s*[\)\]]\s*$|,\s*(%|percent|bps|x)\s*$", re.I)
+
+
+def parse_unit(text: Any) -> UnitSpec | None:
+    """The unit a short phrase names ("%", "USD mn", "x", "bps", "$ per share", "count"); None when it
+    names none (then the label's own words decide, as before)."""
+    said = str(text or "").strip()
+    t = said.lower().strip(" ()[].:")
+    t = re.sub(r"^(?:in|as a|as)\s+", "", t)
+    if not t or len(t) > 32:
+        return None
+    if re.fullmatch(r"%|percent(?:ages?)?|pct|% of [a-z ]+|percent of [a-z ]+", t):
+        return UnitSpec("pure", 0.01, None, said)
+    if re.fullmatch(r"bps?|basis points?", t):
+        return UnitSpec("pure", 0.0001, None, said)
+    if re.fullmatch(r"x|times|multiple|ratio", t):
+        return UnitSpec("pure", 1.0, None, said)
+    if re.search(r"per share|/\s*sh(are)?s?\b", t):
+        return UnitSpec("USD/shares", 1.0, None, said)
+    scale = next((m for rx, m in _SCALE_WORDS if re.search(rf"(?:^|[\s({_CURRENCY}])(?:{rx})$", t)), None)
+    if re.search(r"\bshares?\b|\bshs\b", t):
+        return UnitSpec("shares", 1.0, scale, said)
+    if re.fullmatch(r"#|count|number|no\.?|units?|people|customers?|stores?|employees?|headcount|fte", t):
+        return UnitSpec("count", 1.0, None, said)
+    if re.search(rf"(?:{_CURRENCY})", t):
+        return UnitSpec("USD", 1.0, scale, said)
+    if scale and re.fullmatch(r"(?:" + "|".join(rx for rx, _ in _SCALE_WORDS) + r")", t):
+        return UnitSpec("USD", 1.0, scale, said)
+    return None
+
+
+def _label_unit(label: str) -> tuple[str, UnitSpec | None]:
+    """(label without its unit, the unit) for a label that ends with one in brackets or after a comma."""
+    m = LABEL_UNIT.search(label)
+    if not m:
+        return label, None
+    words = (m.group(1) or m.group(2) or "").strip()
+    if len(words) == 1 and words.lower() not in ("%", "x", "#"):
+        return label, None  # "(a)", "(b)", "(m)": a footnote mark, not a unit
+    spec = parse_unit(words)
+    return (label[: m.start()].rstrip(" ,") or label, spec) if spec else (label, None)
+
+
+def _pct_cell(v: Any) -> bool:
+    """The cell itself carries a percent sign: ``_num`` already made it a fraction."""
+    return isinstance(v, str) and v.strip().strip("()").strip().endswith("%")
+
+
 def _depth(raw: str) -> tuple[int, str]:
     lead = len(raw) - len(raw.lstrip("  \t"))
     s = raw.strip("  \t")
@@ -373,6 +447,10 @@ def read_rows(rows: list[list[Any]], source: str, sheet_statement: str | None = 
     top = [str(v) for r in rows[: header_i + 1] for v in r if isinstance(v, str)]
     scale, currency = _scale(top)
     notes: list[str] = []
+    # "In percent" above the table: every row that states no unit of its own is a percentage
+    table_unit = (
+        UnitSpec("pure", 0.01, None, "In percent") if any(IN_PERCENT.search(x) for x in top) else None
+    )
     # "12 Months Ending" / "3 Months Ending" row of dates under the header
     kind_hint = ""
     data_start = header_i + 1
@@ -416,6 +494,16 @@ def read_rows(rows: list[list[Any]], source: str, sheet_statement: str | None = 
             re.search(r"field|mnemonic|code", head, re.I) or len(codes) >= max(2, len(sample) // 3)
         ):
             code_col = j
+    unit_col = next(
+        (
+            j
+            for j in range(1, min(cols) if cols else 1)
+            if j < len(rows[header_i]) and UNIT_HEADER.match(str(rows[header_i][j] or "").strip())
+        ),
+        None,
+    )
+    block_unit: UnitSpec | None = None  # from a heading over a block of rows ("KPIs (in percent)")
+    read_as: dict[str, int] = {}
     statement = sheet_statement or "income"
     lines: list[Line] = []
     stack: list[tuple[int, str]] = []  # (depth, key) of lines with values, for parents
@@ -431,7 +519,19 @@ def read_rows(rows: list[list[Any]], source: str, sheet_statement: str | None = 
             sec = _section(label)
             if sec and depth == 0:
                 statement, stack = sec, []
+            if depth == 0:
+                block_unit = (
+                    UnitSpec("pure", 0.01, None, label.strip())
+                    if IN_PERCENT.search(label)
+                    else _label_unit(label)[1]
+                )
             continue  # a heading
+        said: UnitSpec | None = None
+        if unit_col is not None and unit_col < len(row):
+            said = parse_unit(row[unit_col])
+        if said is None:
+            label, said = _label_unit(label)
+        said = said or block_unit or table_unit
         code = (
             str(row[code_col]).strip()
             if code_col is not None and code_col < len(row) and row[code_col]
@@ -444,6 +544,29 @@ def read_rows(rows: list[list[Any]], source: str, sheet_statement: str | None = 
             std = hits.pop() if len(hits) == 1 else None
         if std and std in used:
             std = None  # a second "Revenue" row (e.g. in a segment block) is a company line
+        std_unit = "USD/shares" if std == "eps_diluted" else "shares" if std == "diluted_shares" else "USD"
+        if std and said and said.unit != std_unit:
+            std = None  # "Revenue" stated in percent is not the revenue line: a company line of its own
+        unit = std_unit if std else (said.unit if said else _unit_of(label))
+        if said and said.factor != 1.0:
+            # a percentage or basis points: stored as a fraction, unless the cell's own % sign already did
+            values = {
+                k: (x if _pct_cell(row[cols[k]]) else round(x * said.factor, 10)) for k, x in values.items()
+            }
+            read_as[said.said or "%"] = read_as.get(said.said or "%", 0) + 1
+        elif (
+            not said and unit == "pure" and "%" in label and not any(_pct_cell(row[cols[k]]) for k in values)
+        ):
+            # the label says percent, the cells carry no sign: 45.2 is 45.2%; figures all at or under 1.5
+            # are what a spreadsheet stores for percent-formatted cells (0.452), and are left as they are
+            if any(abs(x) > 1.5 for x in values.values()):
+                values = {k: round(x / 100, 10) for k, x in values.items()}
+                read_as["% in the label"] = read_as.get("% in the label", 0) + 1
+            else:
+                notes.append(
+                    f"{label}: figures at or under 1.5 with no % sign were read as fractions (0.45 = 45%). "
+                    "If they are percentages (0.45%), state the unit (a Unit column or 'In percent')."
+                )
         while stack and stack[-1][0] >= depth:
             stack.pop()
         parent = stack[-1][1] if stack else ""
@@ -465,17 +588,18 @@ def read_rows(rows: list[list[Any]], source: str, sheet_statement: str | None = 
             standard=bool(std),
             depth=depth,
             parent=parent,
-            unit=_unit_of(label)
-            if not std
-            else ("USD/shares" if std == "eps_diluted" else "shares" if std == "diluted_shares" else "USD"),
+            unit=unit,
             values=values,
             cells={k: f"{sheet}!{_col_name(cols[k])}{r_i + 1}" for k in values},
             mnemonic=code,
+            scale=said.scale if said and said.unit == unit and unit in ("USD", "shares") else None,
         )
         lines.append(line)
         stack.append((depth, key))
     if not lines:
         return None
+    for words, n in read_as.items():
+        notes.append(f"{n} line(s) read as percentages or basis points ({words}) and stored as fractions.")
     return Table(source, scale, currency, periods, lines, notes)
 
 
@@ -490,6 +614,16 @@ def _col_name(j: int) -> str:
 
 def _where(cell: str) -> str:
     return cell if cell.startswith("page ") or not cell else f"cell {cell}"
+
+
+def _cell_value(cell: Any) -> Any:
+    """A worksheet cell's value; a number formatted as a percentage comes back as "45.2%", so it is read
+    as the percentage it shows (a spreadsheet stores 0.452) whatever unit the headers state."""
+    v = getattr(cell, "value", None)
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        if "%" in str(getattr(cell, "number_format", "") or ""):
+            return f"{v * 100:.10g}%"
+    return v
 
 
 def read_file(data: bytes, filename: str) -> list[Table]:
@@ -511,7 +645,7 @@ def read_file(data: bytes, filename: str) -> list[Table]:
     wb = load_workbook(io.BytesIO(data), data_only=True, read_only=True)
     out = []
     for ws in wb.worksheets:
-        rows = [list(r) for r in ws.iter_rows(values_only=True)]
+        rows = [[_cell_value(c) for c in r] for r in ws.iter_rows()]
         if bloomberg_model.is_model(rows):
             model = bloomberg_model.read(rows, f"{filename} / {ws.title}")
             if model:
@@ -569,10 +703,11 @@ def fact_rows(table: Table, filename: str) -> list[tuple[Line, list[dict[str, An
                 and (date.fromisoformat(p.end or prev_end) - date.fromisoformat(prev_end)).days > 120
             ):
                 prev_end = ""
+            by = line.scale or table.scale
             if line.unit == "USD":
-                value, unit, scale = round(v * table.scale / 1_000_000, 6), table.currency, 1_000_000
+                value, unit, scale = round(v * by / 1_000_000, 6), table.currency, 1_000_000
             elif line.unit == "shares":
-                value, unit, scale = round(v * table.scale / 1_000_000, 6), "shares", 1_000_000
+                value, unit, scale = round(v * by / 1_000_000, 6), "shares", 1_000_000
             else:
                 value, unit, scale = v, line.unit, 1
             row: dict[str, Any] = {

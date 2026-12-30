@@ -212,3 +212,129 @@ def test_page_upload_and_indented_company_rows():
         "data:text/csv;base64," + base64.b64encode(b"just,words\nno,periods\n").decode(), "x.csv", []
     )
     assert empty[0] == [] and "No table found" in empty[1][0]
+
+
+# ------------------------------------------------------------------ units stated in the file
+def _csv(text: str, name: str = "kpis.csv"):
+    return read_file(text.strip().encode("utf-8"), name)
+
+
+def _fact_values(table, label):
+    from erw.ingest.user_import import fact_rows
+
+    line, rows = next((ln, rs) for ln, rs in fact_rows(table, "kpis.csv") if ln.label == label)
+    return line, [(r["value"], r["unit"], r["scale"]) for r in rows]
+
+
+def test_in_percent_above_the_table_stores_fractions_not_millions():
+    (t,) = _csv(
+        """
+In percent
+,FY 2025,FY 2026
+Net revenue retention,124,126
+Gross revenue retention,97%,96.5%
+"""
+    )
+    line, vals = _fact_values(t, "Net revenue retention")
+    assert line.unit == "pure"
+    assert vals == [(1.24, "pure", 1), (1.26, "pure", 1)]
+    # a cell that carries its own % sign is not divided twice
+    assert _fact_values(t, "Gross revenue retention")[1] == [(0.97, "pure", 1), (0.965, "pure", 1)]
+    assert any("stored as fractions" in n for n in t.notes)
+
+
+def test_a_unit_column_gives_each_row_its_unit_whatever_the_measure():
+    (t,) = _csv(
+        """
+In Millions of USD
+,Unit,FY 2025,FY 2026
+Annual recurring revenue,USD bn,3.9,4.9
+Net interest margin,%,2.71,2.85
+Loan loss rate,bps,45,52
+Price to book,x,1.4,1.6
+Branches,count,410,395
+Backlog,,1200,1350
+"""
+    )
+    assert _fact_values(t, "Annual recurring revenue")[1] == [
+        (3900.0, "USD", 1_000_000),
+        (4900.0, "USD", 1_000_000),
+    ]
+    assert _fact_values(t, "Net interest margin")[1] == [(0.0271, "pure", 1), (0.0285, "pure", 1)]
+    assert _fact_values(t, "Loan loss rate")[1] == [(0.0045, "pure", 1), (0.0052, "pure", 1)]
+    assert _fact_values(t, "Price to book")[1] == [(1.4, "pure", 1), (1.6, "pure", 1)]
+    assert _fact_values(t, "Branches")[1] == [(410.0, "count", 1), (395.0, "count", 1)]
+    # no unit stated: the table's scale, as before
+    assert _fact_values(t, "Backlog")[1] == [(1200.0, "USD", 1_000_000), (1350.0, "USD", 1_000_000)]
+
+
+def test_a_unit_in_the_label_or_over_a_block_of_rows():
+    (t,) = _csv(
+        """
+,FY 2025,FY 2026
+Same-store sales growth (%),4.5,6.1
+Occupancy (in percent),93,94.5
+Customers (a),5200,6100
+Retention (in percent)
+  Logo retention,91,92
+Other
+  Deferred revenue,700,820
+"""
+    )
+    line, vals = _fact_values(t, "Same-store sales growth")
+    assert vals == [(0.045, "pure", 1), (0.061, "pure", 1)]
+    assert _fact_values(t, "Occupancy")[1] == [(0.93, "pure", 1), (0.945, "pure", 1)]
+    # "(a)" is a footnote mark, not a unit
+    assert _fact_values(t, "Customers (a)")[1][0][1] == "USD"
+    assert _fact_values(t, "Logo retention")[1] == [(0.91, "pure", 1), (0.92, "pure", 1)]
+    # the heading "Other" ends the percent block
+    assert _fact_values(t, "Deferred revenue")[1] == [(700.0, "USD", 1_000_000), (820.0, "USD", 1_000_000)]
+
+
+def test_percent_in_the_label_without_signs_and_the_ambiguous_case_is_said():
+    (t,) = _csv(
+        """
+,FY 2025,FY 2026
+Gross Margin %,72.7,75.0
+Churn %,0.9,1.1
+"""
+    )
+    assert _fact_values(t, "Gross Margin %")[1] == [(0.727, "pure", 1), (0.75, "pure", 1)]
+    # all at or under 1.5 and no sign: left as stored, and the import says how it read them
+    assert _fact_values(t, "Churn %")[1] == [(0.9, "pure", 1), (1.1, "pure", 1)]
+    assert any("Churn %" in n and "read as fractions" in n for n in t.notes)
+
+
+def test_a_standard_line_stated_in_percent_is_not_that_line():
+    (t,) = _csv(
+        """
+In percent
+,FY 2025,FY 2026
+Revenue,12.5,14.9
+"""
+    )
+    (line,) = t.lines
+    assert not line.standard and line.unit == "pure" and line.values == {0: 0.125, 1: 0.149}
+
+
+def test_percent_formatted_spreadsheet_cells_are_read_as_shown():
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "KPIs"
+    for r in [
+        ["In percent"],
+        ["", "FY 2025", "FY 2026"],
+        ["Net revenue retention", 1.24, 1.26],
+        ["Churn", 3, 4],
+    ]:
+        ws.append(r)
+    for c in ("B3", "C3"):
+        ws[c].number_format = "0.0%"
+    buf = io.BytesIO()
+    wb.save(buf)
+    (t,) = read_file(buf.getvalue(), "kpis.xlsx")
+    by = {ln.label: ln for ln in t.lines}
+    assert by["Net revenue retention"].values == {0: 1.24, 1: 1.26}  # stored 1.24, shown 124.0%
+    assert by["Churn"].values == {0: 0.03, 1: 0.04}  # typed 3 under "In percent"
