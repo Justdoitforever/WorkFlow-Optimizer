@@ -32,9 +32,11 @@ _BAD_END = frozenset(
     "of to and or the a an in on at by for with from as than that which its their our your his her per "
     "is are was were be been being has have had may might could would will can shall should must do does "
     "did not no into onto upon about over under between among across via versus vs including such any "
-    "all each every some other certain".split()
+    "all each every some other certain many several".split()
 )
 _PERSON = re.compile(r"\b(?:we|our|ours|us|you|your|i|my)\b", re.I)
+# two prepositions that never meet in a name ("Ability of to insure"): what stood between them was cut
+_BROKEN_PAIR = re.compile(r"\b(?:of|for|with|from|by) (?:to|of|with|by)\b", re.I)
 # finite or modal verbs: a title with one is a clause ("Developers do not continue", "Success depends on")
 _FINITE = re.compile(
     r"\b(?:may|might|could|would|will|can|cannot|shall|should|must|do|does|did|is|are|was|were|be|been|"
@@ -87,6 +89,8 @@ def problem(text: str, kind: str = "metric") -> str:
         return f"it ends with “{bare[-1]}”: cut mid-phrase"
     if m := _PERSON.search(s):
         return f"it says “{m.group(0)}”: a piece of the company's own sentence"
+    if m := _BROKEN_PAIR.search(s):
+        return f"it says “{m.group(0)}”: words were lost from the middle"
     if kind == "title":
         if m := _FINITE.search(s):
             return f"it has the verb “{m.group(0)}”: a clause, not a title"

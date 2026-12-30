@@ -306,6 +306,22 @@ def reverse_dcf_first_year_growth(valuation: dict[str, Any]) -> float | None:
     return None
 
 
+def reverse_dcf_first_year(valuation: dict[str, Any]) -> tuple[str, float, float | None] | None:
+    """(fiscal year, growth the share price implies for it, the base case's growth in the same year): the
+    first year of the implied path that is not held. The two growth rates are of one year, so a report can
+    set one against the other; "" when the path does not name its years."""
+    g = reverse_dcf_first_year_growth(valuation)
+    if g is None:
+        return None
+    rd = valuation.get("reverse_dcf") or {}
+    path, base = rd.get("implied_growth_path"), rd.get("base_growth_path")
+    if not isinstance(path, dict):
+        return "", g, None
+    held = set(rd.get("held_periods") or [])
+    year = next((k for k in path if k not in held), next(iter(path)))
+    return str(year), g, _num(base.get(year)) if isinstance(base, dict) else None
+
+
 def terminal_value_share(valuation: dict[str, Any]) -> float | None:
     v = _num(valuation.get("tv_share") or valuation.get("terminal_value_share"))
     if v is not None:

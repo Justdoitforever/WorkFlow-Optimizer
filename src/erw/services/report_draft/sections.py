@@ -194,7 +194,7 @@ def thesis_points(c: Ctx) -> list[tuple[str, str, list[str], list[str]]]:
     """3-5 thesis points: (sentence, claim type, stage refs, doc refs). Built from where the model
     differs from the Street, the business's trend and what the price implies."""
     out: list[tuple[str, str, list[str], list[str]]] = []
-    f, d = c.f, c.d
+    f = c.f
     up = _upside(c)
     if c.target and c.price and up is not None:
         out.append(
@@ -257,16 +257,16 @@ def thesis_points(c: Ctx) -> list[tuple[str, str, list[str], list[str]]]:
                 [],
             )
         )
-    g_rdcf = sc.reverse_dcf_first_year_growth(d.valuation) if sc.general_dcf_is_ours(d.valuation) else None
-    if g_rdcf is not None and g1 is not None and len(out) < 5:
-        word = "below" if g_rdcf < g1 else "above"
+    when, g_rdcf, g_ours = _implied_growth(c, g1)
+    if g_rdcf is not None and g_ours is not None and len(out) < 5:
+        word = "below" if g_rdcf < g_ours else "above"
         out.append(
             (
-                f"The share price implies first-year growth of {pct(g_rdcf)} (reverse DCF), {word} our "
-                f"{pct(g1)}: "
+                f"The share price implies {when} growth of {pct(g_rdcf)} (reverse DCF), {word} our "
+                f"{pct(g_ours)}: "
                 + (
                     "the market is pricing in less than we forecast"
-                    if g_rdcf < g1
+                    if g_rdcf < g_ours
                     else "the market already prices in more than we forecast"
                 ),
                 JUDGMENT,
@@ -587,7 +587,8 @@ def industry(c: Ctx) -> Writer:
     biz = d.business or {}
     label = _industry_label(str(biz.get("industry_pack_id") or ""))
     if label:
-        w.say(f"We analyse {c.name} as a {label} business", ASSUMPTION, c.r(2))
+        article = "an" if label[:1].lower() in "aeio" else "a"
+        w.say(f"We analyse {c.name} as {article} {label} business", ASSUMPTION, c.r(2))
     ind_drivers = [
         str(x.get("name"))
         for x in biz.get("driver_tree") or []
@@ -956,7 +957,6 @@ def thesis(c: Ctx) -> Writer:
 def variant(c: Ctx, w: Writer | None = None) -> Writer:
     """Where we differ from consensus and the brokers, why, and what would prove us right or wrong."""
     w = w or Writer()
-    d = c.d
     w.lead("Variant view")
     big = [x for x in c.diffs if x.size >= 0.02][:3]
     if big:
@@ -985,11 +985,10 @@ def variant(c: Ctx, w: Writer | None = None) -> Writer:
             JUDGMENT,
             c.r(5),
         )
-    g_rdcf = sc.reverse_dcf_first_year_growth(d.valuation) if sc.general_dcf_is_ours(d.valuation) else None
-    g1 = c.f.f("growth")
+    when, g_rdcf, g1 = _implied_growth(c, c.f.f("growth"))
     if g_rdcf is not None:
         w.say(
-            f"At {money(c.price)} the reverse DCF implies first-year revenue growth of {pct(g_rdcf)}"
+            f"At {money(c.price)} the reverse DCF implies {when} revenue growth of {pct(g_rdcf)}"
             + (f", against {pct(g1)} in our base case" if g1 is not None else ""),
             ASSUMPTION,
             c.r(5),
@@ -1361,6 +1360,19 @@ def _target_basis_lines(c: Ctx, eb: str, note: str) -> list[str]:
     return out
 
 
+def _implied_growth(c: Ctx, first: float | None) -> tuple[str, float | None, float | None]:
+    """(the year in words, the growth the share price implies for it, ours for the same year). A year that
+    is almost over is held at the base case, so the implied growth is often the second year's: it is never
+    set against ``first``, our first year's, unless the path does not say which year it is."""
+    if not sc.general_dcf_is_ours(c.d.valuation):
+        return "", None, None
+    got = sc.reverse_dcf_first_year(c.d.valuation)
+    if got is None:
+        return "", None, None
+    year, implied, ours = got
+    return (year if year else "first-year"), implied, (ours if year else first)
+
+
 def _guidance_line(c: Ctx, track: list[dict[str, Any]]) -> tuple[str, list[str]] | None:
     for g in track:
         metric = str(g.get("metric") or g.get("line") or "").lower()
@@ -1371,6 +1383,15 @@ def _guidance_line(c: Ctx, track: list[dict[str, Any]]) -> tuple[str, list[str]]
         # one fiscal-year style in the report: "Q4 FY2026" -> "Q4 FY26"
         period = re.sub(r"\bFY ?20(\d\d)\b", r"FY\1", str(g.get("period") or ""))
         ours = g.get("ours") or g.get("model")
+        rate = str(g.get("unit") or "") == "pct" or metric.endswith("growth")
+        if rate:  # guided as growth: 0.20 is 20%, not dollars
+            if isinstance(lo, (int, float)) and isinstance(hi, (int, float)) and lo != hi:
+                text = f"Company guidance for {period} revenue growth is {pct(lo)} to {pct(hi)}"
+            elif isinstance(val, (int, float)):
+                text = f"Company guidance for {period} revenue growth is {pct(val)}"
+            else:
+                continue
+            return text, [str(g.get("doc_id"))] if g.get("doc_id") else []
         if isinstance(lo, (int, float)) and isinstance(hi, (int, float)):
             text = f"Company guidance for {period} revenue is {musd(lo)} to {musd(hi)}"
         elif isinstance(val, (int, float)):
@@ -1839,10 +1860,10 @@ def valuation(c: Ctx) -> Writer:
     sens = _sensitivity_line(val) if dcf and ours else ""
     if sens:
         w.say(sens, ASSUMPTION, c.r(5)).cite("sens_wacc_x_terminal_growth", "sens_exit_multiple_x_wacc")
-    g_rdcf = sc.reverse_dcf_first_year_growth(val) if dcf and ours else None
+    when, g_rdcf, _ = _implied_growth(c, None) if dcf and ours else ("", None, None)
     if g_rdcf is not None:
         w.say(
-            f"The reverse DCF shows the {money(c.price)} share price implies first-year revenue growth of "
+            f"The reverse DCF shows the {money(c.price)} share price implies {when} revenue growth of "
             f"{pct(g_rdcf)}",
             ASSUMPTION,
             c.r(5),
@@ -2001,7 +2022,8 @@ def risks(c: Ctx) -> Writer:
         w.lead(f"{i}. {r.name}")
         w.say(
             r.description,
-            FACT,
+            FACT if r.sources or r.quotes else JUDGMENT,  # our own wording when no document names the risk
+            [] if r.sources or r.quotes else c.r(4),
             urls=[u for u in r.sources if u.startswith("http")],
             docs=[u for u in r.sources if not u.startswith("http")],
         )

@@ -170,6 +170,16 @@ def _items(value: Any) -> list[str]:
     return out
 
 
+def _own_history_bands(val: dict[str, Any]) -> list[str]:
+    """The multiples Stage 5 supports with the company's own trading history: the bands it charts, or the
+    history the target multiple itself was taken from."""
+    bands = [k for k, v in (val.get("multiple_bands") or {}).items() if v]
+    pt = val.get("price_target") or {}
+    if not bands and (pt.get("multiple_source") or {}).get("kind") == "own_history":
+        bands = [str(pt.get("label") or pt.get("method") or "the target multiple")]
+    return bands
+
+
 def _plural(n: int, word: str) -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
 
@@ -781,7 +791,7 @@ def stage5(c: Ctx, p: dict[str, Any]) -> Outcome:
         peers = [r for r in comps.get("rows") or [] if isinstance(r, dict)] or [
             r for r in (val.get("inputs") or {}).get("peers") or [] if isinstance(r, dict)
         ]
-        bands = [k for k, v in (val.get("multiple_bands") or {}).items() if v]
+        bands = _own_history_bands(val)
         ev = f"{_plural(len(peers), 'peer')} in the Stage 5 comparison" + (
             f"; own multiple history for {', '.join(bands)}." if bands else "; no multiple history."
         )

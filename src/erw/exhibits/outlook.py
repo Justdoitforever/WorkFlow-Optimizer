@@ -169,6 +169,8 @@ class Kpi:
 
 def _unit(row: dict[str, Any], reported: list[dict[str, Any]]) -> str:
     kind = str(row.get("kind") or "")
+    if row.get("unit"):  # stated by the filing: a yield in dollars per mile is a rate, but not a percentage
+        return str(row["unit"])
     if kind == "ratio":
         return "pct"
     if kind in MONEY_KINDS:

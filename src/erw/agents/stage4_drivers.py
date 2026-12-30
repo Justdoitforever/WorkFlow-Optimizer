@@ -363,6 +363,7 @@ def kpi_inventory(t: HistoryTable, facts: list[dict[str, Any]], used: dict[str, 
                 "values": annual,
                 "quarters": quarters,
                 "used": how,
+                **({"unit": "usd"} if ln.get("style") == "per_share" else {}),
             }
         )
     return rows

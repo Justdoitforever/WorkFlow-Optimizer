@@ -1115,7 +1115,7 @@ def _kassum_build(d: ReportData, o: dict[str, Any]) -> Built:
         [
             "Assumption",
             f"{last} (reported)" if last else "Last reported",
-            *[f"{p}E" for p in periods],
+            *[p if str(p).endswith("E") else f"{p}E" for p in periods],
             "Own history",
             "Industry / peers",
             "Street",
@@ -2131,6 +2131,9 @@ def _fmt_unit(v: float | None, unit: str) -> str:
         return money(v)
     if unit == "usd_m_per_unit":
         return f"${v * 1e6:,.0f}" if abs(v) < 1 else f"${v:,.2f}m"
+    for size, word in ((1e9, "bn"), (1e6, "m")):  # a count filed in single units (seat miles)
+        if abs(v) >= size:
+            return f"{v / size:,.1f}{word}"
     return f"{v:,.1f}"
 
 

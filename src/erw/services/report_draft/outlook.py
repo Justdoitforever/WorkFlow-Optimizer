@@ -47,8 +47,8 @@ def fmt(v: float | None, unit: str) -> str:
         return pct(v)
     if unit in ("usd_m", "musd"):
         return musd(v)
-    if unit == "usd":
-        return money(v)
+    if unit == "usd":  # revenue per seat mile is a few cents: the cents' decimals are the figure
+        return f"${v:.4f}" if 0 < abs(v) < 1 else money(v)
     if abs(v) >= 100:
         return f"{v:,.0f}"
     return f"{v:,.2f}"

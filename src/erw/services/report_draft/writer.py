@@ -369,7 +369,7 @@ def _conj(v: str) -> str:
         return v + "es"
     if re.search(r"[^aeiou]y$", v):
         return v[:-1] + "ies"
-    if v in ("can", "may", "will", "could", "might", "must", "should", "would"):
+    if v in ("can", "cannot", "may", "will", "could", "might", "must", "should", "would"):
         return v
     return v + "s"
 

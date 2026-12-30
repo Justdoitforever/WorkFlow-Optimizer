@@ -37,7 +37,7 @@ from erw.services import scorecard as sc
 from erw.services.report_draft import analysis, answers, catalysts, esg, risks, sections, update, watch
 from erw.services.report_draft import text as tx
 from erw.services.report_draft.sources import Sources, load
-from erw.services.report_draft.writer import Refs, Writer, link_exhibits, money, pct
+from erw.services.report_draft.writer import Refs, Writer, fiscal_years, link_exhibits, money, pct
 
 __all__ = ["REWRITER", "Draft", "DraftSection", "Refs", "Sources", "draft", "link_section", "load"]
 
@@ -342,9 +342,15 @@ def _market_view(c: sections.Ctx) -> str:
     st = analysis.street_target(c.src)
     if st:
         parts.append(st.text + (f", ratings {st.ratings_text}" if st.ratings else ""))
-    g = sc.reverse_dcf_first_year_growth(c.d.valuation)
-    if g is not None:
-        parts.append(f"the share price implies {pct(g)} first-year revenue growth (reverse DCF)")
+    got = sc.reverse_dcf_first_year(c.d.valuation)
+    if got is not None:
+        when = fiscal_years(got[0]) if got[0] else "first-year"
+        parts.append(f"the share price implies {pct(got[1])} {when} revenue growth (reverse DCF)")
+    elif (c.d.valuation.get("reverse_dcf") or {}).get("note") and c.price:
+        parts.append(
+            f"no growth path within the range the reverse DCF tries explains the {money(c.price)} price "
+            "at our margins and discount rate, so the market must expect something else of them"
+        )
     return ("Market expectations: " + "; ".join(parts) + ".") if parts else ""
 
 
