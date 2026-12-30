@@ -16,11 +16,15 @@ industries" for rules that hold everywhere.
 - **Rule.** An exit multiple on EBIT, EBITDA or net income, or a perpetuity of free cash flow, needs a
   normal level of profit in the final forecast year. Below 5% of revenue (`THIN_MARGIN` in
   `erw.engine.valuation`) it is too thin: an early-stage company, a cyclical at a trough, a turnaround.
+  The 5% is for a company with no record of living on less. A business whose reported operating margins
+  are all positive and low (a warehouse club, a grocer, a distributor) is at its normal margin there: with
+  at least three reported years, none a loss, the floor is half its own average (`valuation.thin_floor`).
+  Found on COST: 3.9% in every year read as "too thin" and the whole DCF was dropped.
 - **What the DCF then does, in this order** (`valuation.terminal_basis`):
   1. the analyst's own normalised operating margin, with its source (Stage 5, "Discount rate and terminal
      value");
   2. the company's own mid-cycle margin: the average of its reported operating margins, when Stage 4 holds
-     at least five years and the average is itself above 5%;
+     at least five years and the average is itself above the floor;
   3. the median operating margin of at least three mature Stage 2 peers (revenue growth below 15% with an
      operating profit; peers marked context only do not count);
   4. for the exit-multiple method only, an EV / revenue exit multiple the analyst enters with its source;
@@ -70,12 +74,20 @@ passed over and why:
    then the median of at least three peers.
 3. The brokers' target multiples on the same measure in the uploaded notes (median).
 4. The company's own historical range: each weekly close of the last five years (as traded, not
-   dividend-adjusted) against the latest fiscal year reported 60 days or more before it. Trailing, and
-   labelled so. It is not computed when the diluted share count changes 1.8x or more between two years or
+   dividend-adjusted) against the latest fiscal year reported 60 days or more before it. It is not computed when the diluted share count changes 1.8x or more between two years or
    against today's count (a stock split: the price history is split-adjusted, the reported counts are not),
    with fewer than three reported years with a positive figure, or with under a year of prices.
 5. The peers' trailing multiples from their SEC figures at the latest price (at least three peers that are
-   not context only). Trailing, and labelled so.
+   not context only).
+
+   Sources 4 and 5 are trailing multiples, and the target is built on a forward figure. A trailing multiple
+   is never applied to a forward figure as it stands (for a company growing 25% a year that overstates the
+   target by about that much; found on CRWD and SNOW). It is restated with the company's own ratio today,
+   forward multiple / trailing multiple at the same price, share count and bridge
+   (`stage5_valuation.forward_factor`), and the proposal shows both numbers. For the peers' median this
+   assumes the peers grow as the company does, and says so. When the company's own trailing multiple cannot
+   be measured (no positive reported figure), or the ratio is outside 0.2 to 1.5, the trailing source is
+   named with its value and passed over.
 6. Last, the multiple the DCF implies. It is labelled "(DCF-implied multiple)" wherever the target's basis
    is named, the method it prices counts as the DCF in the weights, the report says the target is in
    effect the DCF alone when nothing else is weighted, and a Stage 5 check fails until an independent
@@ -225,6 +237,55 @@ terminal export or the brokers' notes the analyst uploads.
   (FY26, FY26E). A consensus claim records the date its consensus was taken (the newest cited broker
   note, else the run's as-of date); with no date the report check warns.
 
+### Businesses not valued on enterprise cash flow (banks, insurers, brokers)
+
+- **Rule.** Where the method choice excludes the DCF, the forecast carries no debt figure (deposits and
+  borrowings are the raw material). Nothing then says the company "has no debt" or an "all-equity WACC":
+  the capital-structure line reads "Not used", and no cost of debt or target structure is proposed.
+- **Found on:** JPM, whose WACC line read "No debt on the balance sheet".
+
+### Peer sets
+
+Who is proposed, in order (Stage 2): competitors management names (its filings and calls, and rivals whose
+own 10-K names the company), competitors and comps the analysts name, then the company's own
+**sub-industry** from the industry library (`peer_groups` on each module), and only then the industry's
+generic starter list. A company is placed in a sub-industry when it is itself one of the group's
+representative tickers, or when its 10-K business description uses the group's wordings (two different
+wordings or three uses, and more than any other group). When nothing places it, or two groups tie, no
+sub-industry peer is proposed. A library ticker is proposed only when SEC's company list still has it
+(acquired and renamed companies drop out by themselves), and never when that list cannot be read.
+
+Which peers may set a multiple (`erw.services.peer_quality`), on every source including the analyst's
+own additions:
+
+- common stock of an operating company: no fifth-letter Q (bankruptcy), W, R or U tickers, no blank-check
+  company by name or SIC 6770;
+- listed on a US exchange (the SEC record's exchanges; over-the-counter only fails);
+- revenue within 20x of the company's, either way (checked in Stage 5 against the forecast's base year,
+  and on the Stage 2 page once both companies' figures are loaded).
+
+A peer that fails is **context only**: kept as a named competitor with the reason, shown in the comps
+table, and left out of every median, regression and mature-peer margin. "Use in comps" on its Stage 2 row
+puts it back, and it is not marked again. What could not be read (an SEC record, a size) is reported as
+not checked and never counted against the peer.
+
+Stage 2 warns while the peer set is being built when a Stage 5 method will lack peers: fewer than 3 usable
+peers for a median, fewer than 5 for the growth regression (industries whose library module values on
+one), fewer than 3 mature peers (growth below 15% with an operating profit) for the terminal margin of a
+company that is growing fast or thinly profitable. Each warning names companies from the sub-industry
+group that are not in the set yet.
+
+Sub-industries the library holds, by module: banks (money-centre, super-regional, regional and community,
+card and consumer lenders, trust and custody), insurance (personal lines, commercial and specialty, life
+and retirement, brokers, reinsurance), REITs (by property type), oil and gas (integrated, independent
+E&P, refiners, midstream, services), retail (warehouse clubs and mass merchants, dollar stores, department
+stores, off-price, home improvement, apparel, grocery, e-commerce, auto parts), software (cybersecurity,
+data platforms, creative and design, enterprise applications, infrastructure, vertical), semiconductors
+(compute, analog, memory, equipment, design software), and the equivalent splits for internet platforms,
+pharma and biotech, autos, airlines, transport, utilities, telecom, media, restaurants, managed care,
+healthcare services, payments, asset managers, industrials and consumer staples. Tickers are
+representative, not exhaustive, and belong in the library file, not in code.
+
 ## Cyclical industries (airlines, autos, oil and gas, semiconductors, industrials, transport)
 
 - **Practice.** Analysts value a cyclical company on mid-cycle earnings, not on the year the forecast
@@ -245,7 +306,7 @@ terminal export or the brokers' notes the analyst uploads.
   faded to ten years, terminal FCF margin from mature peers after SBC) is the DCF for these companies.
   The general DCF is not shown next to it.
 - **Mature peers decide the terminal margin**, so the peer set matters more here than elsewhere: three
-  mature peers that report SBC are needed. See "Peer sets" below.
+  mature peers that report SBC are needed. See "Peer sets" above.
 
 - **Deals change cRPO, RPO and ARR, not only revenue** (`acquired_measures`). A filing often gives the
   acquired amount for total RPO only. That is not the current part: cRPO growth is then left as reported

@@ -474,6 +474,13 @@ def no_debt(inp: dict[str, Any]) -> bool:
 
 def capital_structure_note(inp: dict[str, Any], rates: dict[str, float]) -> str:
     """One line on where the debt weight comes from, and what the cost of debt does to the WACC."""
+    choice = inp.get("method") or {}
+    if choice and not mt.applies(choice, "dcf"):
+        # a bank or an insurer: borrowing is its raw material, not its capital structure
+        return (
+            "Not used: this business is not valued on enterprise cash flow, so no WACC enters its value "
+            "(its methods use the cost of equity)."
+        )
     if no_debt(inp):
         return (
             "No debt on the balance sheet: the WACC is the cost of equity (all-equity), and the cost of "
@@ -520,6 +527,20 @@ def rate_problems(inp: dict[str, Any], rates: dict[str, float]) -> list[tuple[st
 
 
 # ------------------------------------------------------------------ terminal value basis
+def thin_floor(forecast: dict[str, Any]) -> tuple[float, str]:
+    """(the operating margin below which a terminal year is too thin to value, why it is not THIN_MARGIN).
+
+    THIN_MARGIN for a company with no record of living on less. A business whose own reported margins are
+    all positive and low (a grocer, a distributor, a warehouse club) is not "thin" at its normal margin: its
+    floor is half its own average over at least three reported years."""
+    vals = list(history_margins(forecast).values())
+    if len(vals) >= 3 and min(vals) > 0:
+        avg = sum(vals) / len(vals)
+        if avg / 2 < THIN_MARGIN:
+            return avg / 2, f"half the company's own average reported margin of {avg:.1%}"
+    return THIN_MARGIN, ""
+
+
 def history_margins(forecast: dict[str, Any]) -> dict[str, float]:
     """Reported operating (EBIT) margins by fiscal year, from the Stage 4 forecast's history rates."""
     rates = ((forecast.get("schedules") or {}).get("base_rates") or {}).get("ebit_margin") or {}
@@ -577,7 +598,7 @@ def normalised_margin(forecast: dict[str, Any], inp: dict[str, Any]) -> dict[str
                 )
                 continue
             avg = sum(vals) / len(vals)
-            if avg <= THIN_MARGIN:
+            if avg <= thin_floor(forecast)[0]:
                 why.append(
                     f"Mid-cycle margin: the company's own {years[0]} to {years[-1]} average is {avg:.1%}, "
                     "not a normal level of profit to value."
@@ -634,7 +655,8 @@ def terminal_basis(path: CasePath, forecast: dict[str, Any], inp: dict[str, Any]
     rev, ebit, fcf = path.revenue[-1], path.ebit[-1], path.fcf[-1]
     metric = path.metric(key)[-1]
     margin = ebit / rev if rev else None
-    thin = rev <= 0 or (key != "revenue" and metric / rev < THIN_MARGIN) or (margin or 0.0) < THIN_MARGIN
+    floor, floor_why = thin_floor(forecast)
+    thin = rev <= 0 or (key != "revenue" and metric / rev < floor) or (margin or 0.0) < floor
     xm = _num(inp.get("exit_multiple")) or 0.0
     out: dict[str, Any] = {
         "period": path.periods[-1],
@@ -653,7 +675,7 @@ def terminal_basis(path: CasePath, forecast: dict[str, Any], inp: dict[str, Any]
     wanted = mode != "off" and (thin or by_rule or typed or mode in ("mid_cycle", "mature_peers"))
     if wanted and rev > 0 and margin is not None:
         norm = normalised_margin(forecast, inp)
-        if norm.get("value") is not None and (norm["value"] > THIN_MARGIN or norm["basis"] == "analyst"):
+        if norm.get("value") is not None and (norm["value"] > floor or norm["basis"] == "analyst"):
             tax = path.tax[-1] if path.tax and path.tax[-1] > 0 else (_num(inp.get("tax_rate")) or 0.0)
             shift = (norm["value"] - margin) * rev
             out["normalised"] = {**norm, "tax_rate": tax, "ebit": norm["value"] * rev}
@@ -690,7 +712,8 @@ def terminal_basis(path: CasePath, forecast: dict[str, Any], inp: dict[str, Any]
         out["exit_problem"] = (
             f"{path.periods[-1]} {MULTIPLES[exit_metric][0].split('/')[-1].strip()} is "
             + (f"{metric / rev:.1%} of revenue" if rev > 0 else "not measurable against revenue")
-            + f" (below {THIN_MARGIN:.0%}): an exit multiple on it is not a value. Enter an EV / revenue "
+            + f" (below {floor:.1%}{', ' + floor_why if floor_why else ''}): an exit multiple on it is "
+            "not a value. Enter an EV / revenue "
             "exit multiple or a normalised margin, with its source."
         )
     if "exit_problem" not in out and out["exit_multiple"] * out["metric_value"] <= 0:

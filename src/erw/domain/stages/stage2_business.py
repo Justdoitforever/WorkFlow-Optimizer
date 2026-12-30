@@ -40,7 +40,7 @@ class Peer(BaseModel):
     sources: list[SourceRef] = Field(default_factory=list)
     # Who names it (erw.agents.stage2_peers). Empty on peers saved before the ranking existed: read
     # those with ``stage2_peers.stored_tier``, which works from ``sources``.
-    tier: str = ""  # management | analyst | document | pack | user
+    tier: str = ""  # management | analyst | document | sub_industry | pack | user
     named_by: list[str] = Field(default_factory=list)  # "10-K Item 1 Competition", "UBS (2026-09-10)"
     relation: str = ""  # competitor | valuation_comp | both
     listed: bool = True  # False: private or not SEC-listed, so no valuation multiple (ticker is empty)
@@ -51,6 +51,12 @@ class Peer(BaseModel):
     recognition: str = ""
     recognition_note: str = ""
     priority: int = 0  # the agent's rank within the run that suggested it (1 = first)
+    # erw.services.peer_quality: a peer that is not common stock of a US-listed operating company of a
+    # comparable size is kept as a named competitor and left out of every multiple, with the reason. The
+    # analyst can put it back (quality_override), and it is then not marked again.
+    context_only: bool = False
+    context_reason: str = ""
+    quality_override: bool = False
 
 
 class Kpi(BaseModel):

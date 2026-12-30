@@ -28,6 +28,7 @@ Design: docs/design/company-first-industry-fit.md, step 3. Matching modules to a
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -114,6 +115,60 @@ def terminal_value(module_id: str | None, profile: str = "") -> dict[str, Any]:
     if profile and isinstance(by_profile.get(profile), dict):
         return {**by_profile[profile], "profile": profile}
     return {}
+
+
+def peer_groups(module_id: str | None) -> list[dict[str, Any]]:
+    """The module's sub-industry peer groups: ``[{id, label, words, tickers}]`` ([] for the generic module
+    or an unknown one)."""
+    for m in _raw().get("modules") or []:
+        if module_id and m.get("id") == module_id:
+            return [dict(g) for g in m.get("peer_groups") or [] if isinstance(g, dict) and g.get("id")]
+    return []
+
+
+def match_peer_group(module_id: str | None, text: str, tickers: Any = ()) -> dict[str, Any] | None:
+    """The sub-industry a company belongs to, with the evidence, or None when nothing places it (then no
+    sub-industry peers are proposed). A company that is itself one of a group's representative tickers is
+    in that group (``how: "listed"``); otherwise the group whose wordings its business description uses
+    most (``how: "wording"``, ``hits: {wording: count}``): at least two different wordings or three uses,
+    and strictly more than any other group."""
+    groups = peer_groups(module_id)
+    own = {str(t).upper() for t in tickers or () if t}
+    for g in groups:
+        if own & {str(t).upper() for t in g.get("tickers") or []}:
+            return {**g, "how": "listed", "hits": {}}
+    low = (text or "").lower()
+    scored: list[tuple[tuple[int, int], dict[str, Any]]] = []
+    for g in groups:
+        hits = {}
+        for w in g.get("words") or []:
+            n = len(re.findall(rf"(?<![a-z0-9]){re.escape(str(w).lower())}(?![a-z0-9])", low))
+            if n:
+                hits[str(w)] = n
+        if len(hits) >= 2 or sum(hits.values()) >= 3:
+            scored.append(((len(hits), sum(hits.values())), {**g, "how": "wording", "hits": hits}))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    if not scored or (len(scored) > 1 and scored[0][0] == scored[1][0]):
+        return None
+    return scored[0][1]
+
+
+def peer_group_of(module_id: str | None, own_ticker: str, peer_tickers: Any = ()) -> dict[str, Any] | None:
+    """The group a peer set sits in, without the company's text: the group listing the company itself, else
+    the one holding the most of its peers (at least two, and more than any other group)."""
+    groups = peer_groups(module_id)
+    own = str(own_ticker or "").upper()
+    for g in groups:
+        if own and own in {str(t).upper() for t in g.get("tickers") or []}:
+            return g
+    have = {str(t).upper() for t in peer_tickers or () if t}
+    counts = sorted(
+        ((len(have & {str(t).upper() for t in g.get("tickers") or []}), i) for i, g in enumerate(groups)),
+        reverse=True,
+    )
+    if not counts or counts[0][0] < 2 or (len(counts) > 1 and counts[0][0] == counts[1][0]):
+        return None
+    return groups[counts[0][1]]
 
 
 def reasonableness(module_id: str | None) -> list[dict[str, Any]]:

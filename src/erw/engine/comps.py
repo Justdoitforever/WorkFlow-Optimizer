@@ -142,10 +142,16 @@ def build(
     term = terminal or {}
     by_t: dict[str, dict[str, Any]] = {}
     relation: dict[str, str] = {}
+    context: dict[str, str] = {}  # ticker -> why it is context only (erw.services.peer_quality)
     for p in stage2_peers or []:
         t = str(p.get("ticker") if isinstance(p, dict) else p or "").strip().upper()
         if t:
             relation[t] = str(p.get("relation") or "") if isinstance(p, dict) else ""
+            if isinstance(p, dict) and p.get("context_only") and not p.get("quality_override"):
+                context[t] = str(p.get("context_reason") or "not a usable valuation comp")
+    for p in peer_set or []:
+        if p.get("context_only") and p.get("ticker"):
+            context.setdefault(str(p["ticker"]).upper(), str(p.get("context_reason") or "not a usable comp"))
     allowed = set(relation)
     for p in peer_set or []:
         t = str(p.get("ticker") or "").upper()
@@ -181,8 +187,14 @@ def build(
                 "Named as a business competitor, not used as a valuation comp: shown, not in the median "
                 "or the fit."
             )
+        if r["ticker"] in context:
+            # a peer that fails the quality filter never sets a multiple, however few comps remain
+            r["in_stats"], r["context_only"] = False, True
+            r["excluded_reason"] = (
+                f"Context only: {context[r['ticker']]}. Shown, not in the median or the fit."
+            )
     rows.sort(key=lambda r: (not r["in_stats"], not r["in_stage2"], r["ticker"]))
-    used = [r for r in rows if r["in_stats"]] or rows
+    used = [r for r in rows if r["in_stats"]] or [r for r in rows if not r.get("context_only")]
     cx = company_x(forecast)
     stats: dict[str, Any] = {}
     fits: dict[str, Any] = {}

@@ -82,7 +82,7 @@ def test_loss_maker_has_no_dcf_value_and_never_a_negative_exit_value():
     assert base["exit"]["tv"] is None  # not 12 x a negative EBIT
     st = p["results"]["dcf_status"]
     assert st["usable"] is False
-    assert any("below 5%" in r for r in st["reasons"]) and any("perpetuity" in r for r in st["reasons"])
+    assert any("below 5.0%" in r for r in st["reasons"]) and any("perpetuity" in r for r in st["reasons"])
     # the fallback paths were tried and say why they gave nothing: no fact came out
     assert any("Mid-cycle margin" in r for r in st["reasons"])
     assert any("Mature-peer margin: 0 of the 0" in r for r in st["reasons"])
@@ -376,3 +376,58 @@ def test_dcf_function_alone_never_returns_a_negative_terminal_value():
     d = v.dcf(path, 0.10, 0.10, 0.03, 12.0, "ev_ebit", times, mid_year=False)
     assert math.isnan(d["exit"]["tv"]) and math.isnan(d["perpetuity"]["tv"])
     assert v.per_share(d["exit"]["ev"], v.merge_inputs(inputs())) is None
+
+
+# ------------------------------------------------------------------ found on real runs (COST, JPM)
+LOW = {f"FY{y}": m for y, m in zip(range(2022, 2027), (0.034, 0.034, 0.037, 0.038, 0.039), strict=True)}
+
+
+def test_a_low_margin_business_at_its_normal_margin_is_not_too_thin_to_value():
+    """A warehouse club earns under 4% of revenue every year: that is its normal margin, and its exit
+    multiple and perpetuity stand. The 5% floor is for companies with no record of living on less."""
+    assert v.thin_floor(forecast([0.039] * 5, history=LOW))[0] == pytest.approx(0.0182)
+    p = v.compute(forecast([0.039] * 5, history=LOW), inputs())
+    tb = p["wacc_build"]["terminal_basis"]
+    assert tb["thin"] is False and not tb.get("exit_problem")
+    assert p["results"]["dcf_status"]["usable"] is True
+    assert p["results"]["cases"]["base"]["values"]["dcf_exit_multiple"] is not None
+    # the same forecast with no reported record keeps the 5% floor
+    assert v.compute(forecast([0.039] * 5), inputs())["wacc_build"]["terminal_basis"]["thin"] is True
+    # and a collapse to under half its own normal margin is thin
+    fallen = v.compute(forecast([0.039, 0.03, 0.02, 0.015, 0.01], history=LOW), inputs())
+    assert fallen["wacc_build"]["terminal_basis"]["thin"] is True
+
+
+def test_a_record_with_a_loss_year_keeps_the_five_percent_floor():
+    mixed = {**LOW, "FY2024": -0.02}
+    assert v.thin_floor(forecast([0.039] * 5, history=mixed)) == (v.THIN_MARGIN, "")
+
+
+def test_a_business_not_valued_on_enterprise_cash_flow_gets_no_capital_structure_claim():
+    """A bank's forecast carries no debt figure (borrowing is its raw material): nothing may say it has
+    'no debt' or an all-equity WACC."""
+    bank = {"primary": {"method": "p_tbv"}, "excluded": [{"method": "dcf", "label": "DCF", "reason": "bank"}]}
+    inp = inputs(method=bank, bridge={"cash": 0.0, "debt": 0.0, "diluted_shares": 100.0})
+    note = v.capital_structure_note(v.merge_inputs(inp), {"debt_weight": 0.0, "cost_of_equity": 0.1})
+    assert note.startswith("Not used") and "No debt" not in note and "all-equity" not in note
+    inherited_sic = "6021 National commercial banks"
+    props, notes = agent_run({"debt": 0.0, "interest_expense": 50.0, "operating_income": None}, None)
+    assert any("no debt" in n for n in notes)  # a machinery maker with nil debt: said plainly
+    import erw.agents.stage5_valuation as agent
+
+    ctx_notes: list[str] = []
+    inherited = {
+        "brief": {"company": {"ticker": "TEST"}, "as_of_date": "2026-11-20"},
+        "business": {"business_map": {"industry_sic": inherited_sic}},
+        "forecast": {"schedules": {"base": {"label": "FY2026A", "diluted_shares": 100.0, "debt": 0.0}}},
+    }
+    ctx = AgentContext(
+        run_id="r",
+        stage=StageId.VALUATION,
+        input=StageInput(run_id="r", stage=StageId.VALUATION, inherited=inherited, user_inputs=[]),
+        current_payload={"inputs": {}},
+    )
+    ctx.notes = ctx_notes
+    out = agent.wacc_proposals(ctx, {}, Market(), lambda b: None)
+    assert not any(p.target_path == "inputs.cost_of_debt" for p in out)
+    assert not any("no debt" in n or "all-equity" in n for n in ctx_notes)

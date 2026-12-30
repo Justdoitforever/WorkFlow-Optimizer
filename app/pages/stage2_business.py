@@ -134,14 +134,16 @@ def item_name(lst: str, item: dict[str, Any]) -> str:
 
 
 # Peer order on the page: who names the peer decides (management, then analysts, then the pack).
-PEER_ORDER = {"management": 0, "analyst": 1, "document": 2, "user": 2, "pack": 3}
+PEER_ORDER = {"management": 0, "analyst": 1, "document": 2, "user": 2, "sub_industry": 3, "pack": 4}
 TIER_BADGE = {
     "management": ("Management", "erw-s2-tier-mgmt"),
     "analyst": ("Analysts", "erw-s2-tier-analyst"),
     "document": ("Your document", "erw-s2-tier-analyst"),
     "user": ("Your pick", ""),
+    "sub_industry": ("Sub-industry", "erw-s2-tier-pack"),
     "pack": ("Pack only", "erw-s2-tier-pack"),
 }
+UNNAMED_TIERS = ("sub_industry", "pack")  # from the industry library, named by no source read
 RELATION_BADGE = {
     "competitor": "Business competitor",
     "valuation_comp": "Valuation comp",
@@ -180,10 +182,21 @@ def merge_duplicate_peers(payload: dict[str, Any]) -> dict[str, Any]:
         p
         for i, p in enumerate(peers)
         if last[_peer_key(p)] == i
-        or stored_tier(p) != "pack"
-        or stored_tier(peers[last[_peer_key(p)]]) == "pack"
+        or stored_tier(p) not in UNNAMED_TIERS
+        or stored_tier(peers[last[_peer_key(p)]]) in UNNAMED_TIERS
     ]
     return payload if len(keep) == len(peers) else {**payload, "peers": keep}
+
+
+def use_in_comps(payload: dict[str, Any], item_id: str) -> dict[str, Any]:
+    """The analyst puts a context-only peer back into the valuation comps (their override, kept)."""
+    peers = [
+        {**p, "context_only": False, "quality_override": True}
+        if isinstance(p, dict) and p.get("item_id") == item_id
+        else p
+        for p in payload.get("peers") or []
+    ]
+    return {**payload, "peers": peers}
 
 
 def stale_pack_proposals(proposals: list[dict[str, Any]]) -> list[str]:
@@ -196,7 +209,7 @@ def stale_pack_proposals(proposals: list[dict[str, Any]]) -> list[str]:
         and p.get("agent_id") == ResearchAgent.agent_id
         and _list_of(p.get("target_path", "")) == "peers"
         and isinstance(p.get("proposed_value"), dict)
-        and stored_tier(p["proposed_value"]) == "pack"
+        and stored_tier(p["proposed_value"]) in UNNAMED_TIERS
     ]
 
 
@@ -309,6 +322,11 @@ def add_found(
         quote=reason.strip() or "Comparable chosen by the analyst.",
         claim_type=ClaimType.ANALYST_JUDGMENT,
     )
+    from erw.services import peer_quality
+
+    # the same filter as for suggested peers, from the ticker and name alone (no request): the analyst sees
+    # the reason on the row and can press Use in comps
+    why = "; ".join(peer_quality.listing_reasons(ticker, name)) if usable else ""
     peer = Peer(
         ticker=ticker,
         name=name,
@@ -320,6 +338,8 @@ def add_found(
         cik=found.cik,
         recognition=found.recognition if found.note else "",
         recognition_note=found.note,
+        context_only=bool(why),
+        context_reason=why,
     )
     return {**payload, "peers": [*(payload.get("peers") or []), peer.model_dump(mode="json")]}
 
@@ -359,7 +379,15 @@ def _badges(lst: str, item: dict[str, Any], status: str) -> list[Any]:
         out.append(html.Span(label, className=f"erw-s2-badge {cls}".strip()))
         if item.get("relation") in RELATION_BADGE:
             out.append(html.Span(RELATION_BADGE[item["relation"]], className="erw-s2-badge"))
-        if not usable_for_multiples(item):
+        if item.get("context_only") and not item.get("quality_override"):
+            out.append(
+                html.Span(
+                    "Context only: not used in valuation comps",
+                    className="erw-s2-badge erw-s2-tier-pack",
+                    title=str(item.get("context_reason") or ""),
+                )
+            )
+        elif not usable_for_multiples(item):
             out.append(
                 html.Span(
                     "No financial data: not used in valuation comps",
@@ -422,6 +450,13 @@ def _detail(
             rows.append(html.Div(item["recognition_note"], className="erw-muted erw-s2-recog"))
         if status == "accepted":
             rows.append(_data_line(state))
+        if item.get("context_only") and not item.get("quality_override"):
+            rows.append(
+                html.Div(
+                    [html.B("Context only: "), f"{item.get('context_reason') or 'not a usable comp'}."],
+                    className="erw-s2-packnote",
+                )
+            )
         if item.get("named_by") and stored_tier(item) != "pack":
             rows.append(html.Div([html.B("Named by: "), "; ".join(item["named_by"])], className="erw-muted"))
         if status == "accepted" and stored_tier(item) == "pack":
@@ -496,7 +531,18 @@ def _item_row(sec: str, e: dict[str, Any], state: dict[str, Any] | None = None) 
             ),
         ]
     elif lst == "peers":
-        actions = [
+        if item.get("context_only") and not item.get("quality_override"):
+            actions.append(
+                dbc.Button(
+                    "Use in comps",
+                    size="sm",
+                    color="outline-secondary",
+                    title="Use this peer for valuation multiples despite the reason shown.",
+                    id={"type": sid("usecomps"), "item": item.get("item_id", "")},
+                    n_clicks=0,
+                )
+            )
+        actions += [
             dbc.Button(
                 [html.I(className="bi bi-trash"), "Remove"],
                 size="sm",
@@ -652,6 +698,13 @@ def render_sections(
                                     className="erw-label",
                                 ),
                                 html.Div(few or FEW_PEERS_OK, className="erw-hint"),
+                                *[
+                                    html.Div(
+                                        [html.I(className="bi bi-exclamation-triangle me-1"), line],
+                                        className="erw-hint erw-s2-readiness",
+                                    )
+                                    for line in (states.get(WARNINGS) or {}).get("lines") or []
+                                ],
                                 dbc.Row(
                                     [
                                         dbc.Col(
@@ -842,16 +895,68 @@ def _proposals(run_id: str | None) -> list[dict[str, Any]]:
 POLL_MS = 2000
 
 
-def peer_states(payload: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], bool]:
+WARNINGS = "__warnings__"  # key in the peer states holding the Stage 5 readiness lines
+
+
+def peer_states(payload: dict[str, Any], run_id: str | None = None) -> tuple[dict[str, dict[str, Any]], bool]:
     """Each accepted peer's data state, after starting a background load for any public peer that has
-    none yet. Second value: whether a load is still going (the page then keeps polling)."""
+    none yet. Second value: whether a load is still going (the page then keeps polling). With a run, the
+    states also carry the early warnings that a Stage 5 method will lack peers (``WARNINGS``)."""
     peers = [p for p in payload.get("peers") or [] if isinstance(p, dict)]
     try:
         peer_data.ensure(peers)
         states = peer_data.states(peers)
     except Exception:  # noqa: BLE001 - the data line is extra: it must never break the page
         return {}, False
-    return states, any(s.get("status") == "fetching" for s in states.values())
+    loading = any(s.get("status") == "fetching" for s in states.values())
+    if run_id:
+        try:
+            states[WARNINGS] = {"lines": peer_warnings(payload, _own_ticker(run_id))}
+        except Exception:  # noqa: BLE001 - a warning is extra too
+            pass
+    return states, loading
+
+
+def _own_ticker(run_id: str) -> str:
+    cur = workflow().current(run_id, STAGE)
+    brief = cur.input.effective().get("brief", {}) if cur else {}
+    return str((brief.get("company") or {}).get("ticker") or "").strip().upper()
+
+
+def _stored_row(ticker: str, cik: str = "") -> dict[str, Any] | None:
+    """A company's latest annual figures from its stored SEC data file (no request is made)."""
+    cik = cik or peer_data.cik_for(ticker, load=False)
+    return peer_data.comps_row(peer_data.cached(cik)) if cik else None
+
+
+def peer_warnings(payload: dict[str, Any], own_ticker: str = "") -> list[str]:
+    """The early warnings for the peer card: which Stage 5 method will lack peers, and who could be added
+    (erw.services.peer_quality.readiness), from the figures already loaded."""
+    from erw.ingest import industry_library as lib
+    from erw.services import peer_quality as pq
+
+    peers = [p for p in payload.get("peers") or [] if isinstance(p, dict)]
+    rows = {}
+    for p in peers:
+        t = str(p.get("ticker") or "").strip().upper()
+        row = _stored_row(t, str(p.get("cik") or "")) if t else None
+        if row:
+            rows[t] = row
+    own = None
+    if own_ticker:
+        peer_data.ensure([{"ticker": own_ticker, "listed": True}])  # its own figures, for size and stage
+        own = _stored_row(own_ticker)
+    module = str(payload.get("industry_pack_id") or "")
+    return pq.readiness(
+        peers,
+        rows,
+        own,
+        needs_regression=bool(lib.valuation_stages(module)),
+        group=lib.peer_group_of(
+            module, own_ticker, rows.keys() | {str(p.get("ticker") or "") for p in peers}
+        ),
+        own_ticker=own_ticker,
+    )
 
 
 def options_alert(found: peer_data.Lookup) -> dbc.Alert:
@@ -903,7 +1008,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
     )
     def _render(payload_text, _tick, _beat, run_id, sent):  # type: ignore[no-untyped-def]
         payload = _payload(payload_text) or {}
-        states, loading = peer_states(payload) if run_id else ({}, False)
+        states, loading = peer_states(payload, run_id) if run_id else ({}, False)
         cards = render_sections(payload, _proposals(run_id), states)
         sent = sent if isinstance(sent, dict) else {}
         peers, peers_sig = delta.changes(sent.get("peers"), cards[:1])
@@ -956,6 +1061,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         Input(sid("suggest"), "n_clicks"),
         Input({"type": sid("decide"), "proposal": ALL, "d": ALL}, "n_clicks"),
         Input({"type": sid("remove"), "item": ALL}, "n_clicks"),
+        Input({"type": sid("usecomps"), "item": ALL}, "n_clicks"),
         Input(sid("peer-add"), "n_clicks"),
         Input({"type": sid("peer-pick"), "t": ALL, "n": ALL, "c": ALL, "how": ALL}, "n_clicks"),
         Input(sid("peer-set-reason-save"), "n_clicks"),
@@ -974,7 +1080,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         State(sid("sent"), "data"),
         prevent_initial_call=True,
     )
-    def _act(_s, _d, _r, _a, _p, _w, run_id, payload_text, query, reason, why_few, tick, sent, *more):  # type: ignore[no-untyped-def]
+    def _act(_s, _d, _r, _u, _a, _p, _w, run_id, payload_text, query, reason, why_few, tick, sent, *more):  # type: ignore[no-untyped-def]
         *flt, panel_open, rows_sent = more
         trig = ctx.triggered_id
         keep = no_update
@@ -1046,6 +1152,9 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
                 msg = _alert(
                     "Accepted into the stage output." if decision == Decision.ACCEPTED else "Rejected."
                 )
+            elif isinstance(trig, dict) and trig.get("type") == sid("usecomps"):
+                cur = wf.update_draft(run_id, STAGE, use_in_comps(payload, trig["item"]))
+                msg = _alert("Used in valuation comps from now on (your override).")
             elif isinstance(trig, dict) and trig.get("type") == sid("remove"):
                 cur = wf.update_draft(run_id, STAGE, remove_item(payload, trig["item"]))
                 msg = _alert("Removed from the peer set.")
@@ -1087,7 +1196,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         # sections come back in this same answer, so the row changes one round trip after the click;
         # ``_render`` then runs for the new payload text and finds nothing left to change.
         cards, sig = agent_panel.list_for(STAGE, cur, agent_panel.filters_from(*flt), wf, panel_open, sent)
-        states, _loading = peer_states(new_payload)  # starts the load for a peer just added or accepted
+        states, _loading = peer_states(new_payload, run_id)  # starts the load for a new peer
         sections = render_sections(
             new_payload, [p.model_dump(mode="json") for p in cur.proposals] if cur else [], states
         )

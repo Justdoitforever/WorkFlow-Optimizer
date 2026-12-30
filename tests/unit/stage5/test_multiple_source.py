@@ -188,7 +188,7 @@ def ctx_for(facts: list[dict] | None = None) -> AgentContext:
 def stage3_facts() -> list[dict]:
     out = []
     for y in range(2021, 2026):
-        flows = {"revenue": 2000.0, "operating_income": 400.0, "da": 100.0, "cfo": 300.0, "capex": 50.0}
+        flows = {"revenue": 2000.0, "operating_income": 160.0, "da": 40.0, "cfo": 300.0, "capex": 50.0}
         for item, value in flows.items():
             out.append(
                 {"line_item": item, "period": f"FY {y}-01-01..{y}-12-31", "value": value, "scale": 1000000}
@@ -219,6 +219,13 @@ def history(ticker, adjusted=True):
     return {"points": weekly("2023-01-06", 150), "source": "test prices"}
 
 
+def factor() -> float:
+    """The synthetic company's forward / trailing EV/EBITDA today: what restates a trailing multiple."""
+    fwd = v.compute(FC, BASE)["price_target"]["current_multiple"]
+    trailing = (50.0 * 100.0 + 200.0 - 500.0) / 200.0  # price x shares + bridge net debt, on FY2025 EBITDA
+    return fwd / trailing
+
+
 def test_forward_peer_multiples_come_first():
     med = {"ev_ebitda": {"median": 13.0, "n": 4, "basis": "forward", "source": "terminal export"}}
     inp = {**BASE, "target": {"method": "ev_ebitda", "peer_medians": med}, "peer_set": PEERS}
@@ -234,8 +241,10 @@ def test_brokers_come_before_the_companys_own_history():
 
 def test_own_history_comes_before_trailing_peers_and_is_labelled_trailing():
     x, src, passed = start({**BASE, "peer_set": PEERS}, None, history, stage3_facts())
-    assert src["kind"] == "own_history" and x == pytest.approx(50.0 * 100.0 / 500.0)
-    assert "trailing" in src["text"].lower() and "test prices" in src["text"]
+    assert src["kind"] == "own_history" and x == pytest.approx(50.0 * 100.0 / 200.0 * factor())
+    assert 0.2 < factor() < 1.0  # the company grows: its forward multiple is below its trailing one
+    assert "trailing" in src["text"] and "restated on the forward figure" in src["text"]
+    assert "test prices" in src["text"]
     assert [p.split(":")[0] for p in passed] == ["forward peer multiples", "brokers"]
 
 
@@ -247,7 +256,8 @@ def test_an_unreadable_price_history_proposes_no_own_history_multiple_and_says_s
         return None if failing == "none" else {"points": [], "source": "test prices"}
 
     x, src, passed = start({**BASE, "peer_set": PEERS}, None, broken, stage3_facts())
-    assert (x, src["kind"]) == (12.0, "peer_trailing") and "trailing" in src["text"].lower()
+    assert src["kind"] == "peer_trailing" and x == pytest.approx(12.0 * factor())
+    assert "12.0x trailing" in src["text"] and "restated on the forward figure" in src["text"]
     assert any(p.startswith("own history: the price history could not be read") for p in passed)
 
 
@@ -260,6 +270,15 @@ def test_with_no_independent_source_the_dcf_implied_multiple_is_labelled_as_such
         "own history",
         "trailing peer multiples",
     ]
+
+
+def test_a_trailing_multiple_is_never_applied_to_a_forward_figure_unrestated():
+    """No reported year to measure the company's own trailing multiple on: the trailing sources are named
+    and passed over, never applied as they are."""
+    x, src, passed = start({**BASE, "peer_set": PEERS}, None, history, None)
+    assert src["kind"] == "dcf_implied"
+    assert any(p.startswith("trailing peer multiples: a median of 12.0x, not applied") for p in passed)
+    assert any(p.startswith("own history") for p in passed)
 
 
 def test_the_proposal_carries_the_source_and_the_engine_reads_it_back():

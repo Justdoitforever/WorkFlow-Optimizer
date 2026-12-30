@@ -58,8 +58,10 @@ from erw.domain.stages.stage2_business import (
     Peer,
     SourceRef,
 )
+from erw.ingest import industry_library as lib
 from erw.ingest.company import CompanyProfile, lookup
 from erw.ingest.sec import SecClient, SecError, default_client
+from erw.services import peer_quality as pq
 from erw.services.doc_screen import evidence_check, prose, screen_for, usable_sentences
 
 # Hook: callable(text, company_name) -> list[Proposal]. None = deterministic extraction only.
@@ -389,6 +391,17 @@ def rival_reason(h: Named, row: dict[str, Any], company: str, why: str) -> str:
     return f"{why} Its own 10-K ({str(row.get('filed') or '')[:10]}) also names {who} as a competitor."
 
 
+GROUP_TEXT = 60_000  # characters of the 10-K business description read to place the sub-industry
+
+
+def group_why(group: dict[str, Any]) -> str:
+    """Why the company is in this sub-industry group, in a sentence."""
+    if group.get("how") == "listed":
+        return "The company is itself one of the group's representative companies."
+    hits = sorted((group.get("hits") or {}).items(), key=lambda kv: -kv[1])[:4]
+    return "Its 10-K business description uses " + ", ".join(f"“{w}” ({n}x)" for w, n in hits) + "."
+
+
 def _peer_key(p: dict[str, Any]) -> str:
     ticker = str(p.get("ticker") or "").strip().upper()
     return ticker or "name:" + str(p.get("name") or "").strip().lower()
@@ -413,7 +426,7 @@ def peer_notes(c: Corpus, order: list[Named], generic: int, existing: list[dict[
         notes.append("No broker report was read: add some to see which companies analysts name.")
     by_key = {h.company.key: h for h in order}
     for p in existing:
-        if pm.stored_tier(p) != "pack":
+        if pm.stored_tier(p) not in pm.UNNAMED_TIERS:
             continue
         who = str(p.get("ticker") or p.get("name") or "")
         if _peer_key(p) in by_key:
@@ -450,7 +463,7 @@ def suggest_peers(
     existing = [p for p in existing or [] if isinstance(p, dict)]
     own = {t.upper() for t in c.tickers}
     have_keys = {t.upper() for t in have} | {_peer_key(p) for p in existing}
-    pack_only = {_peer_key(p) for p in existing if pm.stored_tier(p) == "pack"}
+    pack_only = {_peer_key(p) for p in existing if pm.stored_tier(p) in pm.UNNAMED_TIERS}
     book = pm.book_for(client)
     hits: dict[str, Named] = {}
     if book is not None:
@@ -475,6 +488,20 @@ def suggest_peers(
             scanned[comp.key] = e
     order = pm.ranked(hits)
     out: list[Proposal] = []
+    set_aside: list[str] = []  # peers kept as context only, with the reason
+    unread: list[str] = []  # peers whose SEC record could not be read: listing not checked
+
+    def quality(ticker: str, name: str, cik: str) -> dict[str, Any]:
+        """The peer-quality fields for a proposed peer (erw.services.peer_quality). Size is checked on the
+        page and in Stage 5, once both companies' figures are loaded."""
+        if not ticker:
+            return {}
+        prof = pq.profile(client, cik) if cik else None
+        if prof is None:
+            unread.append(ticker)
+        got = pq.assess({"ticker": ticker, "name": name}, prof)
+        return {"context_only": True, "context_reason": got["reason"]} if got["context_only"] else {}
+
     for h in order:
         key = h.company.key
         if (key in have_keys and key not in pack_only) or len(out) >= MAX_PEERS:
@@ -498,7 +525,10 @@ def suggest_peers(
             relation=h.relation,
             listed=bool(h.company.ticker),
             priority=len(out) + 1,
+            **quality(h.company.ticker, h.company.name, h.company.cik),
         )
+        if peer.context_only:
+            set_aside.append(f"{peer.ticker or peer.name} ({peer.context_reason})")
         filing = any(s.source_type == "10-K" for s in sources)
         claim = ClaimType.REPORTED_FACT if filing else doc_claim_for(sources)
         confidence = {
@@ -511,6 +541,46 @@ def suggest_peers(
     listed |= {_peer_key(p) for p in existing if pm.usable_for_multiples(p)}
     need = max(pm.MIN_LISTED - len(listed), 0)
     generic = 0
+    # the company's own sub-industry (industry library peer_groups): after every named competitor, before
+    # the industry's generic list. Proposed only when SEC's company list confirms each ticker is listed.
+    group = lib.match_peer_group(pack.pack_id, c.parts.get("business", "")[:GROUP_TEXT], own)
+    sub = 0
+    if group and need and not isinstance(book, pm.TickerBook):
+        if notes is not None:
+            notes.append(
+                f"Sub-industry peers ({group['label']}) are not proposed: SEC's list of listed companies "
+                "could not be read, so the library's tickers could not be confirmed."
+            )
+    elif group and need and isinstance(book, pm.TickerBook):
+        for t in (str(x).upper() for x in group.get("tickers") or []):
+            if sub >= need or len(out) >= MAX_PEERS:
+                break
+            if t in have_keys or t in own or t in listed:
+                continue
+            known = book.by_ticker.get(t)
+            if known is None:
+                continue  # no longer on SEC's list (acquired, delisted, renamed): not proposed
+            q = quality(t, known.name, known.cik)
+            if q:
+                set_aside.append(f"{t} ({q['context_reason']})")
+                continue  # a library name that fails the filter is not worth proposing at all
+            listed.add(t)
+            sub += 1
+            peer = Peer(
+                ticker=t,
+                name=known.name,
+                cik=known.cik,
+                origin="suggested",
+                reason=f"Same sub-industry ({group['label']}) in the industry library. {group_why(group)} "
+                "No source read names it (not management, not an analyst report), so it ranks after the "
+                "named competitors and before the industry's generic list; check it fits.",
+                sources=[pack_source(pack, f"Sub-industry peer group: {group['label']}")],
+                tier="sub_industry",
+                named_by=[f"Industry library: {group['label']}"],
+                priority=len(out) + 1,
+            )
+            out.append(proposal("peers[]", peer, peer.reason, ClaimType.ANALYST_ASSUMPTION, 0.4))
+        need -= sub
     for source in (pack, *more_packs):
         for t in source.sample_peers:
             if generic >= need or len(out) >= MAX_PEERS:
@@ -541,11 +611,39 @@ def suggest_peers(
                 "Suggest from sources again once the list can be read."
             )
         notes += peer_notes(c, order, generic, existing)
+        if group:
+            notes.append(
+                f"Sub-industry: {group['label']}. {group_why(group)} {sub} peer(s) proposed from that group."
+            )
+        elif lib.peer_groups(pack.pack_id):
+            notes.append(
+                "Sub-industry: the 10-K's business description does not clearly place the company in one "
+                f"of the {pack.name} groups in the industry library, so no sub-industry peers are proposed."
+            )
+        if set_aside:
+            notes.append(
+                "Context only (kept as named competitors, not used for valuation multiples): "
+                + "; ".join(dict.fromkeys(set_aside))
+                + "."
+            )
+        if unread:
+            notes.append(
+                "Listing not checked for "
+                + ", ".join(dict.fromkeys(unread))
+                + ": their SEC records could not be read, so nothing is concluded about them."
+            )
+        proposed = [p.proposed_value for p in out if isinstance(p.proposed_value, dict)]
+        notes += pq.readiness(
+            [*existing, *proposed],
+            needs_regression=bool(lib.valuation_stages(pack.pack_id)),
+            group=group or lib.peer_group_of(pack.pack_id, next(iter(own), ""), listed),
+            own_ticker=next(iter(own), ""),
+        )
         if call_scan is not None:
             from erw.services.competitor_scan import stage2_notes
 
             notes += stage2_notes(call_scan)
-        named = sum(1 for p in out if p.proposed_value.get("tier") != "pack")
+        named = sum(1 for p in out if p.proposed_value.get("tier") not in pm.UNNAMED_TIERS)
         if len(order) > named + sum(1 for h in order if h.company.key in have_keys):
             notes.append(f"The sources name {len(order)} companies; the first {MAX_PEERS} are suggested.")
     return out

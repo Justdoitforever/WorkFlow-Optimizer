@@ -321,6 +321,7 @@ def wacc_proposals(
         if got:
             facts.sic, facts.sic_description = got
     profile = mt.profile_of(facts)
+    dcf_fits = mt.applies(mt.choose(facts).as_dict(), "dcf")
     base = (forecast.get("schedules") or {}).get("base") or {}
 
     if _is_default(inputs, "erp"):
@@ -465,7 +466,12 @@ def wacc_proposals(
         cover_usable = cover is not None and cover > 0 and not net_cash and all_debt > 0
         spreads = m.damodaran_spreads() if cover_usable else None
         rating = md.synthetic_rating(cover, spreads) if spreads and cover_usable else None
-        if all_debt <= 0 and (b_debt is not None or base.get("debt") is not None):
+        if not dcf_fits:
+            ctx.notes.append(
+                "Cost of debt: not proposed. This business is not valued on enterprise cash flow (borrowing "
+                "is its raw material), so no WACC enters its value."
+            )
+        elif all_debt <= 0 and (b_debt is not None or base.get("debt") is not None):
             ctx.notes.append(
                 "Cost of debt: the company has no debt, so the WACC is the cost of equity (all-equity) and "
                 "no cost of debt is proposed."
@@ -540,7 +546,9 @@ def wacc_proposals(
             )
 
     if _is_default(inputs, "target_debt_weight") and ind and ind.get("de") is not None and betas:
-        if all_debt <= 0 or net_cash:
+        if not dcf_fits:
+            pass  # no WACC enters this business's value: nothing to say about its capital structure
+        elif all_debt <= 0 or net_cash:
             # the industry's average leverage is not this company's: its own (market) weights stand
             ctx.notes.append(
                 "Target capital structure: not proposed from the industry average, because the company "
@@ -758,11 +766,58 @@ def peer_proposals(
         )
     if not tickers or fetch_peer is None:
         return []
+    from erw.services import peer_quality as pq
+
+    base = ((ctx.input.inherited.get(StageId.FORECAST.key) or {}).get("schedules") or {}).get("base") or {}
+    own = {"revenue": val._num(base.get("revenue"))}
+    stage2 = {str(p.get("ticker") or "").upper(): p for p in peers}
+
+    def marked(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The rows with the peer-quality verdict: context only as Stage 2 marked it, or for a size outside
+        the band of the company's own revenue (unless the analyst put the peer back in Stage 2)."""
+        out = []
+        for r in rows:
+            p = stage2.get(str(r.get("ticker") or "").upper()) or {}
+            r = {k: v for k, v in r.items() if k not in ("context_only", "context_reason")}
+            why = str(p.get("context_reason") or "") if pq.flagged(p) else ""
+            if not why and not p.get("quality_override"):
+                why = pq.size_reason(val._num(r.get("revenue")), own["revenue"]) or ""
+            if why:
+                r["context_only"], r["context_reason"] = True, why
+            out.append(r)
+        return out
+
+    def say(rows: list[dict[str, Any]]) -> None:
+        aside = [f"{r['ticker']} ({r['context_reason']})" for r in rows if r.get("context_only")]
+        if aside:
+            ctx.notes.append(
+                "Context only (shown in the comps table, left out of every median, regression and "
+                "mature-peer margin): " + "; ".join(aside) + ". Put one back with Use in comps in Stage 2."
+            )
+        if own["revenue"] is None:
+            ctx.notes.append(
+                "Peer size was not checked: the Stage 4 forecast gives no base-year revenue to compare with."
+            )
+
     current = inputs.get("peer_set") or []
     have = {str(p.get("ticker")).upper(): p.get("fy_end") for p in current}
     # rows saved before trailing multiples existed have no "priced" mark: fetch them once more
     if set(have) == set(tickers) and all(have.values()) and all("priced" in p for p in current):
-        return []
+        again = marked(current)
+        if again == current:
+            return []
+        say(again)
+        return [
+            Proposal(
+                agent_id=ValuationAgent.agent_id,
+                target_path="inputs.peer_set",
+                proposed_value=again,
+                rationale="The peer rows with the peer-quality check applied: a peer that is not a "
+                "US-listed operating company of a comparable size is kept as context only.",
+                confidence=0.85,
+                claim_type=ClaimType.ANALYST_JUDGMENT,
+            )
+        ]
     rows, missing = [], []
     for t in tickers:
         f = fetch_peer(t)
@@ -774,6 +829,8 @@ def peer_proposals(
         ctx.notes.append(f"Peers without SEC annual data (foreign filers or private): {', '.join(missing)}.")
     if not rows:
         return []
+    rows = marked(rows)
+    say(rows)
     return [
         Proposal(
             agent_id=ValuationAgent.agent_id,
@@ -1015,6 +1072,7 @@ def _history_years(ctx: AgentContext) -> list[dict[str, Any]]:
                 if cfo is not None and capex is not None
                 else None,
                 "eps": t.flow("eps_diluted", e),
+                "net_income": t.flow("net_income", e),
                 "shares": t.flow("diluted_shares", e),
                 "equity": t.stock("equity", e),
                 "debt": t.stock("debt", e),
@@ -1023,6 +1081,64 @@ def _history_years(ctx: AgentContext) -> list[dict[str, Any]]:
             }
         )
     return rows
+
+
+FORWARD_FACTOR_RANGE = (0.2, 1.5)  # outside this a forward / trailing ratio is a data problem, not growth
+
+
+def forward_factor(
+    method: str,
+    years: list[dict[str, Any]],
+    inputs: dict[str, Any],
+    forward_now: Any,
+    shares_now: float | None,
+) -> tuple[float | None, str]:
+    """(forward multiple today / trailing multiple today for the company itself, how it was measured), to
+    restate a trailing multiple on the forward figure the target is built on. Both sides use today's price,
+    today's share count and the Stage 5 bridge, so a stock split does not enter. (None, why) when either
+    side is missing or the ratio is implausible: a trailing multiple is then not applied to a forward
+    figure at all."""
+    from erw.engine import target as tg
+
+    price = val._num(inputs.get("share_price"))
+    fwd = val._num(forward_now)
+    last = next((y for y in reversed(years) if y.get("end")), None)
+    if not price or not shares_now or not fwd or fwd <= 0 or last is None:
+        return None, "the company's own forward and trailing multiples today could not both be measured"
+    key, on_ev = {**cp_metric(), "pe": ("net_income", False), "p_b": ("equity", False)}.get(
+        method, ("", False)
+    )
+    fig = val._num(last.get(key)) if key else None
+    if not fig or fig <= 0:
+        return None, f"the company's latest reported {key.replace('_', ' ') or 'figure'} is not positive"
+    value = price * shares_now + (tg.bridge_net_debt(inputs) if on_ev else 0.0)
+    trailing = value / fig
+    factor = fwd / trailing if trailing > 0 else None
+    if factor is None or not (FORWARD_FACTOR_RANGE[0] <= factor <= FORWARD_FACTOR_RANGE[1]):
+        return (
+            None,
+            "the company's forward and trailing figures are too far apart to restate one on the other",
+        )
+    return factor, (
+        f"restated on the forward figure the target uses, with the company's own ratio today "
+        f"({trailing:.1f}x trailing, {fwd:.1f}x forward: x{factor:.2f})"
+    )
+
+
+def cp_metric() -> dict[str, tuple[str, bool]]:
+    from erw.engine import comps as cp
+
+    return dict(cp.OWN_HISTORY_METRIC)
+
+
+TRAILING_NAME = {
+    "pe": "P/E",
+    "p_b": "P/B",
+    "ev_sales": "EV/revenue",
+    "ev_ebitda": "EV/EBITDA",
+    "ev_ebit": "EV/EBIT",
+    "ev_fcf": "EV/FCF",
+}
 
 
 def starting_multiple(
@@ -1103,6 +1219,14 @@ def starting_multiple(
             passed,
         )
     passed.append(f"brokers: no target {name} multiple readable in the uploaded notes")
+    # the two sources left are trailing multiples; the target is built on a forward figure, so each is
+    # restated with the company's own forward / trailing ratio today, or not used
+    f_base = ((ctx.input.inherited.get(StageId.FORECAST.key) or {}).get("schedules") or {}).get("base") or {}
+    now_shares = val._num((inputs.get("bridge") or {}).get("diluted_shares")) or val._num(
+        f_base.get("diluted_shares")
+    )
+    years = _history_years(ctx)
+    factor, factor_how = forward_factor(method, years, inputs, pt.get("current_multiple"), now_shares)
     if method not in cp.OWN_HISTORY_METRIC:
         passed.append(f"own history: no reported figure to measure {name} on")
     elif price_history is None:
@@ -1122,28 +1246,25 @@ def starting_multiple(
                 else "own history: the brief names no ticker"
             )
         else:
-            base = ((ctx.input.inherited.get(StageId.FORECAST.key) or {}).get("schedules") or {}).get(
-                "base"
-            ) or {}
-            now_shares = val._num((inputs.get("bridge") or {}).get("diluted_shares")) or val._num(
-                base.get("diluted_shares")
-            )
-            own = cp.own_history_multiple(
-                method, h["points"], _history_years(ctx), str(h.get("source") or ""), now_shares
-            )
-            if own.get("median"):
+            own = cp.own_history_multiple(method, h["points"], years, str(h.get("source") or ""), now_shares)
+            if own.get("median") and factor:
                 return (
-                    float(own["median"]),
+                    float(own["median"]) * factor,
                     {
                         "kind": "own_history",
-                        "text": f"the median trailing {name} the company's own shares have traded at "
+                        "text": f"the median trailing {TRAILING_NAME.get(method, name)} the company's own "
+                        "shares have traded at "
                         f"({own['median']:.1f}x; middle half {own['low']:.1f}x to {own['high']:.1f}x; "
-                        f"{own['last']:.1f}x now): {own['source']}. A trailing multiple, applied here to "
-                        "a forward figure",
+                        f"{own['last']:.1f}x now), {factor_how}: {own['source']}",
                     },
                     passed,
                 )
-            passed.append(f"own history: {str(own.get('unavailable') or '').rstrip('.')}")
+            passed.append(
+                f"own history: a trailing median of {own['median']:.1f}x, not applied to a forward figure "
+                f"because {factor_how}"
+                if own.get("median")
+                else f"own history: {str(own.get('unavailable') or '').rstrip('.')}"
+            )
     tr = cp.trailing_peer_multiple(method, inputs.get("peer_set"))
     if not tr.get("median") and pm.get("basis") == "trailing":
         if val._num(pm.get("median")) and int(val._num(pm.get("n")) or 0) >= val.MIN_PEERS_FOR_MEDIAN:
@@ -1151,16 +1272,22 @@ def starting_multiple(
                 "median": pm["median"],
                 "source": f"median trailing multiple of {int(pm['n'])} peers ({pm.get('source') or 'comps'})",
             }
-    if tr.get("median"):
+    if tr.get("median") and factor:
         return (
-            float(tr["median"]),
+            float(tr["median"]) * factor,
             {
                 "kind": "peer_trailing",
-                "text": f"the {tr['source']}. A trailing multiple, applied here to a forward figure",
+                "text": f"the {tr['source']}: {float(tr['median']):.1f}x trailing, {factor_how}, which "
+                "assumes the peers' results grow as the company's do",
             },
             passed,
         )
-    passed.append(f"trailing peer multiples: {str(tr.get('unavailable') or 'none').rstrip('.')}")
+    passed.append(
+        f"trailing peer multiples: a median of {float(tr['median']):.1f}x, not applied to a forward figure "
+        f"because {factor_how}"
+        if tr.get("median")
+        else f"trailing peer multiples: {str(tr.get('unavailable') or 'none').rstrip('.')}"
+    )
     imp = pt.get("dcf_implied_multiple")
     if mt.applies(choice, "dcf") and isinstance(imp, int | float) and imp > 0:
         return (

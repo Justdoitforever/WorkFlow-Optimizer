@@ -738,7 +738,10 @@ def collect(
     return hits
 
 
-TIER_ORDER = {"management": 0, "analyst": 1, "document": 2, "pack": 3}
+# sub_industry: the industry library's peer group for the company's own sub-industry (no source names
+# it); pack: the industry's generic starter list
+TIER_ORDER = {"management": 0, "analyst": 1, "document": 2, "sub_industry": 3, "pack": 4}
+UNNAMED_TIERS = ("sub_industry", "pack")  # proposed from the library, not named by any source read
 
 
 def ranked(hits: dict[str, Named]) -> list[Named]:
