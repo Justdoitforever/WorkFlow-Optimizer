@@ -83,6 +83,14 @@ class HistoryAgent:
                 "filled in from another source; run the agent again when EDGAR answers."
             )
             return []
+        before = companyfacts.get("predecessor")
+        if before:
+            ctx.notes.append(
+                f"The company became a new SEC registrant on {before['until']}. Figures filed before that "
+                f"come from its predecessor, {before['name']} (CIK {before['cik']}): {before['evidence']}."
+            )
+        elif companyfacts.get("registrant_note"):
+            ctx.notes.append(str(companyfacts["registrant_note"]))
         every = list((ctx.current_payload or {}).get("facts", []))
         # figures read from an earnings release stand only until the 10-Q or 10-K is filed: the filed
         # figure is proposed over them (the later fact wins a cell), and differences are flagged below
@@ -144,7 +152,15 @@ class HistoryAgent:
         proposals += self._company_proposals(ctx, client, cik, companyfacts, current, layout_skipped)
         proposals += _superseded(self.agent_id, every, proposals)
         proposals += self._gap_proposals(ctx, companyfacts, current, proposals, layout_skipped)
+        note = str(companyfacts.get("registrant_note") or "")
+        if "history is incomplete" in note:  # known to be a new registrant; not merely unchecked
+            proposals.append(_registrant_flag(self.agent_id, note, cik))
         checks = balance_check(facts, companyfacts=companyfacts)
+        if not checks:
+            ctx.notes.append(
+                "The balance sheet was not checked (assets = liabilities + equity): the filings give no date "
+                "with total assets, equity, and total liabilities or the subtotals that make them up."
+            )
         if checks:
             ties = all(ok for _, ok, _ in checks)
             proposals.append(
@@ -344,6 +360,25 @@ class HistoryAgent:
                 _row_evidence([r for r in rows if str(r.get("line_label") or r.get("line_item")) in labels]),
             )
         return out
+
+
+def _registrant_flag(agent_id: str, note: str, cik: str) -> Proposal:
+    """A high flag when the company is a new registrant whose earlier filings could not be found: a history
+    that starts with the new CIK would pass for the whole one."""
+    return Proposal(
+        agent_id=agent_id,
+        target_path="flags[]",
+        proposed_value={
+            "title": "The history is incomplete: filings before a change of SEC registrant were not found",
+            "severity": "high",
+            "status": "open",
+            "source": "SEC EDGAR filing list",
+        },
+        rationale=note,
+        evidence=[Evidence(source_type="sec", ref=cik, locator="submissions")],
+        claim_type=ClaimType.REPORTED_FACT,
+        confidence=0.9,
+    )
 
 
 def _share_basis_proposals(

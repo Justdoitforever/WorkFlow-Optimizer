@@ -39,6 +39,7 @@ from app.components import (
     trace_panel,
 )
 from app.components.stage_panel import pid
+from app.services import workflow
 from erw.domain.models import StageId
 from erw.engine import bank_model, case_edits, model3
 from erw.engine import consensus as cons
@@ -53,6 +54,7 @@ from erw.engine.forecast import (
     settings_of,
     with_years,
 )
+from erw.engine.history import base_gap, history_table
 
 STAGE = StageId.FORECAST
 P = "fc"
@@ -926,8 +928,18 @@ def _rates(payload: dict[str, Any]) -> Any:
 TABS = ("is", "bs", "cf", "sched", "ng", "hist")
 
 
-def render(payload: dict[str, Any], case: str) -> tuple[list[Any], Any, Any]:
-    """(tab contents in TABS order, check strip, note above the tabs)."""
+def no_model_reason(run_id: str | None) -> str:
+    """Why the agent can build no forecast from the approved Stage 3 facts ("" when it can, or when Stage 3
+    is not approved yet)."""
+    if not run_id:
+        return ""
+    history = workflow().approved(run_id, StageId.HISTORY)
+    return base_gap(history_table((history.payload or {}).get("facts") or [])) if history else ""
+
+
+def render(payload: dict[str, Any], case: str, why: str = "") -> tuple[list[Any], Any, Any]:
+    """(tab contents in TABS order, check strip, note above the tabs). ``why``: the reason there is no base
+    year, when there is one to give (:func:`no_model_reason`)."""
     statements = payload.get("statements") or {}
     st = statements.get(case)
     base = (payload.get("schedules") or {}).get("base") or {}
@@ -936,9 +948,10 @@ def render(payload: dict[str, Any], case: str) -> tuple[list[Any], Any, Any]:
         empty = html.Div(
             [
                 html.I(className="bi bi-calculator"),
-                html.H5("No model yet"),
+                html.H5("No forecast can be built yet" if why else "No model yet"),
                 html.Div(
-                    "Press Run agent: it proposes the base year, history and default cases from Stage 3."
+                    why
+                    or "Press Run agent: it proposes the base year, history and default cases from Stage 3."
                 ),
             ],
             className="erw-empty",
@@ -1658,9 +1671,12 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
         State(f"{P}-grid", "data"),
         State(f"{P}-rows-sent", "data"),
         State(f"{P}-scope", "value"),
+        State("research-run", "value"),
         prevent_initial_call=True,
     )
-    def _sync(payload_text, case, _ts, sliders, boxes, years, min_cash, basis, grid, sent, scope):  # type: ignore[no-untyped-def]
+    def _sync(  # type: ignore[no-untyped-def]
+        payload_text, case, _ts, sliders, boxes, years, min_cash, basis, grid, sent, scope, run_id
+    ):
         payload = _load(payload_text)
         case = case or "base"
         trig = ctx.triggered_id
@@ -1683,7 +1699,8 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             else no_update
         )
         rows, cols = grid_rows(fresh, case)
-        panes, checks, note = render(fresh, case)
+        why = "" if (fresh.get("schedules") or {}).get("base") else no_model_reason(run_id)
+        panes, checks, note = render(fresh, case, why)
         sl, bx, hints = input_values(fresh, case)
         props = slider_props(fresh, case)
         settings = settings_of(fresh)

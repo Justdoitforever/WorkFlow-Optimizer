@@ -131,5 +131,8 @@ class HistoryStage(StageSpec):
                 f"{len(unexplained)} adjusted value(s) without a reason: {', '.join(unexplained[:3])}"
             )
         if model.facts and not model.statements_tie:
-            issues.append("statements do not tie")
+            issues.append(
+                "statements do not tie, or no balance sheet date could be checked (assets = liabilities + "
+                "equity): see the statements_tie suggestion and the agent's notes"
+            )
         return issues

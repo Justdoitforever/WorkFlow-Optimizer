@@ -23,7 +23,7 @@ from erw.agents.base import AgentContext, register
 from erw.domain.models import ClaimType, Evidence, Proposal, StageId
 from erw.engine import bank_model, latest, model3, quarters, saas_model, shocks
 from erw.engine.forecast import CASES, DRIVERS, LATEST_DRIVERS, default_cases, required_drivers
-from erw.engine.history import HistoryTable, base_rates, base_year, history_table
+from erw.engine.history import HistoryTable, base_gap, base_rates, base_year, history_table
 from erw.ingest import share_splits
 
 
@@ -289,6 +289,7 @@ class ForecastAgent:
         table = history_table(history.get("facts", []))
         base = base_year(table)
         if base is None:
+            ctx.notes.append("No forecast was built. " + base_gap(table))
             return []
         rates = base_rates(table)
         current = ctx.current_payload or {}
@@ -301,6 +302,11 @@ class ForecastAgent:
             ctx.notes.append(split_note)
         capital = self._template(ctx, table, history, base, rates)
         self._latest(ctx, table, history, base, rates)
+        from erw.ingest import industry_library
+
+        rule = industry_library.current_year_rule(_pack_id(ctx))
+        if rule:
+            base["current_year_rule"] = rule  # read when the current year is set from reported quarters
         # growth that includes a deal (erw.ingest.acquisitions): organic growth is the starting point where
         # the filings give it; where they don't, growth stays as reported and the note says a deal is in it
         from erw.engine import history as history_engine

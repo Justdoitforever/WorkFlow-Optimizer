@@ -461,11 +461,22 @@ def model_checks(
     return ok
 
 
-def flag_outliers(assumptions: list[dict[str, Any]], rates: dict[str, Any]) -> list[dict[str, Any]]:
+def flag_outliers(
+    assumptions: list[dict[str, Any]], rates: dict[str, Any], base: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
+    """Rows with ``is_outlier`` set where a value lies far outside the company's history. Total revenue
+    growth is not flagged in a case whose segments drive revenue: the model does not read it there."""
+    unused = {
+        c
+        for c, drivers in _drivers_by_case(assumptions).items()
+        if model3.segments_active(base or {}, drivers)
+    }
     out = []
     for a in assumptions:
         a = dict(a)
         hist = rates.get(a["driver"])
+        if a["driver"] == "revenue_growth" and a.get("case", "base") in unused:
+            hist = None
         kind = DRIVERS.get(a["driver"], ("", "rate"))[1]
         if hist and kind in TOLERANCE:
             low = min(hist["min"], TERMINAL_GROWTH) if kind == "growth" else hist["min"]  # fading is normal
@@ -520,7 +531,7 @@ def recalc(payload: dict[str, Any]) -> dict[str, Any]:
         out["statements"], out["model_checks"] = {}, {}
         return out
     rates = schedules.get("base_rates") or {}
-    assumptions = flag_outliers(list(out.get("assumptions") or []), rates)
+    assumptions = flag_outliers(list(out.get("assumptions") or []), rates, base)
     by_case = _drivers_by_case(assumptions)
     estimates = driver_tree.current_estimates(out, list(by_case))
     if own_build and saas_model.is_saas(base):  # the year to date, as the driver trees set it for the others

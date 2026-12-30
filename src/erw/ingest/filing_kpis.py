@@ -65,9 +65,12 @@ WE_USE = re.compile(
     re.I,
 )
 # a table row as the filing's text has it: the label glued to the first figure ("Paid memberships81,000 76,200")  # noqa: E501
+# Each figure is an atomic group, (?>...): without it "9,055" can also be read as "9", "0", "55" and so on,
+# and a wide row with a dash in it took the matcher minutes (longer with every digit). Decimals glued to
+# the next column ("463.4474.9") are one group.
 TABLE_ROW = re.compile(
     r"^(?P<label>[A-Za-z][A-Za-z0-9 &/,'’.()-]{2,70}?)\s*"
-    r"(?P<nums>(?:[($]{0,2}\s?\d[\d,]*(?:\.\d+)?\s?\)?(?:\s?%%?|x|bps)?\s*){1,10})$"
+    r"(?P<nums>(?>[($]{0,2}\s?\d[\d,]*(?:\.\d{2}[\d,]*)*(?:\.\d+)?\s?\)?(?:\s?%%?|x|bps)?\s*){1,10})$"
 )
 LIST_STOP = re.compile(
     r",?\s+(?:which|that|as (?:defined|described|discussed|we)|defined as|calculated|because|since|"

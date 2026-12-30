@@ -1468,6 +1468,11 @@ def release(payload: dict[str, Any], drivers: list[str]) -> dict[str, Any]:
 
 
 CURRENT_METHOD = "Current year from reported quarters"  # method prefix of rows calibrated to year-to-date
+# schedules.driver_trees._compiled._before: {"case|driver": first-year value a stored row had before the
+# current-year change was added}. The builds are rebuilt from their own path on every recalculation, so the
+# change must be shared again from the same starting point; sharing it from the calibrated row moved the
+# split between stored rows and builds a little each time (statements never matched the assumptions).
+BEFORE = "_before"
 CURRENT_RELEASED = "Set by the current-year estimate earlier (now off): edit here"
 
 
@@ -1638,6 +1643,8 @@ def compile_into(payload: dict[str, Any]) -> dict[str, Any]:
     index = {(a.get("case", "base"), a["driver"]): i for i, a in enumerate(assumptions)}
     record: dict[str, dict[str, Any]] = copy.deepcopy((sched.get("driver_trees") or {}).get(COMPILED) or {})
 
+    before: dict[str, Any] = record.setdefault(BEFORE, {}) if currents else {}
+
     written: set[tuple[str, str]] = set()
 
     def put(case: str, driver: str, values: dict[str, float], method: str, why: str) -> None:
@@ -1675,6 +1682,8 @@ def compile_into(payload: dict[str, Any]) -> dict[str, Any]:
     # the base case first: the other cases glide by the base's current-year change (calibration.glide), so
     # they keep their distance from it after the current year
     base_delta: dict[str, float] = {}
+    rule = base.get("current_year_rule") or {}  # industry library: price-set revenue does not trend
+    step_only = rule.get("later_years") == "default_path"
     for case in sorted(cases, key=lambda c: c != "base"):
         cur = currents.get(case)
         results: dict[str, Result] = {}
@@ -1742,6 +1751,15 @@ def compile_into(payload: dict[str, Any]) -> dict[str, Any]:
                     }
             if all(_f(vals.get(d, {}).get(p1)) is not None for d in drivers) and rev0:
                 fixed = {d for d in drivers if hand_edited(payload, case, d)}
+                for d in drivers:
+                    if d in rows or d in fixed:
+                        continue
+                    stored = str(assumptions[index[(case, d)]].get("method") or "")
+                    start = _f(before.get(f"{case}|{d}"))
+                    if stored.startswith(CURRENT_METHOD) and start is not None:
+                        vals[d][p1] = start
+                    elif not stored.startswith(CURRENT_METHOD):
+                        before[f"{case}|{d}"] = vals[d][p1]
                 if use_segs:
                     seg_tot0 = sum(seg_rev0.values())
                     want = target_total * seg_tot0 / rev0  # the unallocated rest grows with the segments
@@ -1762,15 +1780,19 @@ def compile_into(payload: dict[str, Any]) -> dict[str, Any]:
                     # the path they had, by the last forecast year. A tree's path is rebuilt on every
                     # recalculation, so it glides every time; a stored row glides once, when it is first
                     # calibrated (after that its later years may be the analyst's, and are left alone).
-                    gl = base_delta.get(d, delta)
+                    gl = 0.0 if step_only else base_delta.get(d, delta)
+                    later = (
+                        f"Later years keep the build's own path from that level: {rule.get('why')}."
+                        if step_only
+                        else f"Later years glide from that level back to the build's path by {periods[-1]}."
+                    )
                     if d in rows:
                         g, method, why = rows[d]
                         v = calibration.glide(v, periods, gl)
                         rows[d] = (
                             v,
                             f"{method}; {p1} from reported quarters",
-                            f"{why} {cal_note}. Later years glide from that level back to the build's "
-                            f"path by {periods[-1]}.",
+                            f"{why} {cal_note}. {later}",
                         )
                         continue
                     was = str(assumptions[index[(case, d)]].get("method") or "")

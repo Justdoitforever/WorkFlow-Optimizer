@@ -100,7 +100,9 @@ class ForecastStage(StageSpec):
 
     checks = (
         RuleCheck("The base year is on the history's share basis", ("share basis",)),
-        RuleCheck("The model has a base year and is recalculated", ("no base year", "out of date")),
+        RuleCheck(
+            "The model has a base year and is recalculated", ("no base year", "no forecast", "out of date")
+        ),
         RuleCheck("Model checks pass in every year", ("check failed",)),
         RuleCheck("Every outlier assumption has a justification", ("outlier assumption",)),
         RuleCheck("Case weights sum to 100%", ("case weights",)),
@@ -129,6 +131,9 @@ class ForecastStage(StageSpec):
                 assumptions = [Assumption.model_validate(a) for a in fresh["assumptions"]]
         else:
             issues += [f"check failed: {name}" for name, ok in model.model_checks.items() if not ok]
+            if not model.statements:
+                # nothing failed because there was nothing to check: Stage 5 then had nothing to value
+                issues.append("no forecast: the stage has no assumptions and no statements")
         issues += [
             f"outlier assumption '{a.driver}' ({a.case}) needs a justification"
             for a in assumptions

@@ -117,6 +117,17 @@ def terminal_value(module_id: str | None, profile: str = "") -> dict[str, Any]:
     return {}
 
 
+def current_year_rule(module_id: str | None) -> dict[str, Any]:
+    """What this year's growth says about the later years, when the first forecast year is set from
+    reported quarters: a module's ``current_year_growth`` rule ({later_years: "default_path", why}) keeps
+    the change a step in the level (revenue set by a commodity price or a fare or freight cycle); {} lets
+    it fade over the forecast (every other company)."""
+    for m in _raw().get("modules") or []:
+        if module_id and m.get("id") == module_id and isinstance(m.get("current_year_growth"), dict):
+            return {**m["current_year_growth"], "module": module_id}
+    return {}
+
+
 def peer_groups(module_id: str | None) -> list[dict[str, Any]]:
     """The module's sub-industry peer groups: ``[{id, label, words, tickers}]`` ([] for the generic module
     or an unknown one)."""

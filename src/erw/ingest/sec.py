@@ -23,7 +23,10 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from erw.ingest.successor import Predecessor
 
 SEARCH_URL = "https://efts.sec.gov/LATEST/search-index?keysTyped={q}"
 SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik}.json"
@@ -45,8 +48,14 @@ def pad_cik(cik: str | int) -> str:
     return digits.zfill(10)
 
 
+# accession -> the CIK it is filed under, for filings of a predecessor registrant (erw.ingest.successor):
+# EDGAR serves a filing's documents only under a CIK that filed it
+_FILED_BY: dict[str, str] = {}
+
+
 def filing_url(cik: str | int, accession: str, document: str = "") -> str:
-    parts = dict(cik_int=int(pad_cik(cik)), accn_nodash=accession.replace("-", ""), doc=document)
+    filer = _FILED_BY.get(accession) or pad_cik(cik)
+    parts = dict(cik_int=int(filer), accn_nodash=accession.replace("-", ""), doc=document)
     return (ARCHIVE_URL if document else FILING_INDEX_URL).format(**parts)
 
 
@@ -82,6 +91,7 @@ class SecClient:
     sleep: Callable[[float], None] = time.sleep
     _last_call: float = field(default=float("-inf"), init=False, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+    _predecessors: dict[str, Predecessor] = field(default_factory=dict, init=False, repr=False)
 
     # ------------------------------------------------------------------ transport
     def fetch_raw(self, url: str) -> bytes:
@@ -141,17 +151,78 @@ class SecClient:
         best = listed or matches
         return best[0] if best else None
 
-    def submissions(self, cik: str | int, max_age_s: float = 6 * 3600) -> dict[str, Any]:
-        """Company profile and recent filings. ``max_age_s``: how old a cached copy may be (a check for
-        new filings asks for a fresh one)."""
+    def get_text(self, url: str, cache_key: str) -> str:
+        """One EDGAR page as text. Filed pages never change, so they are cached for good."""
+        path = self.cache_dir / "sec" / f"{cache_key}.html"
+        if path.is_file():
+            return path.read_text(encoding="utf-8")
+        text = self.fetch_raw(url).decode("utf-8", errors="replace")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return text
+
+    def own_submissions(self, cik: str | int, max_age_s: float = 6 * 3600) -> dict[str, Any]:
+        """Profile and recent filings of this one CIK, without a predecessor registrant's."""
         c = pad_cik(cik)
         result: dict[str, Any] = self.get_json(SUBMISSIONS_URL.format(cik=c), f"submissions_{c}", max_age_s)
         return result
 
-    def companyfacts(self, cik: str | int) -> dict[str, Any]:
+    def own_companyfacts(self, cik: str | int) -> dict[str, Any]:
+        """Company facts of this one CIK, without a predecessor registrant's."""
         c = pad_cik(cik)
         result: dict[str, Any] = self.get_json(COMPANYFACTS_URL.format(cik=c), f"companyfacts_{c}", 12 * 3600)
         return result
+
+    def _succession(self, cik: str, sub: dict[str, Any]) -> tuple[Predecessor | None, str]:
+        from erw.ingest import successor
+
+        if successor.event(sub) is None:
+            return None, ""
+        if cik not in self._predecessors:
+            found, note = successor.find(self, cik, sub)
+            if found is None:
+                return None, note  # not kept: EDGAR may answer next time
+            self._predecessors[cik] = found
+        return self._predecessors[cik], ""
+
+    def submissions(self, cik: str | int, max_age_s: float = 6 * 3600) -> dict[str, Any]:
+        """Company profile and recent filings. ``max_age_s``: how old a cached copy may be (a check for
+        new filings asks for a fresh one). A company that became a new registrant (holding company,
+        redomiciliation) comes with its predecessor's filings; ``registrant_note`` says so when they could
+        not be found (:mod:`erw.ingest.successor`)."""
+        from erw.ingest import successor
+
+        c = pad_cik(cik)
+        sub = self.own_submissions(c, max_age_s)
+        before, note = self._succession(c, sub)
+        if before is None:
+            return {**sub, "registrant_note": note} if note else sub
+        old = self.own_submissions(before.cik)
+        merged = successor.merge_submissions(sub, old, before)
+        own = set(sub["filings"]["recent"]["accessionNumber"])
+        _FILED_BY.update(
+            {a: before.cik for a in merged["filings"]["recent"]["accessionNumber"] if a not in own}
+        )
+        return merged
+
+    def companyfacts(self, cik: str | int) -> dict[str, Any]:
+        """Every XBRL fact the company filed, a predecessor registrant's included (see
+        :meth:`submissions`)."""
+        from erw.ingest import successor
+
+        c = pad_cik(cik)
+        facts = self.own_companyfacts(c)
+        if not successor.maybe_new(facts):
+            return facts
+        try:
+            sub = self.submissions(c)
+        except SecError as exc:
+            return {**facts, "registrant_note": successor.UNCHECKED.format(why=exc)}
+        before = self._predecessors.get(c)
+        if before is None:
+            note = sub.get("registrant_note")
+            return {**facts, "registrant_note": note} if note else facts
+        return successor.merge_facts(facts, self.own_companyfacts(before.cik), before)
 
 
 def default_client() -> SecClient:

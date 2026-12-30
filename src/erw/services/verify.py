@@ -93,11 +93,19 @@ def fact_rows(value: Any) -> list[dict[str, Any]]:
 
 
 def cik_of(rows: list[dict[str, Any]]) -> str | None:
+    """The CIK the rows' filings are under. After a change of registrant (:mod:`erw.ingest.successor`) the
+    older filings are under the predecessor's: the latest filing names the company as it is now, whose
+    facts include the predecessor's."""
+    best: tuple[str, str] | None = None
     for r in rows:
-        m = _CIK.search(str(r.get("source") or ""))
+        source = str(r.get("source") or "")
+        m = _CIK.search(source)
         if m:
-            return m.group(1).zfill(10)
-    return None
+            filed = re.search(r"\bfiled (\d{4}-\d\d-\d\d)", source)
+            found = (filed.group(1) if filed else "", m.group(1).zfill(10))
+            if best is None or found[0] > best[0]:
+                best = found
+    return best[1] if best else None
 
 
 def tolerance(value: float, scale: float) -> float:

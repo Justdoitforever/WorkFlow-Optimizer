@@ -121,12 +121,12 @@ def history_table(facts: list[dict[str, Any]]) -> HistoryTable:
             tagged_labels[item] = str(f.get("line_label") or item)
     _fill_from_tagged(t, tagged, tagged_labels)
     _fill_bank_revenue(t)
-    # total debt from its parts when only the parts are reported
-    if "debt" not in t.stocks:
-        parts = [t.stocks.get(k, {}) for k in ("current_debt", "long_term_debt")]
-        dates = set(parts[0]) | set(parts[1])
-        if dates:
-            t.stocks["debt"] = {d: parts[0].get(d, 0.0) + parts[1].get(d, 0.0) for d in dates}
+    # total debt from its parts, at each date where only the parts are reported
+    current, long_term = (t.stocks.get(k, {}) for k in ("current_debt", "long_term_debt"))
+    for end in (set(current) | set(long_term)) - set(t.stocks.get("debt", {})):
+        t.stocks.setdefault("debt", {})[end] = current.get(end, 0.0) + long_term.get(end, 0.0)
+        parts = [x for k in ("current_debt", "long_term_debt") if (x := t.sources.get(f"{k}@{end}"))]
+        t.sources[f"debt@{end}"] = "derived: current portion + long-term debt: " + " + ".join(parts)
     # gross profit = revenue - cost of revenue when the company tags only the cost (e.g. COST)
     gp, cogs = t.flows.setdefault("gross_profit", {}), t.flows.get("cogs", {})
     for end, rev in t.flows.get("revenue", {}).items():
@@ -135,6 +135,7 @@ def history_table(facts: list[dict[str, Any]]) -> HistoryTable:
             t.sources.setdefault(f"gross_profit@{end}", "derived: revenue - cost of revenue")
     if not gp:
         del t.flows["gross_profit"]
+    _derive_operating_income(t)
     t.fy_ends = sorted(t.flows.get("revenue", {}))
     return t
 
@@ -149,6 +150,47 @@ def _fill_bank_revenue(t: HistoryTable) -> None:
         if own is None or (nii[end] > 0 and fees[end] > 0 and own < nii[end]):
             t.flows.setdefault("revenue", {})[end] = nii[end] + fees[end]
             t.sources[f"revenue@{end}"] = "derived: net interest income + noninterest income"
+
+
+FINANCIAL_INTEREST = 0.1  # interest expense above this share of revenue: interest is part of operations
+EBIT_SOURCE = "derived: pre-tax income + interest expense (no operating income line in the filings)"
+
+
+def _derive_operating_income(t: HistoryTable) -> None:
+    """Operating income for a company that prints none (integrated oil, most large pharma): pre-tax income
+    with interest expense added back, the EBIT analysts use for it. It includes other and equity income,
+    as the company's own pre-tax line does. Only when no year has the line, only for years that file both
+    figures, and never for a company whose interest is part of its operations (banks, brokers)."""
+    if t.flows.get("operating_income") or t.flows.get("net_interest_income"):
+        return
+    rev, pre = t.flows.get("revenue", {}), t.flows.get("pretax_income", {})
+    interest = t.flows.get("interest_expense", {})
+    years = [e for e in rev if e in pre and e in interest]
+    if not years or any(interest[e] > FINANCIAL_INTEREST * rev[e] for e in years):
+        return
+    t.flows["operating_income"] = {e: pre[e] + interest[e] for e in years}
+    for e in years:
+        t.sources[f"operating_income@{e}"] = EBIT_SOURCE
+
+
+def base_gap(t: HistoryTable) -> str:
+    """Why :func:`base_year` finds no base year, in words for the analyst ("" when it finds one)."""
+    if base_year(t) is not None:
+        return ""
+    need = (
+        "The forecast starts from the latest full fiscal year, which needs revenue and shareholders' equity"
+    )
+    if not t.fy_ends:
+        return (
+            f"{need}. The approved Stage 3 facts have no revenue for a full fiscal year, only "
+            + ("other lines or shorter periods" if t.flows or t.stocks else "nothing yet")
+            + ". Run the Stage 3 agent, accept the income statement (or import it), approve Stage 3, then "
+            "run this stage again."
+        )
+    return (
+        f"{need}. The approved Stage 3 facts have revenue for {fy_label(t.fy_ends[-1])} but no equity at "
+        f"{t.fy_ends[-1]}. Accept or enter it in Stage 3, approve, then run this stage again."
+    )
 
 
 def _fill_from_tagged(
@@ -667,7 +709,7 @@ def base_year(t: HistoryTable, years: int = 5) -> dict[str, Any] | None:
         base["operating_income"] is None
         and base["gross_profit"] is None
         and ie
-        and ie > 0.1 * base["revenue"]
+        and ie > FINANCIAL_INTEREST * base["revenue"]
     )
     segs = segment_lines(t, end)
     if segs:

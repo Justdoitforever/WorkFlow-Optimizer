@@ -15,6 +15,8 @@ from typing import Any
 
 from erw.ingest.sec import filing_url
 
+LEASED_DEBT = "LongTermDebtAndCapitalLeaseObligations"  # long-term debt with finance leases in the line
+
 # (key, label, candidate concepts, kind, unit)  kind: "flow" = period amount, "stock" = balance at date
 LINE_ITEMS: list[tuple[str, str, list[str], str, str]] = [
     (
@@ -86,10 +88,18 @@ LINE_ITEMS: list[tuple[str, str, list[str], str, str]] = [
         "stock",
         "USD",
     ),
-    ("debt", "Total debt", ["LongTermDebt", "LongTermDebtNoncurrent"], "stock", "USD"),
+    # total debt as filed only; without it, it is the current plus the long-term part (erw.engine.history,
+    # erw.engine.statements): the long-term part alone would leave out what falls due within the year
+    ("debt", "Total debt", ["LongTermDebt"], "stock", "USD"),
     ("inventory", "Inventory", ["InventoryNet"], "stock", "USD"),
     ("receivables", "Accounts receivable", ["AccountsReceivableNetCurrent"], "stock", "USD"),
-    ("payables", "Accounts payable", ["AccountsPayableCurrent"], "stock", "USD"),
+    (
+        "payables",
+        "Accounts payable",
+        ["AccountsPayableCurrent", "AccountsPayableTradeCurrent"],
+        "stock",
+        "USD",
+    ),
     (
         "diluted_shares",
         "Diluted shares (weighted)",
@@ -154,8 +164,21 @@ LINE_ITEMS: list[tuple[str, str, list[str], str, str]] = [
         "USD",
     ),
     ("current_liabilities", "Total current liabilities", ["LiabilitiesCurrent"], "stock", "USD"),
-    ("current_debt", "Current portion of debt", ["LongTermDebtCurrent", "DebtCurrent"], "stock", "USD"),
-    ("long_term_debt", "Long-term debt", ["LongTermDebtNoncurrent"], "stock", "USD"),
+    (
+        "current_debt",
+        "Current portion of debt",
+        # everything due within a year (commercial paper included) before the maturing long-term part alone
+        ["DebtCurrent", "LongTermDebtCurrent", "LongTermDebtAndCapitalLeaseObligationsCurrent"],
+        "stock",
+        "USD",
+    ),
+    (
+        "long_term_debt",
+        "Long-term debt",
+        ["LongTermDebtNoncurrent", LEASED_DEBT],
+        "stock",
+        "USD",
+    ),
 ]
 
 
@@ -327,8 +350,35 @@ def extract(companyfacts: dict[str, Any], years: int = 4, quarters: int = 4) -> 
     out: list[ReportedFact] = []
     for key, label, concepts, kind, unit in LINE_ITEMS:
         cands = [(c, gaap.get(c, {}).get("units", {}).get(unit, [])) for c in concepts]
-        out.extend(select(_chosen(cands, key, label, kind, unit, cik), kind, fy_ends, quarter_ends))
+        found = _chosen(cands, key, label, kind, unit, cik)
+        if key == "diluted_shares":
+            found = _with_undiluted(found, gaap, cik)
+        out.extend(select(found, kind, fy_ends, quarter_ends))
     return out
+
+
+def _with_undiluted(found: list[ReportedFact], gaap: dict[str, Any], cik: Any) -> list[ReportedFact]:
+    """``found`` (diluted share counts) plus the basic count for periods where the company has nothing
+    dilutive: it files a diluted EPS but no diluted count, and its net income over the basic count gives
+    that diluted EPS. A period where the figures do not agree stays without a count."""
+
+    def of(key: str, concepts: list[str], unit: str) -> dict[str, ReportedFact]:
+        cands = [(c, gaap.get(c, {}).get("units", {}).get(unit, [])) for c in concepts]
+        return {f.period: f for f in _chosen(cands, key, "Diluted shares (weighted)", "flow", unit, cik)}
+
+    have = {f.period for f in found}
+    eps = of("eps", ["EarningsPerShareDiluted"], "USD/shares")
+    income = of("income", ["NetIncomeLossAvailableToCommonStockholdersDiluted", "NetIncomeLoss"], "USD")
+    extra = [
+        f
+        for p, f in of("diluted_shares", ["WeightedAverageNumberOfSharesOutstandingBasic"], "shares").items()
+        if p not in have
+        and p in eps
+        and p in income
+        and f.value > 0
+        and abs(income[p].value / f.value - eps[p].value) <= max(0.01, 0.01 * abs(eps[p].value))
+    ]
+    return sorted([*found, *extra], key=lambda f: f.end) if extra else found
 
 
 # Balance-sheet items between liabilities and the parent's equity: non-controlling interests (in equity, and
@@ -340,17 +390,22 @@ BETWEEN_LIABILITIES_AND_EQUITY = (
 )
 
 
+def _balances(companyfacts: dict[str, Any] | None, concept: str) -> dict[str, float]:
+    """Balance date -> the concept's value as last filed."""
+    gaap = (companyfacts or {}).get("facts", {}).get("us-gaap", {})
+    latest: dict[str, tuple[str, float]] = {}
+    for row in gaap.get(concept, {}).get("units", {}).get("USD", []):
+        end, filed, val = row.get("end"), str(row.get("filed") or ""), row.get("val")
+        if end and isinstance(val, (int, float)) and (end not in latest or filed >= latest[end][0]):
+            latest[end] = (filed, float(val))
+    return {end: val for end, (_, val) in latest.items()}
+
+
 def between_liabilities_and_equity(companyfacts: dict[str, Any] | None) -> dict[str, float]:
     """Balance date -> non-controlling interests plus temporary equity, as last filed (absent: none)."""
-    gaap = (companyfacts or {}).get("facts", {}).get("us-gaap", {})
     out: dict[str, float] = {}
     for concept in BETWEEN_LIABILITIES_AND_EQUITY:
-        latest: dict[str, tuple[str, float]] = {}
-        for row in gaap.get(concept, {}).get("units", {}).get("USD", []):
-            end, filed, val = row.get("end"), str(row.get("filed") or ""), row.get("val")
-            if end and isinstance(val, (int, float)) and (end not in latest or filed >= latest[end][0]):
-                latest[end] = (filed, float(val))
-        for end, (_, val) in latest.items():
+        for end, val in _balances(companyfacts, concept).items():
             out[end] = out.get(end, 0.0) + val
     return out
 
@@ -359,19 +414,39 @@ def balance_check(
     facts: list[ReportedFact], tolerance: float = 0.005, companyfacts: dict[str, Any] | None = None
 ) -> list[tuple[str, bool, str]]:
     """Assets = liabilities + equity at each balance date that has all three. ``equity`` is the parent's
-    equity, so non-controlling interests and temporary equity (from ``companyfacts``) are added back."""
+    equity, so non-controlling interests and temporary equity (from ``companyfacts``) are added back.
+
+    Many companies print no "total liabilities" line. The check then uses what they do file: current plus
+    noncurrent liabilities, and, when there is no noncurrent subtotal either, their own "total liabilities
+    and equity" line, which must equal total assets. The text says which was used. A date with none of
+    these is not checked."""
     by_end: dict[str, dict[str, float]] = {}
     for f in facts:
         if f.key in ("total_assets", "total_liabilities", "equity"):
             by_end.setdefault(f.end, {})[f.key] = f.value
     between = between_liabilities_and_equity(companyfacts)
+    current = _balances(companyfacts, "LiabilitiesCurrent")
+    noncurrent = _balances(companyfacts, "LiabilitiesNoncurrent")
+    whole = _balances(companyfacts, "LiabilitiesAndStockholdersEquity")
     out = []
     for end, v in sorted(by_end.items()):
-        if len(v) < 3:
+        if "total_assets" not in v or "equity" not in v:
+            continue
+        assets, how = v["total_assets"], "liabilities"
+        limit = tolerance * max(abs(assets), 1.0)
+        if "total_liabilities" in v:
+            liabilities = v["total_liabilities"]
+        elif end in current and end in noncurrent:
+            liabilities, how = current[end] + noncurrent[end], "current and noncurrent liabilities"
+        elif end in whole:
+            diff = assets - whole[end]
+            said = "total liabilities and equity as filed (no total liabilities line)"
+            out.append((end, abs(diff) <= limit, f"assets {assets:,.0f} - {said} = {diff:,.0f}"))
+            continue
+        else:
             continue
         mid = between.get(end, 0.0)
-        diff = v["total_assets"] - v["total_liabilities"] - v["equity"] - mid
-        ok = abs(diff) <= tolerance * max(abs(v["total_assets"]), 1.0)
+        diff = assets - liabilities - v["equity"] - mid
         extra = f" - non-controlling interests and temporary equity {mid:,.0f}" if mid else ""
-        out.append((end, ok, f"assets {v['total_assets']:,.0f} - liabilities - equity{extra} = {diff:,.0f}"))
+        out.append((end, abs(diff) <= limit, f"assets {assets:,.0f} - {how} - equity{extra} = {diff:,.0f}"))
     return out

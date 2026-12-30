@@ -185,3 +185,32 @@ def test_a_refused_request_is_a_note_not_an_error(tmp_path):
 
     found, note = cm.refresh_filings({"cik": "1234"}, client=Refusing(tmp_path))
     assert found == [] and "could not be read" in note and "403" in note
+
+
+# ------------------------------------------------------------------ wide tables
+def test_a_wide_table_row_is_read_in_milliseconds():
+    # a machinery maker's sales by segment and region: seven columns and a dash took 15 s for one row and
+    # the whole of Stage 3 over 15 minutes, because every digit doubled the ways to split the figures
+    import time
+
+    row = "Machinery Sales9,055 1,758 3,124 2,789 16,726 — 16,726"
+    start = time.perf_counter()
+    for _ in range(50):
+        assert fk.TABLE_ROW.match(row) is None  # a dash column is not a figure
+    assert time.perf_counter() - start < 0.5
+    assert keys("\n".join([row] * 200)) == set()
+
+
+@pytest.mark.parametrize(
+    ("row", "label", "nums"),
+    [
+        ("Paid memberships81,000 76,200", "Paid memberships", "81,000 76,200"),
+        ("Load factor 85.3% 84.9%", "Load factor", "85.3% 84.9%"),
+        ("Net change (1,234) $5.6", "Net change", "(1,234) $5.6"),
+        # columns glued together by the text extraction stay one run of figures, not part of the label
+        ("Shares outstanding (B)463.4474.9", "Shares outstanding (B)", "463.4474.9"),
+    ],
+)
+def test_table_rows_are_split_into_label_and_figures(row, label, nums):
+    m = fk.TABLE_ROW.match(row)
+    assert m and (m.group("label"), m.group("nums")) == (label, nums)

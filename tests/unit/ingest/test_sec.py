@@ -214,3 +214,36 @@ def test_balance_check_adds_back_non_controlling_interests() -> None:
         and "non-controlling interests and temporary equity 37,675,000" in detail
         and detail.endswith("= 0")
     )
+
+
+def _balance_case(filed: dict[str, float], facts: dict[str, float]) -> list[tuple[str, bool, str]]:
+    from erw.ingest.xbrl import ReportedFact
+
+    end = "2025-12-31"
+    rows = [
+        ReportedFact(k, k, f"at {end}", "I", end, v, "USD", k, "10-K", "a", "2026-02-10", "")
+        for k, v in facts.items()
+    ]
+    gaap = {c: {"units": {"USD": [{"end": end, "val": v, "filed": "2026-02-10"}]}} for c, v in filed.items()}
+    return balance_check(rows, companyfacts={"facts": {"us-gaap": gaap}})
+
+
+def test_balance_check_without_a_total_liabilities_line_uses_the_subtotals() -> None:
+    # an airline files current and noncurrent liabilities but no total: nothing was checked, and Stage 3
+    # said "statements do not tie"
+    parts = {"LiabilitiesCurrent": 30e9, "LiabilitiesNoncurrent": 31e9}
+    ((_, ok, detail),) = _balance_case(parts, {"total_assets": 80e9, "equity": 19e9})
+    assert ok and "current and noncurrent liabilities" in detail
+    # the check is as strict as before: 1% of assets missing is not a tie
+    ((_, ok, _detail),) = _balance_case(parts, {"total_assets": 80.8e9, "equity": 19e9})
+    assert not ok
+
+
+def test_balance_check_falls_back_to_the_filed_total_line_and_never_invents_one() -> None:
+    total = {"LiabilitiesCurrent": 30e9, "LiabilitiesAndStockholdersEquity": 80e9}
+    ((_, ok, detail),) = _balance_case(total, {"total_assets": 80e9, "equity": -3e9})
+    assert ok and "no total liabilities line" in detail
+    ((_, ok, _detail),) = _balance_case(total, {"total_assets": 90e9, "equity": -3e9})
+    assert not ok
+    # current liabilities alone say nothing about the whole: not checked, not passed
+    assert _balance_case({"LiabilitiesCurrent": 30e9}, {"total_assets": 80e9, "equity": 19e9}) == []

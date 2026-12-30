@@ -160,6 +160,21 @@ def _source(r: dict[str, Any], cik: str) -> dict[str, Any]:
     }
 
 
+def leases_in_debt(cf: dict[str, Any]) -> bool:
+    """The company's debt is read from a line that includes finance leases (it files no debt line without
+    them at its latest balance sheet), so the lease liability must not be subtracted again."""
+    from erw.ingest.xbrl import LEASED_DEBT
+
+    ref = balance_date(cf)
+    plain = latest(cf, ("LongTermDebt", "LongTermDebtNoncurrent"))
+    leased = latest(cf, (LEASED_DEBT,))
+    return bool(
+        leased
+        and _fresh(str(leased.get("end", "")), ref)
+        and (plain is None or str(plain.get("end", "")) < str(leased.get("end", "")))
+    )
+
+
 def bridge_items(cf: dict[str, Any], cik: str = "") -> list[dict[str, Any]]:
     """Bridge items found in the filings ($ millions), each with its source; items the company does not
     report are left out (not shown as zero)."""
@@ -170,6 +185,9 @@ def bridge_items(cf: dict[str, Any], cik: str = "") -> list[dict[str, Any]]:
         if r is None or not r.get("val"):
             continue
         v, sign, label = float(r["val"]) / M, s.sign, s.label
+        include, note = s.include, s.note
+        if s.key == "finance_leases" and leases_in_debt(cf):
+            include, note = False, "Not subtracted: the filed long-term debt line already includes them."
         if str(r.get("_tag", "")).endswith("AmountsRecognizedInBalanceSheet"):
             # net funded status: negative = deficit (subtract), positive = surplus (add)
             sign, label = ("-", s.label) if v < 0 else ("+", "Pension surplus")
@@ -180,8 +198,8 @@ def bridge_items(cf: dict[str, Any], cik: str = "") -> list[dict[str, Any]]:
                 "label": label,
                 "value": round(v, 3),
                 "sign": sign,
-                "include": s.include,
-                "note": s.note,
+                "include": include,
+                "note": note,
                 **_source(r, cik),
             }
         )
@@ -330,11 +348,21 @@ def latest_balances(cf: dict[str, Any], cik: str = "", after: str = "") -> dict[
     if not ref or (after and ref[:10] <= after[:10]):
         return {}
     cik = cik or str(cf.get("cik") or "")
-    tags = {c[0]: tuple(c[2]) for c in xbrl.LINE_ITEMS if c[0] in BALANCE_KEYS}
+    tags = {c[0]: tuple(c[2]) for c in xbrl.LINE_ITEMS}
     out: dict[str, dict[str, Any]] = {}
     for key in BALANCE_KEYS:
         r = latest(cf, tags.get(key, ()))
         if r is None or str(r.get("end", ""))[:10] != ref[:10]:
             continue
         out[key] = {"value": float(r["val"]) / 1e6, **_source(r, cik)}
+    if "debt" not in out:  # no total filed: its parts, as in the Stage 3 statements
+        parts = [
+            r
+            for k in ("current_debt", "long_term_debt")
+            if (r := latest(cf, tags[k])) is not None and str(r.get("end", ""))[:10] == ref[:10]
+        ]
+        if parts:
+            src = _source(parts[-1], cik)
+            src["source"] += "".join(f" + {p.get('_tag')}" for p in parts[:-1])
+            out["debt"] = {"value": sum(float(p["val"]) for p in parts) / 1e6, **src}
     return out
