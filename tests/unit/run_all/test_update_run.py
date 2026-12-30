@@ -546,3 +546,112 @@ def test_nothing_is_new_when_the_earlier_periods_cannot_be_read():
     typed = {"facts": [{"line_item": "Revenue", "period": "FY25", "value": 1464.1, "status": "approved"}]}
     assert update_run.results(new_hist, typed, forecast) is None
     assert update_run.results(new_hist, {"facts": []}, forecast) is None
+
+
+# ------------------------------------------------------------------ figures from the earnings release
+RELEASE = "8-K 0000000000-26-000003 filed 2026-07-28 (earnings release, unaudited): Revenue"
+
+
+def release_history(filed_too: bool = False):
+    """The update's history when the new quarter comes from the release (and, optionally, the 10-Q too)."""
+    _inh, base_hist, forecast, _new = base_and_new()
+    rows = [
+        {**q("revenue", "2026-03-31", "2026-06-30", 409.0), "source": RELEASE},
+        {**q("eps_diluted", "2026-03-31", "2026-06-30", 1.29, unit="USD/shares", scale=1), "source": RELEASE},
+    ]
+    if filed_too:
+        rows.append(q("revenue", "2026-03-31", "2026-06-30", 410.0))
+    return base_hist, forecast, {"facts": base_hist["facts"] + rows}
+
+
+def test_release_figures_are_compared_and_marked_unaudited():
+    base_hist, forecast, hist = release_history()
+    res = update_run.results(hist, base_hist, forecast)
+    assert res is not None and [r.actual for r in res.rows] == [409.0, 1.29]
+    assert all(r.unaudited for r in res.rows) and res.unaudited == ["Revenue", "Diluted EPS, GAAP"]
+
+
+def test_the_filed_figure_is_read_over_the_release_figure():
+    base_hist, forecast, hist = release_history(filed_too=True)  # the release row comes first in Stage 3
+    res = update_run.results(hist, base_hist, forecast)
+    rev = next(r for r in res.rows if r.line.key == "revenue")
+    eps = next(r for r in res.rows if r.line.key == "eps_diluted")
+    assert rev.actual == 410.0 and not rev.unaudited  # the 10-Q's figure
+    assert eps.actual == 1.29 and eps.unaudited and res.unaudited == ["Diluted EPS, GAAP"]
+
+
+def test_the_note_labels_release_figures_in_the_text_and_the_table_source():
+    _base_hist, _forecast, hist = release_history()
+    draft = rdft.draft(
+        update_source(history=hist), template_for("sell_side", UPDATE_LAYOUT), {"layout": UPDATE_LAYOUT}
+    )
+    body = next(s for s in draft.sections if s.topic == "update_results").body
+    assert "figures below are from the earnings release and are unaudited" in body
+    assert "was $409m" in body and "(earnings release, unaudited)" in body
+    assert "| Revenue* |" in body and "| Diluted EPS, GAAP* |" in body
+    assert "* The company's earnings release, unaudited (as approved in Stage 3)" in body
+    assert "Company filings (SEC XBRL, as approved in Stage 3);" not in body  # not called filed figures
+
+
+def test_the_note_stars_only_the_release_lines_when_the_filing_gives_the_rest():
+    _base_hist, _forecast, hist = release_history(filed_too=True)
+    draft = rdft.draft(
+        update_source(history=hist), template_for("sell_side", UPDATE_LAYOUT), {"layout": UPDATE_LAYOUT}
+    )
+    body = next(s for s in draft.sections if s.topic == "update_results").body
+    assert "| Revenue |" in body and "| Diluted EPS, GAAP* |" in body
+    assert "Company filings (SEC XBRL, as approved in Stage 3); * the company's earnings release" in body
+    assert "The Diluted EPS, GAAP" in body and "are from the earnings release and are unaudited" in body
+
+
+def test_filed_figures_carry_no_release_label():
+    draft = rdft.draft(update_source(), template_for("sell_side", UPDATE_LAYOUT), {"layout": UPDATE_LAYOUT})
+    body = next(s for s in draft.sections if s.topic == "update_results").body
+    assert "unaudited" not in body and "*" not in body.split("_Source")[0].split("| Line |")[1]
+    assert "Company filings (SEC XBRL, as approved in Stage 3);" in body
+
+
+def test_with_only_the_release_filed_the_note_points_at_stage_3s_release_reader():
+    _inh, base_hist, _fc, _new = base_and_new()
+    src = update_source(history=base_hist)
+    src.update["filings"] = [
+        {
+            **FILINGS[0],
+            "form": "8-K",
+            "items": "2.02",
+            "label": "Earnings release (8-K Item 2.02) filed 2026-07-28",
+        }
+    ]
+    draft = rdft.draft(src, template_for("sell_side", UPDATE_LAYOUT), {"layout": UPDATE_LAYOUT})
+    body = next(s for s in draft.sections if s.topic == "update_results").body
+    assert "Only the earnings release is filed so far" in body
+    assert "Stage 3's agents read its statements" in body and "Stage 3's notes say why" in body
+    assert "reach SEC's data with the 10-Q" not in body and "was $" not in body
+
+
+def test_gaap_and_non_gaap_guidance_are_never_merged():
+    now = [
+        {"metric": "eps", "basis": "gaap", "period": "FY2027", "low": 21.25, "high": 21.45, "unit": "usd"},
+        {"metric": "eps", "basis": "non_gaap", "period": "FY2027", "low": 28.0, "high": 28.2, "unit": "usd"},
+        {"metric": "revenue", "basis": "", "period": "Q1 FY2027", "low": 7300.0, "high": 7350.0},
+    ]
+    before = [
+        {"metric": "eps", "basis": "non_gaap", "period": "FY2027", "low": 27.0, "high": 27.2, "unit": "usd"}
+    ]
+    changes = update_run.guidance_changes(now, before)
+    kinds = {(c.metric, (c.now or {}).get("basis")): c.kind for c in changes}
+    assert kinds == {("eps", "gaap"): "new", ("eps", "non_gaap"): "raised", ("revenue", ""): "new"}
+
+
+def test_the_note_names_the_basis_of_each_guidance_line():
+    _inh, _base_hist, fc, _new = base_and_new()
+    track = [
+        {"metric": "eps", "basis": "gaap", "period": "FY2027", "low": 21.25, "high": 21.45, "unit": "usd"},
+        {"metric": "eps", "basis": "non_gaap", "period": "FY2027", "low": 28.0, "high": 28.2, "unit": "usd"},
+        {"metric": "revenue", "basis": "", "period": "Q1 FY2027", "low": 7300.0, "high": 7350.0},
+    ]
+    src = update_source(forecast={**fc, "guidance_track": track}, base_forecast=fc)
+    draft = rdft.draft(src, template_for("sell_side", UPDATE_LAYOUT), {"layout": UPDATE_LAYOUT})
+    body = next(s for s in draft.sections if s.topic == "update_guidance").body
+    assert "GAAP EPS of $21.25 to $21.45" in body and "non-GAAP EPS of $28.00 to $28.20" in body
+    assert body.count("EPS of") == 2 and "Q1 FY" in body and "Q1FY" not in body

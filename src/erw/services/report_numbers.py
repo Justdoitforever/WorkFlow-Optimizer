@@ -881,7 +881,10 @@ _GROWTH = re.compile(
 _DECLINE = re.compile(
     r"\b(?:declin\w*|fell|fall\w*|decreas\w*|down|lower|drop\w*|shr[iau]nk\w*|contract\w*)\b", re.I
 )
-_CAGR = re.compile(r"\bCAGR\b|compound(?:ed)? annual", re.I)
+_CAGR = re.compile(r"\bCAGR\b|compound(?:ed)? (?:annual|rate)", re.I)
+# "We lower FY27E revenue 9% to $26.7bn (from $29.5bn)": the percentage is the change in our estimate, not
+# a growth rate. report_checks.estimate_change_items checks it against the estimate-changes table.
+_ESTIMATE_CHANGE = re.compile(r"\bwe (?:raise|lower|keep)\b", re.I)
 _OF_REVENUE = re.compile(r"\s*of (?:total |net |group )?(?:revenues?|sales)\b", re.I)
 _PER_SHARE = re.compile(r"\s*(?:per|a|/)\s?share\b", re.I)
 _CURRENT = re.compile(r"\b(?:current(?:ly)?|today|now|last close|closing|as of|at the time)\b", re.I)
@@ -1209,7 +1212,10 @@ def scan_prose(text: str, refs: Refs, offset: int = 0) -> list[Finding]:
                 }
             )
         soft = _HYPOTHETICAL.search(sent) or _NOT_ANNUAL.search(sent) or _QUARTER.search(sent)
+        est_change = _ESTIMATE_CHANGE.search(sent)
         for tok in toks:
+            if est_change and tok.kind == PCT and tok.start > est_change.start():
+                continue
             f = Finding(UNVERIFIED, tok.start, tok.end, tok.text, sent.strip())
             compat = [
                 (s, e, keys)
@@ -1250,7 +1256,11 @@ def scan_prose(text: str, refs: Refs, offset: int = 0) -> list[Finding]:
                 carried = any(gap_a <= x < gap_b for x in breaks)  # the metric is named in another clause
                 lo, hi = min(m_span[0], tok.start), max(m_span[1], tok.end)
                 window = sent[max(0, lo - 14) : hi + 14]
-                years = sorted({p.year for p in ps})
+                # a compound rate's years are the ones in its own clause ("10.9% over FY22-FY26; growth
+                # slows to 0.4% in FY27E" is FY22 to FY26), the whole sentence's when the clause names none
+                years = sorted({p.year for p in ps if seg[0] <= p.start < seg[1]})
+                if len(years) < 2:
+                    years = sorted({p.year for p in ps})
                 f = _judge(
                     tok,
                     keys,

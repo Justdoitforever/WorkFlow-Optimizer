@@ -86,6 +86,7 @@ class ResultRow:
     street: float | None = None
     street_n: int = 0
     street_note: str = ""  # why no Street figure is compared
+    unaudited: bool = False  # the figure is from the earnings release, not from a 10-Q or 10-K
 
     def _gap(self, other: float | None) -> float | None:
         if other is None:
@@ -116,6 +117,11 @@ class Results:
     rows: list[ResultRow] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
+    @property
+    def unaudited(self) -> list[str]:
+        """The lines whose figure is from the earnings release (unaudited), by label."""
+        return [r.line.label for r in self.rows if r.unaudited]
+
 
 def verdict(gap: float | None, per_share: bool = False) -> str:
     """ "above" | "below" | "in line with", for a gap to an estimate."""
@@ -126,8 +132,18 @@ def verdict(gap: float | None, per_share: bool = False) -> str:
     return "above" if gap > 0 else "below"
 
 
+def unaudited(source: Any) -> bool:
+    """True for a Stage 3 figure read from an earnings release (not from a 10-Q or 10-K)."""
+    from erw.ingest.release_tables import MARK
+
+    return MARK in str(source or "")
+
+
 def _facts(history: dict[str, Any] | None) -> list[dict[str, Any]]:
-    return [f for f in (history or {}).get("facts") or [] if isinstance(f, dict)]
+    """The history's fact rows, filed figures first: where a release and a 10-Q or 10-K both give a
+    cell, the filed one is the one read (the readers below take the first row per cell)."""
+    rows = [f for f in (history or {}).get("facts") or [] if isinstance(f, dict)]
+    return sorted(rows, key=lambda f: unaudited(f.get("source")))
 
 
 def _fy_ends(history: dict[str, Any] | None) -> list[str]:
@@ -150,6 +166,20 @@ def _annual(history: dict[str, Any] | None, item: str) -> dict[int, float]:
         v = qt._millions(f)
         if m and v is not None:
             out.setdefault(int(m.group(2)[:4]), v)
+    return out
+
+
+def _annual_sources(history: dict[str, Any] | None, item: str) -> dict[int, str]:
+    """The source of each fiscal year's figure in :func:`_annual` (same row per year)."""
+    from erw.engine.statements import item_key
+
+    out: dict[int, str] = {}
+    for f in _facts(history):
+        if f.get("status", "approved") != "approved" or item_key(str(f.get("line_item") or "")) != item:
+            continue
+        m = qt.FULL_YEAR.match(str(f.get("period") or "").strip())
+        if m and qt._millions(f) is not None:
+            out.setdefault(int(m.group(2)[:4]), str(f.get("source") or ""))
     return out
 
 
@@ -235,6 +265,7 @@ def results(
             if year not in annual:
                 continue
             row = ResultRow(line, annual[year], annual.get(year - 1))
+            row.unaudited = unaudited(_annual_sources(history, line.key).get(year))
             ours = (head.get("values") or {}).get(line.estimate_key, {}).get(year)
             if ours is not None:
                 row.ours, row.ours_how = float(ours), "our earlier approved base case"
@@ -264,6 +295,7 @@ def results(
             continue
         prior = series.get(qt.qlabel(q, fy - 1))
         row = ResultRow(line, float(cell["value"]), float(prior["value"]) if prior else None)
+        row.unaudited = unaudited(cell.get("source"))
         if line.key == "revenue" and est and label in (est.get("remaining") or {}):
             row.ours = float(est["remaining"][label])
             row.ours_how = str((est.get("methods") or {}).get(label) or "our earlier approved base case")
@@ -301,13 +333,19 @@ def _mid(g: dict[str, Any]) -> tuple[float | None, float | None, float | None]:
     return val, lo if lo is not None else val, hi if hi is not None else val
 
 
-def _latest(track: list[dict[str, Any]] | None) -> dict[tuple[str, str], dict[str, Any]]:
-    out: dict[tuple[str, str], dict[str, Any]] = {}
+def _latest(track: list[dict[str, Any]] | None) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """The newest row per (metric, period, basis). GAAP and non-GAAP guidance for the same line are two
+    rows and are never merged or compared with each other."""
+    out: dict[tuple[str, str, str], dict[str, Any]] = {}
     for g in track or []:
         if not isinstance(g, dict) or _mid(g)[0] is None:
             continue
-        key = (str(g.get("metric") or "").lower(), str(g.get("period") or "").replace(" ", "").upper())
-        if not all(key):
+        key = (
+            str(g.get("metric") or "").lower(),
+            str(g.get("period") or "").replace(" ", "").upper(),
+            str(g.get("basis") or "").lower(),
+        )
+        if not key[0] or not key[1]:
             continue
         if key not in out or str(g.get("report_date") or "") >= str(out[key].get("report_date") or ""):
             out[key] = g
@@ -322,7 +360,7 @@ def guidance_changes(
     had is "withdrawn" only in the sense that the updated model holds no guidance for it."""
     a, b = _latest(now), _latest(before)
     out: list[GuidanceChange] = []
-    for key in sorted(set(a) | set(b), key=lambda k: (k[1], k[0])):
+    for key in sorted(set(a) | set(b), key=lambda k: (k[1], k[0], k[2])):
         g, old = a.get(key), b.get(key)
         if g is None:
             out.append(GuidanceChange(key[0], key[1], "withdrawn", None, old))
@@ -661,8 +699,8 @@ def create(wf: Any, runs: Any, base_run_id: str, check: Any = None) -> Created:
         )
     if not nf.has_statements(check.filings):
         parts.append(
-            "Only the earnings release is filed so far: SEC's XBRL figures arrive with the 10-Q or 10-K, so "
-            "Stage 3 may have no new quarter to add until then."
+            "Only the earnings release is filed so far: Stage 3 reads its figures, marked unaudited, and the "
+            "10-Q or 10-K replaces them when it is filed."
         )
     parts.append("Press Run all to add the new period and roll the model forward.")
     out.message = " ".join(parts)

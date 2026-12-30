@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from erw.ingest.release_tables import MARK as RELEASE_MARK
 from erw.services import update_run as ur
 from erw.services.report_draft import analysis, sections
 from erw.services.report_draft.sections import Ctx
@@ -31,6 +32,7 @@ from erw.services.report_draft.writer import (
     JUDGMENT,
     SOURCE,
     Writer,
+    join_names,
     money,
     musd,
     pct,
@@ -98,6 +100,17 @@ def results_of(c: Ctx) -> ur.Results | None:
 
 
 # ------------------------------------------------------------------ results
+def _results_source(from_release: int, rows: int, period: str) -> str:
+    """Where the table's reported figures are from: filings, the earnings release, or both (starred)."""
+    filed = "Company filings (SEC XBRL, as approved in Stage 3)"
+    if not from_release:
+        return filed
+    release = "the company's earnings release, unaudited (as approved in Stage 3)"
+    if from_release == rows:
+        return f"* {release[:1].upper() + release[1:]}; year-ago figures from company filings"
+    return f"{filed}; * {release}"
+
+
 def results(c: Ctx) -> Writer:
     w = Writer()
     u = _u(c)
@@ -120,11 +133,20 @@ def results(c: Ctx) -> Writer:
                 "The earlier run already held the period this report covers (from the earnings release, or "
                 "typed in), or Stage 3 has not taken the new period yet: check Stage 3"
                 if statements
-                else "Only the earnings release is filed so far: the figures reach SEC's data with the 10-Q "
-                "or 10-K. Add them in Stage 3, approve it, and draft this note again"
+                else "Only the earnings release is filed so far. Stage 3's agents read its statements "
+                "(marked earnings release, unaudited): run them, accept the new period, approve Stage 3 and "
+                "draft this note again. If they proposed nothing for the new period, the release could not "
+                "be read or tied to the filed figures, and Stage 3's notes say why"
             )
         )
         return w
+    from_release = res.unaudited
+    if from_release:
+        which = "The" if len(from_release) == len(res.rows) else f"The {join_names(from_release)}"
+        w.note(
+            f"{which} {res.period} figures below are from the earnings release and are unaudited: Stage 3 "
+            "does not hold them from a 10-Q or 10-K yet. Run Stage 3 again when the report is filed"
+        )
     w.end()
     table = [["Line", res.period, "Year ago", "Our estimate", "vs ours", "Consensus", "vs consensus"]]
     for row in res.rows:
@@ -136,6 +158,8 @@ def results(c: Ctx) -> Writer:
             text += f", {way} {pct(abs(g))} from {_fmt(row.year_ago, ln.unit)} a year earlier"
         elif row.year_ago is not None:
             text += f", against {_fmt(row.year_ago, ln.unit)} a year earlier"
+        if row.unaudited:
+            text += f" ({RELEASE_MARK})"
         w.say(text, FACT, c.r(3))
         if row.ours is not None:
             w.say(
@@ -159,7 +183,7 @@ def results(c: Ctx) -> Writer:
         w.end()
         table.append(
             [
-                ln.label,
+                f"{ln.label}*" if row.unaudited else ln.label,
                 _fmt(row.actual, ln.unit),
                 _fmt(row.year_ago, ln.unit),
                 _fmt(row.ours, ln.unit),
@@ -170,8 +194,9 @@ def results(c: Ctx) -> Writer:
         )
     w.table(
         table,
-        "Company filings (SEC XBRL, as approved in Stage 3); our earlier approved model; broker notes dated "
-        "before the results. n/a = nothing to compare with (see the text)",
+        _results_source(len(from_release), len(res.rows), res.period)
+        + "; our earlier approved model; broker notes dated before the results. n/a = nothing to compare "
+        "with (see the text)",
         SOURCE,
     )
     for note in res.notes:
@@ -212,8 +237,17 @@ def _g_value(g: dict[str, Any]) -> str:
     return val or lo or hi
 
 
+_BASIS = {"gaap": "GAAP", "non_gaap": "non-GAAP", "non-gaap": "non-GAAP"}
+_METRIC = {"eps": "EPS", "fcf": "free cash flow", "arr": "ARR", "capex": "capital expenditure"}
+
+
 def _g_name(ch: ur.GuidanceChange) -> str:
-    return f"{ch.period} {ch.metric.replace('_', ' ')}"
+    """ "FY2027 non-GAAP EPS": the period as the company wrote it, the basis when the row states one."""
+    row = ch.now or ch.before or {}
+    period = str(row.get("period") or ch.period).strip()
+    basis = _BASIS.get(str(row.get("basis") or "").lower(), "")
+    metric = _METRIC.get(ch.metric, ch.metric.replace("_", " "))
+    return " ".join(x for x in (period, basis, metric) if x)
 
 
 def guidance(c: Ctx) -> Writer:
@@ -335,7 +369,8 @@ def thesis(c: Ctx) -> Writer:
     row = next((r for r in (t.rows if t else []) if r.key == "revenue" and r.prev and r.new), None)
     if row is not None and row.prev:
         chg = row.new / row.prev - 1
-        how = "is unchanged" if abs(chg) < 0.0005 else f"moves {'up' if chg > 0 else 'down'} {pct(abs(chg))}"
+        # the size of the change is in "Estimate changes", where it is checked against the table
+        how = "is unchanged" if abs(chg) < 0.0005 else f"moves {'up' if chg > 0 else 'down'}"
         w.say(f"Our FY{row.year} revenue estimate {how} after the results", ASSUMPTION, c.r(4))
     w.end()
     pts = sections.thesis_points(c)[:3]

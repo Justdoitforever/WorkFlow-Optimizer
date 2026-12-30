@@ -461,3 +461,35 @@ def test_non_gaap_eps_is_checked_against_the_non_gaap_line_never_gaap() -> None:
     both = f"GAAP EPS of ${gaap:.2f} and non-GAAP EPS of ${ng_eps:.2f} in FY{year}."
     found = {x.metric: x.status for x in rn.scan(both, refs) if x.text.startswith("$")}
     assert found == {"eps_diluted": rn.MATCH, "eps_non_gaap": rn.MATCH}
+
+
+def test_the_change_in_an_estimate_is_not_read_as_a_growth_rate() -> None:
+    # "We lower FY26E revenue 9%": 9% is how far our estimate moved (checked against the estimate-changes
+    # table by estimate_change_items), not revenue growth. A growth rate elsewhere is still checked.
+    refs = rn.references(inherited(), {"price_target": 50.0})
+    change = [f.text for f in rn.scan("We lower FY2026E revenue 97% to $1.0bn (from $1.2bn).", refs)]
+    assert "97%" not in change
+    growth = [f for f in rn.scan("Revenue grows 97% in FY2026E.", refs) if f.text == "97%"]
+    assert growth and growth[0].status == rn.MISMATCH
+
+
+def test_a_compound_rate_is_checked_over_the_years_of_its_own_clause() -> None:
+    # "X% compound rate over FY23-FY25; ... in FY26E": FY23 to FY25, not FY23's growth and not FY23 to FY26
+    inh = inherited()
+    by_year: dict[int, float] = {}
+    for f in inh["history"]["facts"]:
+        if f["line_item"] == "revenue" and f["period"].startswith("FY "):
+            by_year[int(f["period"][-10:-6])] = float(f["value"])
+    years = sorted(by_year)
+    a, b = years[0], years[-1]
+    cagr = (by_year[b] / by_year[a]) ** (1 / (b - a)) - 1
+    refs = rn.references(inh, {"price_target": 50.0})
+    text = (
+        f"Revenue grew at a {cagr:.1%} compound rate over FY{a % 100}-FY{b % 100}; in our base case growth "
+        f"slows in FY{(b + 1) % 100}E."
+    )
+    (f,) = [x for x in rn.scan(text, refs) if x.text.endswith("%")]
+    assert f.status == rn.MATCH, (f.status, f.reason, f.expected)
+    wrong = text.replace(f"{cagr:.1%}", f"{cagr + 0.2:.1%}")
+    (g,) = [x for x in rn.scan(wrong, refs) if x.text.endswith("%")]
+    assert g.status == rn.MISMATCH
