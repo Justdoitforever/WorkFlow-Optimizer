@@ -375,10 +375,10 @@ def test_the_note_states_the_results_with_labels_and_sources():
     by_topic = {s.topic: s for s in draft.sections}
     res = by_topic["update_results"]
     assert res.title == "Results versus our estimate and consensus" and not res.opinion
-    assert "Revenue for Q2 FY2026 was $410m, up 13.9% from $360m a year earlier" in res.body
+    assert "Revenue for Q2 FY26 was $410m, up 13.9% from $360m a year earlier" in res.body
     assert "our estimate of" in res.body and "the consensus of $400m (1 broker" in res.body
-    assert "Diluted EPS, GAAP for Q2 FY2026 was $1.30" in res.body
-    assert "| Line | Q2 FY2026 | Year ago | Our estimate | vs ours | Consensus | vs consensus |" in res.body
+    assert "Diluted EPS, GAAP for Q2 FY26 was $1.30" in res.body
+    assert "| Line | Q2 FY26 | Year ago | Our estimate | vs ours | Consensus | vs consensus |" in res.body
     kinds = {c["claim_type"] for c in res.claims}
     assert {"reported_fact", "analyst_assumption", "consensus"} <= kinds
     filed = next(c for c in res.claims if "filed: 10-Q" in c["text"])
@@ -439,7 +439,7 @@ def test_guidance_section_reports_a_raise_as_guidance():
     src = update_source(forecast=now, base_forecast=before)
     draft = rdft.draft(src, template_for("sell_side", UPDATE_LAYOUT), {"layout": UPDATE_LAYOUT})
     sec = next(s for s in draft.sections if s.topic == "update_guidance")
-    assert "FY2026 revenue guidance raised to $1,620m to $1,640m from $1,580m to $1,620m" in sec.body
+    assert "FY26 revenue guidance raised to $1,620m to $1,640m from $1,580m to $1,620m" in sec.body
     assert [c["claim_type"] for c in sec.claims] == ["guidance"]
 
 
