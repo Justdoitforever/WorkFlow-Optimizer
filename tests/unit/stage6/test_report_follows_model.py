@@ -428,11 +428,130 @@ def test_the_agent_proposes_a_redraft_for_a_decided_section_whose_figures_change
     redrafts = [p for p in again if p.target_path == "draft_sections[]" and p.proposed_value.get("_replace")]
     assert len(redrafts) == 1
     assert redrafts[0].proposed_value["title"] == sec["title"]
-    assert old in redrafts[0].rationale and "your own edits stay" in redrafts[0].rationale
+    assert stale.plain(old) in redrafts[0].rationale and "your own edits stay" in redrafts[0].rationale
     # sections that still match are not proposed again
     assert not [
         p for p in again if p.target_path == "draft_sections[]" and not p.proposed_value.get("_replace")
     ]
+
+
+TABLE = "| $m | FY26 | FY27E |\n|---|---|---|\n| Revenue | 100 | {} |\n| EPS | 1.00 | 1.20 |"
+
+
+def _estimates(table: str = TABLE.format(110)) -> tuple[dict[str, Any], str, list[dict[str, Any]]]:
+    """(the report, today's draft of the section, its claims): the estimates paragraph is worded anew."""
+    drafted = [
+        "Revenue was $100m.",
+        "These are our first estimates.",
+        "Our target is $50.00.",
+        "Cash was $9m.",
+    ]
+    body = (
+        f"{table}\n\n{drafted[0]}\n\n{drafted[1]} {drafted[2]}\n\n{drafted[3]}\n\nMy own paragraph: $50.00."
+    )
+    view = {
+        "sections": [{"id": "s6", "title": "Estimates", "body": body}],
+        "claims": [{"text": t, "claim_type": "reported_fact", "section_id": "s6"} for t in drafted],
+    }
+    new = ["Revenue was $100m.", "We raise our target 10% to $55.00 (from $50.00).", "Cash was $9m."]
+    fresh = "\n\n".join([TABLE.format(120), *new])
+    return view, fresh, [{"text": t, "claim_type": "analyst_assumption"} for t in new]
+
+
+def test_a_paragraph_worded_anew_and_the_engines_table_are_replaced_whole() -> None:
+    view, fresh, claims = _estimates()
+    st = stale.find(view, view["sections"][0], claims, fresh, [TABLE.format(110) + "\n\nRevenue was $100m."])
+    assert not st.gone and not st.tables and len(st.replace) == 2
+    value = stale.proposal_value(view["sections"][0], st)
+    assert "Revenue: 100 | 110." in value["body"] and "Revenue: 100 | 120." in value["body"]
+    assert "EPS" not in value["body"]  # only the rows that changed are shown
+    out = rd.merge_drafts({**view, "draft_sections": [value]})
+    body = out["sections"][0]["body"]
+    assert "| Revenue | 100 | 120 |" in body and "first estimates" not in body
+    assert "We raise our target 10% to $55.00 (from $50.00)." in body and "My own paragraph: $50.00." in body
+    assert [c["text"] for c in out["claims"]] == [c["text"] for c in claims]  # labels follow the text
+    assert out["claims"][1]["section_id"] == "s6"
+
+
+def test_a_table_or_paragraph_the_analyst_changed_is_named_and_left() -> None:
+    mine = TABLE.format(115)
+    view, fresh, claims = _estimates(mine)
+    body = view["sections"][0]["body"].replace("first estimates.", "first estimates, and we like them.")
+    view["sections"][0]["body"] = body
+    st = stale.find(view, view["sections"][0], claims, fresh, [TABLE.format(110)])
+    assert st.replace == [] and "$m | FY26 | FY27E" in st.review() and "Our target is $50.00." in st.review()
+    # the engine's earlier text is not known: a table is not taken for the engine's
+    view, fresh, claims = _estimates()
+    assert stale.find(view, view["sections"][0], claims, fresh, []).tables
+
+
+def test_an_old_figure_in_a_sentence_the_analyst_edited_is_named() -> None:
+    view = _view()
+    view["sections"][0]["body"] = view["sections"][0]["body"].replace("40% EV/FCF.", "40% EV/FCF, as agreed.")
+    st = stale.find(view, view["sections"][0], FRESH)
+    assert "$336.77 is now $301.10" in st.review() and not any("$336.77" in o for o, _ in st.replace)
+
+
+def _rerun(price_target: float | None = None, readable: bool = True) -> tuple[dict[str, Any], list[Any]]:
+    """The report written on one valuation, then the agent on another: (the report, its proposals)."""
+    import copy
+
+    from erw.agents.stage6_view import ViewAgent
+    from tests.unit.stage6.test_report_prose import _ctx
+
+    before = industrial()
+    after = copy.deepcopy(before)
+    scale = 1.1
+    for inh, k in ((before, 1.0), (after, scale)):
+        inh["valuation"]["price_target"] = {
+            "target": 50.0 * k,
+            "method": "pe",
+            "multiple": 15.0,
+            "cases": {"downside": {"target": 40.0 * k}, "upside": {"target": 60.0 * k}},
+        }
+    view: dict[str, Any] = {}
+    ctx = _ctx(before)
+    ctx.current_payload = view
+    if price_target is not None:
+        ctx.current_payload = view = {"price_target": price_target}
+    first = ViewAgent(edgar=False).propose(ctx)
+    for p in first:
+        if p.target_path in stale.FIELDS:
+            view[p.target_path] = p.proposed_value
+    view["draft_sections"] = [p.proposed_value for p in first if p.target_path == "draft_sections[]"]
+    view = rd.merge_drafts(view)
+    again = _ctx(after)
+    again.current_payload = view
+    again.previous = lambda: [before] if readable else [{"valuation": 7}]
+    return view, ViewAgent(edgar=False).propose(again)
+
+
+def test_the_target_the_engine_filled_moves_with_the_valuation_and_the_text_uses_it() -> None:
+    view, props = _rerun()
+    assert view["price_target"] == 50.0
+    new = {p.target_path: p.proposed_value for p in props if p.target_path in stale.FIELDS}
+    assert new["price_target"] == 55.0 and new["fair_value_range"] == [44.0, 66.0]
+    assert "$55.00" in new["report_title"]
+    text = " ".join(
+        n for p in props if p.target_path == "draft_sections[]" for _, n in p.proposed_value["_replace"]
+    )
+    assert "$55.00" in text
+
+
+def test_a_target_of_the_analysts_own_is_not_moved_and_the_text_keeps_it() -> None:
+    view, props = _rerun(price_target=47.0)
+    assert view["price_target"] == 47.0
+    assert "price_target" not in [p.target_path for p in props]
+    for p in props:
+        if p.target_path == "draft_sections[]":
+            assert not any(
+                "$47.00" in o and "$55.00" in n and "$47.00" not in n for o, n in p.proposed_value["_replace"]
+            )
+
+
+def test_when_the_earlier_inputs_cannot_be_read_no_field_is_moved() -> None:
+    _, props = _rerun(readable=False)
+    assert not [p for p in props if p.target_path in stale.FIELDS]
 
 
 # ------------------------------------------------------------------ one year style, dated consensus

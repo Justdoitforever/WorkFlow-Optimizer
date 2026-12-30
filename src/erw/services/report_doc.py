@@ -214,26 +214,29 @@ def merge_drafts(view: dict[str, Any]) -> dict[str, Any]:
             # stands in the text word for word is replaced; the rest of the section is not touched
             if sec is None:
                 continue
-            fresh = {
-                str(c.get("text") or "").strip(): c for c in d.get("_claims") or [] if isinstance(c, dict)
-            }
+            fresh = [c for c in d.get("_claims") or [] if isinstance(c, dict) and c.get("text")]
             for old_text, new_text in pairs:
                 old_text, new_text = str(old_text), str(new_text)
                 if not old_text or str(sec.get("body") or "").count(old_text) != 1:
                     continue  # the analyst changed it since the redraft was proposed: leave it
                 sec["body"] = str(sec["body"]).replace(old_text, new_text)
-                for i, c in enumerate(claims):
-                    if (
-                        isinstance(c, dict)
-                        and c.get("section_id") == sec["id"]
-                        and str(c.get("text") or "").strip() == old_text
-                    ):
-                        claims[i] = {
-                            **c,
-                            **fresh.get(new_text, {}),
-                            "text": new_text,
-                            "section_id": sec["id"],
-                        }
+                # the claims of the replaced text give way to those of the new text, in their place
+                was = [
+                    i
+                    for i, c in enumerate(claims)
+                    if isinstance(c, dict)
+                    and c.get("section_id") == sec["id"]
+                    and str(c.get("text") or "").strip()
+                    and str(c["text"]).strip() in old_text
+                ]
+                now = [{**c, "section_id": sec["id"]} for c in fresh if str(c["text"]).strip() in new_text]
+                if len(was) == 1 and len(now) == 1:
+                    now = [{**claims[was[0]], **now[0]}]
+                elif was and not now:
+                    now = [{**claims[was[0]], "text": new_text}]
+                at = was[0] if was else len(claims)
+                claims = [c for i, c in enumerate(claims) if i not in was]
+                claims[at:at] = now
             continue
         if sec is None:
             taken = {s.get("id") for s in secs}

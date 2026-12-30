@@ -313,10 +313,21 @@ class ViewAgent:
         context = exdata.load_context(ticker, ctx.run_id) if ticker else {}
 
         draft = None
+        earlier: list[Any] = []  # what the engine wrote on the inputs the report was last written on
+        moved: set[str] = set()  # report fields that are the engine's, not the analyst's
         try:
             edgar = self.edgar if self.edgar is not None else (self.client is not None or edgar_allowed())
+            earlier = self._earlier(ctx, view, context) if view.get("sections") else []
+            moved = {
+                k
+                for k in stale.FIELDS
+                if view.get(k) not in (None, "", []) and any(stale.field(d, k) == view[k] for d in earlier)
+            }
+            # those fields are written again from the approved stages, and the sentences follow them; a
+            # value of the analyst's own stays, in the field and in the sentences
+            basis = {**view, **dict.fromkeys(moved)}
             src = rdft.load(
-                ctx.run_id, inh, view, refs=rdft.Refs(r), context=context, client=self.client, edgar=edgar
+                ctx.run_id, inh, basis, refs=rdft.Refs(r), context=context, client=self.client, edgar=edgar
             )
             if not edgar:
                 src.problems = [
@@ -327,7 +338,7 @@ class ViewAgent:
                     )
                     for p in src.problems
                 ]
-            draft = rdft.draft(src, template, view, exhibit_marks=True)
+            draft = rdft.draft(src, template, basis, exhibit_marks=True)
         except Exception as exc:  # noqa: BLE001 - the drafting engine must never block the other proposals
             ctx.notes.append(f"Report draft not written: {type(exc).__name__}: {exc}")
         if draft is not None:
@@ -410,6 +421,7 @@ class ViewAgent:
                     )
                 )
             out += self._fields(view, draft, r, template)
+            out += self._moved_fields(view, draft, r, moved)
             # ---- sections: only those the report does not have yet, or has without real text
             have = {
                 rd._key(s.get("title", "")): substantive(str(s.get("body") or ""))
@@ -419,6 +431,7 @@ class ViewAgent:
             if not view.get("sections") and substantive(str(view.get("report_doc") or "")):
                 have = {"__report_doc__": "x"}  # an older report written as one document: leave it alone
             drafts = []
+            in_report = {str(e.get("chart")): str(e["id"]) for e in exr.exhibits(view)}
             for sec in draft.sections:
                 if have.get("__report_doc__"):
                     continue
@@ -430,7 +443,21 @@ class ViewAgent:
                         for s in view.get("sections") or []
                         if isinstance(s, dict) and rd._key(s.get("title", "")) == rd._key(sec.title)
                     )
-                    st = stale.find(view, current, sec.claims)
+                    new = rdft.link_section(sec.proposal_value(), in_report)
+                    st = stale.find(
+                        view,
+                        current,
+                        new["_claims"],
+                        new["body"],
+                        [
+                            s.body
+                            for d in earlier
+                            for s in d.sections
+                            if rd._key(s.title) == rd._key(sec.title)
+                        ],
+                    )
+                    if st.review():
+                        ctx.notes.append(f"“{sec.title}”: {st.review()}")
                     if st:
                         value = stale.proposal_value(current, st)
                         drafts.append(value)
@@ -440,7 +467,7 @@ class ViewAgent:
                                 target_path="draft_sections[]",
                                 proposed_value=value,
                                 rationale=stale.summary(sec.title, st)
-                                + " Accepting replaces only these sentences; your own edits stay.",
+                                + " Accepting replaces only these passages; your own edits stay.",
                                 confidence=0.6,
                                 claim_type=ClaimType.AI_GENERATED,
                                 evidence=_claim_evidence(st.claims, r),
@@ -595,6 +622,51 @@ class ViewAgent:
         if not inh.get(StageId.VALUATION.key):
             ctx.notes.append(
                 "No approved valuation: the target, upside and valuation sections are not drafted."
+            )
+        return out
+
+    def _earlier(self, ctx: AgentContext, view: dict[str, Any], context: dict[str, Any]) -> list[Any]:
+        """The draft on each earlier set of approved inputs (no filing is read again for it): a report
+        field or a table equal to it is the engine's own, so it may be written again. [] when the inputs
+        cannot be read back: then every field and table counts as the analyst's."""
+        from erw.services import report_draft as rdft
+        from erw.services.report_draft import stale
+
+        out = []
+        blank = {**view, **dict.fromkeys(stale.FIELDS)}
+        for inh in ctx.previous():
+            try:
+                src = rdft.load(ctx.run_id, inh, blank, context=context, client=self.client, edgar=False)
+                out.append(rdft.draft(src, report_template(view, inh), blank))
+            except Exception as exc:  # noqa: BLE001 - said; the comparison is then left out
+                ctx.notes.append(
+                    f"The report's earlier inputs could not be read back ({type(exc).__name__}: {exc}): "
+                    "report fields and tables are not checked for old figures."
+                )
+        return out
+
+    def _moved_fields(
+        self, view: dict[str, Any], draft: Any, r: dict[int, str], moved: set[str]
+    ) -> list[Proposal]:
+        """Report fields still holding what the engine wrote before the approved stages changed."""
+        from erw.services.report_draft import stale
+
+        out = []
+        for key, name in stale.FIELDS.items():
+            value = stale.field(draft, key)
+            if key not in moved or value in (None, "", []) or value == view[key]:
+                continue
+            out.append(
+                Proposal(
+                    agent_id=AGENT,
+                    target_path=key,
+                    proposed_value=value,
+                    rationale=f"{name} no longer matches the approved stages. Was: {stale.shown(view[key])} "
+                    f"Now: {stale.shown(value)} Accept it with the redrafted sections, which use it.",
+                    confidence=0.6,
+                    claim_type=ClaimType.AI_GENERATED,
+                    evidence=stage_evidence(r, 5),
+                )
             )
         return out
 

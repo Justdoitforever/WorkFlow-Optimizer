@@ -211,6 +211,9 @@ def suppress(
     return kept, skipped
 
 
+PREVIOUS = 3  # earlier versions of a stage whose inputs an agent may read back
+
+
 def run_agent(wf: StageWorkflow, run_id: str, stage: StageId) -> tuple[str, AgentRunInfo]:
     """Run the stage's agent on the working draft (created if needed). Returns (message, run info)."""
     agent = AGENTS.get(stage)
@@ -219,8 +222,18 @@ def run_agent(wf: StageWorkflow, run_id: str, stage: StageId) -> tuple[str, Agen
     cur = wf.current(run_id, stage)
     if cur is None or cur.status.value != "draft":
         cur = wf.create_draft(run_id, stage, note="draft for agent run")
+    version, parents = cur.version, list(cur.parent_output_ids)
+
+    def previous() -> list[dict[str, Any]]:
+        out, seen = [], [parents]
+        for o in sorted(wf.history(run_id, stage, proposals=False), key=lambda o: -o.version):
+            if o.version < version and list(o.parent_output_ids) not in seen:
+                seen.append(list(o.parent_output_ids))
+                out.append(dict(o.input.inherited))
+        return out[:PREVIOUS]
+
     ctx = AgentContext(
-        run_id, stage, cur.input, cur.payload, cur.note, parent_output_ids=list(cur.parent_output_ids)
+        run_id, stage, cur.input, cur.payload, cur.note, parent_output_ids=parents, previous=previous
     )
     props = agent.propose(ctx)
     for extra in EXTRA_AGENTS.get(stage, []):

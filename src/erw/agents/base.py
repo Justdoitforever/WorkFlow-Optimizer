@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -17,6 +18,8 @@ class AgentContext:
     review_note: str = ""  # send-back or stale note the agent should address
     parent_output_ids: list[str] = field(default_factory=list)  # approved upstream versions in use
     notes: list[str] = field(default_factory=list)  # remarks the agent leaves for the run history
+    # the approved outputs earlier versions of this stage were written on, newest first (read on demand)
+    previous: Callable[[], list[dict[str, Any]]] = field(default=list)
 
 
 class StageAgent(Protocol):
