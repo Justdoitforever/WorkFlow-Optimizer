@@ -48,7 +48,7 @@ import math
 import re
 from typing import Any
 
-from erw.engine import driver_tree, model3
+from erw.engine import calibration, driver_tree, latest, model3
 
 TEMPLATE = "bank"
 MODEL = "bank-v1"
@@ -679,6 +679,10 @@ DEFAULTS: dict[str, tuple[float, float, float, str]] = {
     "dividend_pct": (0.30, 0.0, 1.0, "avg3"),
     "buyback_pct": (0.0, 0.0, 1.5, "avg3"),
 }
+# ratios of two flows start from the latest twelve months (erw.engine.latest). The margin, yields, funding
+# costs and credit costs divide by average balances of two year ends, and the balance-sheet mix is a
+# year-end picture, so those keep the last fiscal year.
+LATEST_DRIVERS = frozenset({"efficiency_ratio", "tax_rate", "dividend_pct", "buyback_pct"})
 WHY = {
     "cash_pct_deposits": "Cash held as a share of deposits, last year's level.",
     "securities_pct_deposits": "Securities portfolio as a share of deposits, last year's level.",
@@ -707,13 +711,23 @@ def _flat(driver: str, rates: dict[str, Any]) -> tuple[float, str]:
     hist = rates.get(driver)
     if not hist:
         return fallback, f"Default {fallback:.1%} (no history)"
-    years = hist.get("years") or []
-    span = f"{years[0]}-{years[-1]}" if len(years) > 1 else (years[0] if years else "")
-    method = f"3-yr average ({span})" if key == "avg3" else f"Last year ({list(hist['by_year'])[-1]})"
-    v = _clip(float(hist[key]), lo, hi)
-    if v != hist[key]:
+    raw, method = latest.level(hist, key)
+    v = _clip(raw, lo, hi)
+    if v != raw:
         method += f", capped to {lo:g}..{hi:g}"
     return round(v, 5), method
+
+
+def _held(
+    driver: str, case_v: float, base_v: float, n: int, rates: dict[str, Any], ranges: dict[str, Any]
+) -> tuple[list[float], tuple[list[int], calibration.Range | None]]:
+    """A flat case value held inside the driver's range (the bank's own reported range widened by its
+    largest yearly move, and the industry module's range): (values, (years held, the range))."""
+    rng = calibration.case_range(
+        rates.get(driver), "rate", ranges.get(driver), label=model3.spec(driver).label
+    )
+    vals, held = calibration.hold([case_v] * n, [base_v] * n, rng)
+    return [round(x, 5) for x in vals], (held, rng)
 
 
 def default_cases(
@@ -751,6 +765,9 @@ def default_cases(
     nim_sd, cr_sd, eff_sd = nim_sd / 2, cr_sd / 2, eff_sd / 2
     sign = {"base": 0.0, "upside": 1.0, "downside": -1.0}
     out: list[dict[str, Any]] = []
+    from erw.ingest import industry_library
+
+    ranges = industry_library.driver_ranges(base.get("template_from"))
     loan_g0, loan_m = g0("loan_growth")
     dep_g0, dep_m = g0("deposit_growth")
     for case in ("base", "upside", "downside"):
@@ -796,20 +813,25 @@ def default_cases(
                 method, why = m, f"{model3.spec(driver, base).label}: {m}."
             elif driver in ("nim", "asset_yield", "loan_yield", "other_yield"):
                 v, method = _flat(driver, rates)
-                vals = [round(v + sg * nim_sd, 5)] * n  # a case's rate view holds for the whole forecast
+                # a case's rate view holds for the whole forecast
+                vals, held = _held(driver, v + sg * nim_sd, v, n, rates, ranges)
+                method += calibration.held_note(periods, *held)
                 why = WHY[driver]
             elif driver in ("deposit_cost", "funding_cost", "cost_of_funds"):
                 # the other side of the spread: a wider margin is cheaper funding as well as higher yields
                 v, method = _flat(driver, rates)
-                vals = [round(max(v - sg * nim_sd, 0.0), 5)] * n
+                vals, held = _held(driver, max(v - sg * nim_sd, 0.0), v, n, rates, ranges)
+                method += calibration.held_note(periods, *held)
                 why = WHY[driver]
             elif driver in ("nco_rate", "credit_cost"):
                 v, method = _flat(driver, rates)
-                vals = [round(max(v - sg * cr_sd, 0.0), 5)] * n
+                vals, held = _held(driver, max(v - sg * cr_sd, 0.0), v, n, rates, ranges)
+                method += calibration.held_note(periods, *held)
                 why = WHY[driver]
             elif driver == "efficiency_ratio":
                 v, method = _flat(driver, rates)
-                vals = [round(v - sg * eff_sd, 5)] * n
+                vals, held = _held(driver, v - sg * eff_sd, v, n, rates, ranges)
+                method += calibration.held_note(periods, *held)
                 why = WHY[driver]
             elif driver == "preferred_dividends":
                 v = _f(bank.get("preferred_dividends")) or 0.0

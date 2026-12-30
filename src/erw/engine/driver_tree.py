@@ -36,6 +36,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from erw.engine import calibration
+
 SEG_PREFIX = "seg:"
 TOTAL_TARGET = "revenue_growth"
 # a build of several segments together (a company-wide KPI such as total ARR or paid members that no one
@@ -1652,7 +1654,10 @@ def compile_into(payload: dict[str, Any]) -> dict[str, Any]:
             g0 = growth_path(r0, t.get("base_label") or "base", periods) if r0.complete else None
             if g0 is not None:
                 base_own[str(t["target"]).removeprefix(SEG_PREFIX)] = g0
-    for case in cases:
+    # the base case first: the other cases glide by the base's current-year change (calibration.glide), so
+    # they keep their distance from it after the current year
+    base_delta: dict[str, float] = {}
+    for case in sorted(cases, key=lambda c: c != "base"):
         cur = currents.get(case)
         results: dict[str, Result] = {}
         rows: dict[str, tuple[dict[str, float], str, str]] = {}
@@ -1733,12 +1738,36 @@ def compile_into(payload: dict[str, Any]) -> dict[str, Any]:
                         continue
                     v = dict(vals[d])
                     v[p1] = round(v[p1] + delta, 6)
+                    if case == "base":
+                        base_delta[d] = delta
+                    # no cliff after the current year: later years glide from the calibrated level back to
+                    # the path they had, by the last forecast year. A tree's path is rebuilt on every
+                    # recalculation, so it glides every time; a stored row glides once, when it is first
+                    # calibrated (after that its later years may be the analyst's, and are left alone).
+                    gl = base_delta.get(d, delta)
                     if d in rows:
                         g, method, why = rows[d]
-                        rows[d] = (v, f"{method}; {p1} from reported quarters", f"{why} {cal_note}.")
-                    elif abs(delta) > 1e-9 or str(
-                        assumptions[index[(case, d)]].get("method") or ""
-                    ).startswith(CURRENT_METHOD):
+                        v = calibration.glide(v, periods, gl)
+                        rows[d] = (
+                            v,
+                            f"{method}; {p1} from reported quarters",
+                            f"{why} {cal_note}. Later years glide from that level back to the build's "
+                            f"path by {periods[-1]}.",
+                        )
+                        continue
+                    was = str(assumptions[index[(case, d)]].get("method") or "")
+                    first_time = not was.startswith((CURRENT_METHOD, CURRENT_RELEASED))
+                    if first_time and len(periods) > 2 and abs(gl) > 1e-9:
+                        rows[d] = (
+                            calibration.glide(v, periods, gl),
+                            f"{CURRENT_METHOD} ({p1}); later years glide back to the default path by "
+                            f"{periods[-1]}",
+                            f"{cal_note}. Later years glide from that level back to their default path "
+                            f"by {periods[-1]} (no cliff after the current year).",
+                        )
+                    elif was.startswith(CURRENT_METHOD):  # calibrated before: the row keeps its text
+                        rows[d] = (v, was, str(assumptions[index[(case, d)]].get("rationale") or cal_note))
+                    elif abs(delta) > 1e-9:
                         rows[d] = (
                             v,
                             f"{CURRENT_METHOD} ({p1}); later years as set before",

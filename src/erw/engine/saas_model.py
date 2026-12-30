@@ -39,7 +39,7 @@ import math
 import re
 from typing import Any, cast
 
-from erw.engine import driver_tree, model3
+from erw.engine import calibration, driver_tree, latest, model3
 
 TEMPLATE = "saas"
 MODULE = "software_saas"
@@ -937,7 +937,9 @@ def build(base: dict[str, Any], drivers: dict[str, dict[str, float]]) -> dict[st
     return {"rows": rows, "general": general}
 
 
-# the driver of each build that the current year's estimate sets in the first forecast year
+# the driver of each build that the current year's estimate sets in the first forecast year. A ratio
+# (how much ARR or current RPO turns into revenue) takes the whole of it: the year to date measures that
+# ratio. A growth build shares it among its growth drivers (GROWTH_PARTS).
 CURRENT_YEAR_DRIVER = {
     "arr": "arr_conversion",
     "retention": "new_customer_pct",
@@ -946,18 +948,38 @@ CURRENT_YEAR_DRIVER = {
     "subscription": "subscription_growth",
 }
 RATIO_DRIVERS = ("arr_conversion", "crpo_coverage")
+# build -> (driver, the value at which it adds no growth): the drivers whose growth parts share the
+# current year's calibration in their own proportions (calibration.share), so the year-to-date gap is not
+# put on one of them (SaaS rehearsal, SNOW: new customers 15.7% of last year's revenue, then 3.4%)
+GROWTH_PARTS: dict[str, tuple[tuple[str, float], ...]] = {
+    "retention": (("rev_nrr", 1.0), ("new_customer_pct", 0.0)),
+    "customers": (("customer_growth", 0.0), ("arpu_growth", 0.0)),
+    "subscription": (("subscription_growth", 0.0),),
+}
+
+
+def _line0(base: dict[str, Any], drivers: dict[str, dict[str, float]]) -> float | None:
+    return _f(build(base, drivers)["rows"]["line"][0])
 
 
 def calibrate_current_year(
     base: dict[str, Any], drivers: dict[str, dict[str, float]], total: float
-) -> tuple[str, float] | None:
-    """The first forecast year's value of the build's own driver (``CURRENT_YEAR_DRIVER``) that makes that
-    year's revenue equal ``total``, the current year's estimate (reported quarters + guided or estimated
-    rest): ARR conversion for an ARR build (ARR growth stays the lever), new-customer revenue for a
-    retention build, cRPO coverage, revenue per customer or subscription growth. None when the build has
-    no such driver or no first-year revenue (the total build is set through the general drivers)."""
+) -> dict[str, float] | None:
+    """The first forecast year's values of the build's own drivers that make that year's revenue equal
+    ``total``, the current year's estimate (reported quarters + guided or estimated rest).
+
+    * ARR and current-RPO builds: the ratio (ARR conversion, cRPO coverage) the year to date implies; ARR
+      or cRPO growth stays the lever.
+    * Retention, customers x revenue per customer and subscription-growth builds: the growth the year
+      needs, shared among the build's growth drivers in their default proportions (``GROWTH_PARTS``,
+      ``calibration.share``): existing customers and new customers both grow faster or slower, as they did
+      on the way to that growth.
+
+    None when the build has no such driver or no first-year revenue (the total build is set through the
+    general drivers)."""
     s = base["saas"]
-    key = CURRENT_YEAR_DRIVER.get(s["revenue_mode"])
+    mode = s["revenue_mode"]
+    key = CURRENT_YEAR_DRIVER.get(mode)
     periods = list(base["periods"])
     if not key or not periods or key not in drivers:
         return None
@@ -973,24 +995,52 @@ def calibrate_current_year(
     p = periods[0]
     v = _d(drivers, key, p)
     if key == "arr_conversion":
-        new = v * k
-    elif key == "crpo_coverage":
-        new = v / k
-    elif key == "new_customer_pct":
-        nrr = _d(drivers, "rev_nrr", p)
-        new = (nrr + v) * k - nrr
-    else:  # growth rates: arpu_growth, subscription_growth
-        new = (1 + v) * k - 1
-    return key, round(new, 6)
+        return {key: round(v * k, 6)}
+    if key == "crpo_coverage":
+        return {key: round(v / k, 6)}
+    names = [(d, zero) for d, zero in GROWTH_PARTS.get(mode, ((key, 0.0),)) if d in drivers]
+    parts = {d: _d(drivers, d, p) - zero for d, zero in names}
+    zero_of = dict(names)
+    if mode != "customers":  # the line grows by the sum of the parts: exact
+        need = k * (1 + sum(parts.values())) - 1
+        got = calibration.share(parts, need)
+        return {d: round(zero_of[d] + x, 6) for d, x in got.items()}
+    # customers x revenue per customer compounds: find the common factor (or shift) by bisection
+    scale = all(x > 0 for x in parts.values())
+
+    def at(x: float) -> dict[str, float]:
+        return {d: zero_of[d] + (g * x if scale else g + x) for d, g in parts.items()}
+
+    def line(x: float) -> float:
+        trial = {**drivers, **{d: {**drivers[d], p: val} for d, val in at(x).items()}}
+        return _line0(base, trial) or 0.0
+
+    lo, hi = (0.0, 50.0) if scale else (-0.9, 5.0)
+    if not (line(lo) <= target <= line(hi)):
+        new = (1 + v) * k - 1  # out of reach of both: the single driver, as a growth rate
+        return {key: round(new, 6)}
+    for _ in range(50):
+        mid = (lo + hi) / 2
+        if line(mid) < target:
+            lo = mid
+        else:
+            hi = mid
+    return {d: round(val, 6) for d, val in at((lo + hi) / 2).items()}
 
 
 def apply_current_year(
     base: dict[str, Any], rows: list[dict[str, Any]], estimates: dict[str, dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """Assumption rows with the first forecast year of each case's build driver set from the current year's
+    """Assumption rows with the first forecast year of each case's build drivers set from the current year's
     estimate (``driver_tree.current_estimates``), so the year's revenue is the reported quarters plus the
-    rest, as in the general model. A ratio driver also takes that level in later years still at the flat
-    default. The row's method says so; the analyst turns the current year off to set the year by hand."""
+    rest, as in the general model.
+
+    Later years do not fall off a cliff. A ratio driver takes the calibrated level in later years still at
+    the flat default. A growth driver glides: the first time a row is calibrated, its later years move by
+    the base case's change in the first year, fading in a straight line to nothing by the last forecast
+    year (``calibration.glide``), so they end on the long-run default. Once a row carries the current-year
+    label only its first year is reset (a new quarter, new guidance): the later years are the analyst's by
+    then. The row's method says so; the analyst turns the current year off to set the year by hand."""
     if not estimates or not is_saas(base):
         return rows
     periods = list(base["periods"])
@@ -998,7 +1048,7 @@ def apply_current_year(
     for r in rows:
         by.setdefault(r["case"], {})[r["driver"]] = dict(r.get("values") or {})
     out = [dict(r) for r in rows]
-    got_by: dict[str, tuple[str, float]] = {}
+    got_by: dict[str, dict[str, float]] = {}
     for case, est in estimates.items():
         total = _f(est.get("total"))
         if total is None or case not in by:
@@ -1006,28 +1056,50 @@ def apply_current_year(
         got = calibrate_current_year(base, by[case], total)
         if got is not None:
             got_by[case] = got
-    for case, (key, value) in got_by.items():
+    base_got = got_by.get("base") or {}
+    base_old = by.get("base") or {}
+    last = periods[-1] if periods else ""
+    for case, got in got_by.items():
         est = estimates[case]
-        # later years of a ratio (ARR conversion, cRPO coverage) take the level the year to date shows for the
-        # base case, in every case: how much ARR turns into revenue is the company's, not the scenario's (a
-        # downside with less ARR would otherwise keep converting more of it), and growth holds in year 2
-        base_got = got_by.get("base")
-        later = base_got[1] if base_got is not None and base_got[0] == key else value
-        for r in out:
-            if r["case"] == case and r["driver"] == key:
+        shared = [SPECS[d].label if d in SPECS else d for d in got]
+        for key, value in got.items():
+            for r in out:
+                if r["case"] != case or r["driver"] != key:
+                    continue
                 vals = dict(r["values"])
                 old = vals.get(periods[0])
+                first_time = not str(r.get("method") or "").startswith(driver_tree.CURRENT_METHOD)
                 vals[periods[0]] = value
+                tail = ""
                 if key in RATIO_DRIVERS and old is not None:
+                    # later years of a ratio (ARR conversion, cRPO coverage) take the level the year to
+                    # date shows for the base case, in every case: how much ARR turns into revenue is the
+                    # company's, not the scenario's (a downside with less ARR would otherwise keep
+                    # converting more of it), and growth holds in year 2
+                    later = base_got.get(key, value)
                     for p in periods[1:]:
                         if vals.get(p) is not None and abs(float(vals[p]) - float(old)) < 1e-9:
                             vals[p] = later
+                elif key not in RATIO_DRIVERS and first_time and old is not None and len(periods) > 2:
+                    # the cases keep their distance from the base: every case glides by the base's change
+                    b_old = _f((base_old.get(key) or {}).get(periods[0]))
+                    delta = base_got[key] - b_old if key in base_got and b_old is not None else value - old
+                    vals = calibration.glide(vals, periods, delta)
+                    tail = f" Later years glide from that level back to the default path by {last}."
                 r["values"] = vals
                 r["method"] = f"{driver_tree.CURRENT_METHOD}: {est.get('method') or ''}".strip()
-                if not str(r.get("outlier_justification") or "").strip():
-                    r["outlier_justification"] = (
-                        f"{periods[0]} is set by the quarters reported so far ({est.get('method') or ''})."
+                if len(shared) > 1 and first_time:
+                    tail = (
+                        f" The year-to-date growth is shared between {' and '.join(shared)} in their "
+                        f"default proportions.{tail}"
                     )
+                why = str(r.get("outlier_justification") or "").strip()
+                how = est.get("method") or ""
+                now = f"{periods[0]} is set by the quarters reported so far ({how}).{tail}"
+                if not why:
+                    r["outlier_justification"] = now
+                elif first_time and now not in why:
+                    r["outlier_justification"] = f"{why.rstrip('.')}. {now}"
     return out
 
 
@@ -1437,13 +1509,18 @@ def _flat_rate(
     hist = rates.get(driver)
     if not hist:
         return fallback, f"Default {fallback:.1%} (no history)"
-    years = hist.get("years") or []
-    span = f"{years[0]}-{years[-1]}" if len(years) > 1 else (years[0] if years else "")
-    method = f"3-yr average ({span})" if key == "avg3" else f"Last year ({list(hist['by_year'])[-1]})"
-    v = _clip(float(hist[key]), lo, hi)
-    if v != hist[key]:
+    raw, method = latest.level(hist, key)
+    v = _clip(raw, lo, hi)
+    if v != raw:
         method += f", capped to {lo:g}..{hi:g}"
     return round(v, 4), method
+
+
+# ratios of two flows start from the latest twelve months (erw.engine.latest); deferred revenue % revenue is
+# a year-end balance (billing is seasonal) and the retention, ARR and RPO measures are reported at year end
+LATEST_DRIVERS = frozenset(
+    {"subscription_gm", "services_gm", "sm_pct", "ga_pct", "cap_software_pct", "buyback_fcf_pct"}
+)
 
 
 LEVER_LINES = {  # driver -> (label in notes, library key of its own defaults; S&M uses the top-level keys)
@@ -1480,6 +1557,10 @@ def opex_leverage(
         return None
     pts = list(hist["by_year"].items())
     last_y, last = pts[-1][0], float(pts[-1][1])
+    fy_last = last  # the trend is measured over fiscal years; the path starts from the latest level
+    lt = latest.value(hist)
+    if lt is not None:
+        last_y, last = str(hist[latest.LATEST].get("period") or "the latest twelve months"), lt
     mature, lo, hi = float(mature_v), float(lev["min_step"]), float(lev["max_step"])
     if last <= mature + 0.005:
         return None
@@ -1487,21 +1568,25 @@ def opex_leverage(
     recent = pts[-4:]
     n = len(periods)
     if len(recent) > 1:
-        own = (float(recent[0][1]) - last) / (len(recent) - 1)
+        own = (float(recent[0][1]) - fy_last) / (len(recent) - 1)
         trend = (
-            f"its own {short} fell {own:.1%} of revenue a year over {recent[0][0]}-{last_y}"
+            f"its own {short} fell {own:.1%} of revenue a year over {recent[0][0]}-{pts[-1][0]}"
             if own > 0
-            else f"its own {short} did not fall over {recent[0][0]}-{last_y} ({-own:+.1%} a year)"
+            else f"its own {short} did not fall over {recent[0][0]}-{pts[-1][0]} ({-own:+.1%} a year)"
         )
     else:
-        own, trend = lo, f"one reported year ({last_y}), no trend of its own"
+        own, trend = lo, f"one reported year ({pts[-1][0]}), no trend of its own"
     step = _clip(own, lo, hi)
     held = "" if step == own else f", held to {lo:.1%}..{hi:.1%} a year"
-    end = max(mature, last - step * n)
-    vals = _fade(last, end, n)
+    # from the latest twelve months the first forecast year is only part of a year on (latest.year_fraction)
+    first = latest.year_fraction(hist)
+    span = n - 1 + first
+    end = max(mature, last - step * span)
+    vals = [round(last + (end - last) * (first + i) / span, 4) for i in range(n)]
     stop = f", stopping at the mature software level of {mature:.0%}" if end == mature else ""
     method = (
-        f"Operating leverage: {last:.1%} in {last_y}, down {(last - end) / n:.1%} a year to {end:.1%} in "
+        f"Operating leverage: {last:.1%} in {'the ' if lt is not None else ''}{last_y}, down "
+        f"{(last - end) / span:.1%} a year to {end:.1%} in "
         f"{periods[-1]} ({trend}{held}{stop}; industry library)"
     )
     why = (
@@ -1553,6 +1638,57 @@ def spread(base: dict[str, Any], rates: dict[str, Any]) -> dict[str, Any]:
     return driver_tree.spread_of(cands)
 
 
+def _retention_split(
+    drv: str,
+    path: list[float],
+    shift: list[float],
+    share: float,
+    rates: dict[str, Any],
+    periods: list[str],
+    module: str | None,
+) -> tuple[list[float], list[float], str]:
+    """Net revenue retention and new business for one case: (retention path, new-business path, note).
+
+    The case's growth (``path`` + ``shift``) is shared between existing customers (``share``) and new ones,
+    as the base case's growth is: a downside is slower expansion and fewer new customers, not all of it in
+    retention (SaaS rehearsal: a downside NRR of 102% for a company that never reported under 115%).
+    Retention is then held inside its range (``calibration.case_range``: the company's own reported range
+    widened by its largest yearly move, and the industry module's range for retention); what it cannot
+    take goes to new business, so the case's growth is unchanged. New business is not taken below zero."""
+    from erw.ingest import industry_library
+
+    base_nrr = [1 + share * g for g in path]
+    case_nrr = [1 + share * (g + sh) for g, sh in zip(path, shift, strict=True)]
+    rng = calibration.case_range(
+        rates.get(drv),
+        "rate",
+        industry_library.driver_ranges(module or MODULE).get(drv),
+        label="net revenue retention",
+    )
+    nrr, held = calibration.hold(case_nrr, base_nrr, rng, strict=True)
+    new = [max(g + sh - (r - 1), 0.0) for g, sh, r in zip(path, shift, nrr, strict=True)]
+    return (
+        [round(x, 4) for x in nrr],
+        [round(x, 4) for x in new],
+        calibration.held_note(periods, held, rng)
+        + ("; the rest of the case is in new business" if held else ""),
+    )
+
+
+def _hold_cost(
+    drv: str, path: list[float], shift_by: float, rates: dict[str, Any], periods: list[str]
+) -> tuple[list[float], str]:
+    """A cost ratio's path for a case (``path`` less the case's margin shift, never below zero), held
+    inside the company's own range where the base path is inside it. Returns (values, method note)."""
+    moved = [max(x - shift_by, 0.0) for x in path]
+    if not shift_by:
+        return [round(x, 4) for x in moved], ""
+    label = SPECS[drv].label if drv in SPECS else model3.spec(drv).label
+    rng = calibration.case_range(rates.get(drv), "margin", label=label)
+    vals, held = calibration.hold(moved, list(path), rng)
+    return [round(x, 4) for x in vals], calibration.held_note(periods, held, rng)
+
+
 def default_cases(
     base: dict[str, Any],
     rates: dict[str, Any],
@@ -1575,6 +1711,8 @@ def default_cases(
     note = driver_tree.spread_note(sp, periods)
     lv = lever(base)
     lv_label = SPECS.get(lv, model3.spec(lv)).label
+    # a retention build's case moves growth, shared between existing and new customers (_retention_split)
+    lv_what = "growth (retention and new business in their base proportions)" if lv in RETENTION else lv_label
     gen = {(a["case"], a["driver"]): a for a in general_cases}
     req = required_drivers(base)
     out: list[dict[str, Any]] = []
@@ -1583,8 +1721,8 @@ def default_cases(
         m_shift = driver_tree.CASE_MARGIN_SHIFT.get(case, 0.0)
         case_note = {
             "base": "Base case: the company's own history.",
-            "upside": f"Upside: {lv_label} {note}; sales and marketing {-m_shift:+.0%} of revenue.",
-            "downside": f"Downside: {lv_label} {note}; sales and marketing {-m_shift:+.0%} of revenue.",
+            "upside": f"Upside: {lv_what} {note}; sales and marketing {-m_shift:+.0%} of revenue.",
+            "downside": f"Downside: {lv_what} {note}; sales and marketing {-m_shift:+.0%} of revenue.",
         }[case]
         vals_by: dict[str, tuple[list[float], str, str]] = {}
         justify: dict[str, str] = {}
@@ -1604,12 +1742,13 @@ def default_cases(
             if "arr_nrr" in req:
                 nrr0 = float(rates["arr_nrr"]["last"]) if rates.get("arr_nrr") else 1.1
                 share = _clip((nrr0 - 1) / g0, 0.0, 1.0) if g0 > 0 else 0.5
-                nrr = [round(1 + share * g + sh, 4) for g, sh in zip(path, shift, strict=True)]
-                new = [round(g - share * g, 4) for g in path]
+                nrr, new, held_txt = _retention_split(
+                    "arr_nrr", path, shift, share, rates, periods, base.get("template_from")
+                )
                 vals_by["arr_nrr"] = (
                     nrr,
                     f"Last NRR {nrr0:.0%}; retention keeps its {share:.0%} share of ARR growth as it fades: "
-                    f"{fade_txt}",
+                    f"{fade_txt}{held_txt}",
                     "Net revenue retention: expansion less churn on the opening ARR.",
                 )
                 vals_by["new_logo_pct"] = (
@@ -1643,10 +1782,13 @@ def default_cases(
         elif mode == "retention":
             nrr0 = float(rates["rev_nrr"]["last"]) if rates.get("rev_nrr") else 1.1
             share = _clip((nrr0 - 1) / g0, 0.0, 1.0) if g0 > 0 else 0.5
+            nrr, new, held_txt = _retention_split(
+                "rev_nrr", path, shift, share, rates, periods, base.get("template_from")
+            )
             vals_by["rev_nrr"] = (
-                [round(1 + share * g + sh, 4) for g, sh in zip(path, shift, strict=True)],
+                nrr,
                 f"Last NRR {nrr0:.0%}; existing customers keep their {share:.0%} share of growth as it "
-                f"fades: {fade_txt}",
+                f"fades: {fade_txt}{held_txt}",
                 "Net revenue retention applied to last year's revenue.",
             )
             justify["rev_nrr"] = (
@@ -1654,7 +1796,7 @@ def default_cases(
                 "the company's own reported range"
             )
             vals_by["new_customer_pct"] = (
-                [round(g - share * g, 4) for g in path],
+                new,
                 f"Growth {g0:.1%} fading, less the retention part",
                 "Revenue from customers new in the year, as a share of last year's revenue.",
             )
@@ -1752,15 +1894,15 @@ def default_cases(
                 if lev is not None:
                     path_sm, m, why = lev
                     shift_by = m_shift if drv == "sm_pct" else 0.0
-                    vals_by[drv] = ([round(max(x - shift_by, 0.0), 4) for x in path_sm], m, why)
+                    moved, m_held = _hold_cost(drv, path_sm, shift_by, rates, periods)
+                    vals_by[drv] = (moved, m + m_held, why)
                     # a path below the company's own range by design: the reason goes with it, so the
                     # outlier check shows it instead of blocking approval on a default the template chose
                     justify[drv] = f"{m}. {why}"
                     continue
                 v, m = _flat_rate(drv, rates, fb, lo, hi, key)
-                if drv == "sm_pct":
-                    v = round(max(v - m_shift, 0.0), 4)
-                vals_by[drv] = ([v] * n, m, why)
+                moved, m_held = _hold_cost(drv, [v] * n, m_shift if drv == "sm_pct" else 0.0, rates, periods)
+                vals_by[drv] = (moved, m + m_held, why)
         if "rd_pct" in req:  # R&D comes from the general defaults unless it gains leverage with scale
             lev = opex_leverage(rates, periods, "rd_pct")
             if lev is not None:
@@ -1894,6 +2036,8 @@ def shift_margin(drivers: dict[str, dict[str, float]], dm: float) -> dict[str, d
 
 __all__ = [
     "CURRENT_YEAR_DRIVER",
+    "GROWTH_PARTS",
+    "LATEST_DRIVERS",
     "MODES",
     "SPECS",
     "TEMPLATE",

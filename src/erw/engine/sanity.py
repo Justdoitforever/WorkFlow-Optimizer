@@ -30,7 +30,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from erw.engine import basis as bs
-from erw.engine import model3
+from erw.engine import calibration, model3
 from erw.engine.benchmarks import LABELS, MEASURES, BenchmarkRange, unavailable
 
 HISTORY, INDUSTRY, STREET, VALUATION, TEMPLATE = "history", "industry", "street", "valuation", "template"
@@ -482,6 +482,94 @@ def history_checks(
             HISTORY,
             f"{len(no_history)} other driver{'' if len(no_history) == 1 else 's'}",
             "no reported history to compare with: " + ", ".join(sorted(no_history)),
+            "the company's reported history (Stage 3)",
+        )
+
+
+def jump_checks(result: Result, forecast: Mapping[str, Any]) -> None:
+    """A driver that moves more from one year to the next than it ever did in the company's reported
+    history and far more than in the rest of its forecast path (``calibration.jumps``): the cliff after a
+    current year calibrated on one driver, a default that restarts from a stale level, an edit to one year
+    only. Base case, the drivers the model uses; the first forecast year is compared with the latest
+    reported level unless the reported quarters set it. A driver with fewer than two reported year-on-year
+    moves is checked against its own path only (an unmistakable cliff), and listed as not measured against
+    history when nothing is found."""
+    schedules = forecast.get("schedules") or {}
+    base, rates = schedules.get("base") or {}, schedules.get("base_rates") or {}
+    periods = [str(p) for p in base.get("periods") or []]
+    if not periods:
+        return
+    used = _used_drivers(forecast)
+    short: list[str] = []
+    for a in forecast.get("assumptions") or []:
+        driver = str(a.get("driver") or "")
+        if a.get("case") != "base" or driver not in used:
+            continue
+        sp = model3.spec(driver, base)
+        if sp.kind not in calibration.MIN_STEP:
+            continue
+        hist = rates.get(driver)
+        values = {str(p): float(v) for p, v in (a.get("values") or {}).items() if _f(v) is not None}
+        # a first year set from the reported quarters is a fact: it is not measured against last year
+        reported = "from reported quarters" in str(a.get("method") or "")
+        got = calibration.jumps(
+            values, periods, hist, sp.kind, str(base.get("label") or ""), first_reported=reported
+        )
+        if got is None:
+            if (
+                hist
+                and calibration.largest_step(hist.get("by_year"), None) is None
+                and len(set(values.values())) > 1
+            ):
+                short.append(sp.label)
+            continue
+        unit = _unit(sp.kind)
+
+        def pts(v: float, unit: str = unit) -> str:
+            return f"{abs(v) * 100:.1f} points" if unit == "pct" else fmt(abs(v), unit)
+
+        move = pts(got["move"])
+        typical = f"the typical move in the rest of its forecast path ({pts(got['typical'])} a year)"
+        if got["largest"] is not None:
+            bench_text = (
+                f"its largest year-on-year move in {got['steps'] + 1} reported periods, {pts(got['largest'])}"
+            )
+            than = f"more than {calibration.JUMP_FACTOR:g}x {bench_text}, and than {typical}"
+        else:
+            bench_text = typical
+            than = (
+                f"more than {calibration.CLIFF_FACTOR:g}x {typical}; fewer than three reported years, so "
+                "it is not measured against the company's history"
+            )
+        result.flags.append(
+            Flag(
+                id=f"{HISTORY}.jump.{driver}",
+                stage=4,
+                group=HISTORY,
+                label=f"{sp.label}: year-on-year jump",
+                text=(
+                    f"{sp.label} moves from {fmt(got['from_value'], unit)} in {got['from']} to "
+                    f"{fmt(got['to_value'], unit)} in {got['to']} ({move} "
+                    f"{'up' if got['move'] > 0 else 'down'}), {than}. "
+                    "A cliff from one year to the next usually means one year was set apart "
+                    "from the others (a current year calibrated on this driver alone, or an edit to one "
+                    "year): spread the change over the build's drivers, or let later years glide."
+                ),
+                value=got["to_value"],
+                unit=unit,
+                period=str(got["to"]),
+                benchmark=bench_text,
+                source="the company's reported history (Stage 3)",
+                where=f"Stage 4: assumptions table, {sp.label}",
+                direction="above" if got["move"] > 0 else "below",
+            )
+        )
+    if short:
+        result.miss(
+            f"{HISTORY}.jump",
+            HISTORY,
+            "Year-on-year jumps",
+            "fewer than three reported years to measure a normal move against: " + ", ".join(sorted(short)),
             "the company's reported history (Stage 3)",
         )
 
@@ -1292,6 +1380,7 @@ def review(
         result.miss("forecast", HISTORY, "Forecast", "Stage 4 has no base-case statements yet")
         return result
     history_checks(result, forecast, history)
+    jump_checks(result, forecast)
     industry_checks(result, forecast, benchmarks)
     street_checks(result, forecast, valuation, street_rows)
     template_checks(result, forecast, rules, module)

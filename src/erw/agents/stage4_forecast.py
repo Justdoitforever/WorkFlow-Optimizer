@@ -19,8 +19,8 @@ from typing import Any
 
 from erw.agents.base import AgentContext, register
 from erw.domain.models import ClaimType, Evidence, Proposal, StageId
-from erw.engine import bank_model, model3, quarters, saas_model
-from erw.engine.forecast import CASES, DRIVERS, default_cases, required_drivers
+from erw.engine import bank_model, latest, model3, quarters, saas_model
+from erw.engine.forecast import CASES, DRIVERS, LATEST_DRIVERS, default_cases, required_drivers
 from erw.engine.history import HistoryTable, base_rates, base_year, history_table
 
 
@@ -143,6 +143,53 @@ class ForecastAgent:
             + (f" Not reported, so not modelled or estimated: {missing}." if missing else "")
         )
 
+    def _latest(
+        self,
+        ctx: AgentContext,
+        table: HistoryTable,
+        history: dict[str, Any],
+        base: dict[str, Any],
+        rates: dict[str, Any],
+    ) -> None:
+        """Add the latest twelve months to the history ratios (``erw.engine.latest``), so ratio defaults
+        start from the latest reported period and not from a fiscal year that is three quarters old. The
+        same history function as the template's own computes them; a line without all the quarters keeps
+        the last fiscal year, and the note says how many drivers were updated."""
+        facts = history.get("facts") or []
+        got = latest.ttm_facts(facts, list(table.fy_ends))
+        if got is None:
+            return
+        facts2, info = got
+        t2 = history_table(facts2)
+        if not t2.fy_ends or t2.fy_ends[-1] != info["end"]:
+            return
+        r2 = base_rates(t2)
+        allowed = set(LATEST_DRIVERS)
+        try:
+            if bank_model.is_bank(base):
+                r2.update(bank_model.bank_rates(t2))
+                allowed = set(bank_model.LATEST_DRIVERS)
+            elif saas_model.is_saas(base):
+                base2 = base_year(t2)
+                if base2 is not None:
+                    saas2 = saas_model.saas_base(t2, facts2, base2, self._company(ctx))
+                    r2.update(saas_model.saas_rates(t2, saas2))
+                    allowed |= set(saas_model.LATEST_DRIVERS)
+        except Exception as exc:  # noqa: BLE001 - the template's ratios keep the fiscal year, and say so
+            ctx.notes.append(
+                f"Latest twelve months: the template's own ratios could not be computed for the "
+                f"{info['period']} ({type(exc).__name__}: {exc}); they start from {info['base']}."
+            )
+        done = latest.attach(rates, r2, info, allowed)
+        if done:
+            ctx.notes.append(
+                f"Ratio defaults start from the {info['period']} ({info['base']} + {info['quarters']} "
+                f"reported quarter{'s' if info['quarters'] > 1 else ''} - the same a year earlier), not "
+                f"from {info['base']}: {len(done)} cost, margin or payout "
+                f"ratio{'s' if len(done) > 1 else ''}. Balance-sheet ratios "
+                "and rates on opening balances keep the fiscal year end (quarter-end balances are seasonal)."
+            )
+
     def propose(self, ctx: AgentContext) -> list[Proposal]:
         history = ctx.input.effective().get("history", {})
         table = history_table(history.get("facts", []))
@@ -152,6 +199,7 @@ class ForecastAgent:
         rates = base_rates(table)
         current = ctx.current_payload or {}
         capital = self._template(ctx, table, history, base, rates)
+        self._latest(ctx, table, history, base, rates)
         have = {(a.get("case"), a.get("driver")) for a in current.get("assumptions", [])}
         evidence = [
             Evidence(source_type="stage3", ref=item, locator=src.split(";")[0], page=src.rsplit("; ", 1)[-1])

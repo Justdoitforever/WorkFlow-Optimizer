@@ -17,7 +17,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from erw.engine import bank_model, driver_tree, model3, non_gaap, quarters, saas_model
+from erw.engine import bank_model, calibration, driver_tree, latest, model3, non_gaap, quarters, saas_model
 
 DRIVERS: dict[str, tuple[str, str]] = {
     k: (s.label, s.kind)
@@ -130,6 +130,27 @@ DEFAULTS: dict[str, tuple[float, float, float, str]] = {
     "debt_rate": (0.045, 0.0, 0.15, "avg3"),
     "cash_yield": (0.03, 0.0, 0.10, "avg3"),
 }
+# ratios of two flows: their default starts from the latest twelve months when the current year's quarters
+# are reported (erw.engine.latest). Days and other balance ratios keep the fiscal year end (seasonal
+# quarter-end balances); rates on opening balances keep the fiscal year (an average over nine months is not
+# a year's).
+LATEST_DRIVERS = frozenset(
+    {
+        "gross_margin",
+        "opex_pct",
+        "rd_pct",
+        "sga_pct",
+        "other_opex_pct",
+        "ebit_margin",
+        "sbc_pct",
+        "tax_rate",
+        "da_pct",
+        "capex_pct",
+        "payout_pct",
+        "dividend_pct",
+        "buyback_pct",
+    }
+)
 DEFAULT_NOTES = {
     "debt_rate": "Default 4.5% on opening debt (no interest expense in the history).",
     "cash_yield": "Default 3% on opening cash and marketable securities.",
@@ -179,11 +200,9 @@ def default_value(driver: str, base: dict[str, Any], rates: dict[str, Any]) -> t
         if driver in ("nwc_pct", "other_ca_pct", "other_cl_pct", "capex_pct", "sbc_pct"):
             return 0.0, "Not reported: left at zero"
     if hist:
-        years = hist.get("years") or []
-        span = f"{years[0]}-{years[-1]}" if len(years) > 1 else (years[0] if years else "")
-        method = f"3-yr average ({span})" if key == "avg3" else f"Last year ({list(hist['by_year'])[-1]})"
-        v = _clip(hist[key], lo, hi)
-        if v != hist[key]:
+        raw, method = latest.level(hist, key)
+        v = _clip(raw, lo, hi)
+        if v != raw:
             method += f", capped to {lo:g}..{hi:g}"
         return round(v, 4), method
     return fallback, "Default (no history)"
@@ -295,8 +314,14 @@ def default_cases(
                 why = f"{model3.spec(driver, base).label}: {method}."
             else:
                 v, method = default_value(driver, base, rates)
-                v += m_shift if driver == margin_key else 0.0
                 vals = [round(v, 4)] * n
+                if driver == margin_key and m_shift:
+                    # the case's margin stays inside the company's own range (calibration.case_range)
+                    rng = calibration.case_range(
+                        hist, model3.spec(driver, base).kind, label=model3.spec(driver, base).label
+                    )
+                    vals, held = calibration.hold([round(v + m_shift, 4)] * n, vals, rng)
+                    method += calibration.held_note(periods, held, rng)
                 why = DEFAULT_NOTES.get(driver, "")
             kind = model3.spec(driver, base).kind
             if hist and kind != "days":

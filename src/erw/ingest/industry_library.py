@@ -136,6 +136,19 @@ def operating_leverage(module_id: str | None) -> dict[str, Any]:
     return {}
 
 
+def driver_ranges(module_id: str | None) -> dict[str, dict[str, Any]]:
+    """The module's ``driver_ranges``: driver -> {low, high, source}, the range an upside or downside value
+    of that driver stays inside (erw.engine.calibration.case_range). {} when the module gives none: a
+    scenario is then held to the company's own history only."""
+    if not module_id:
+        return {}
+    for m in _raw().get("modules", []):
+        if m.get("id") == module_id:
+            got = m.get("driver_ranges") or {}
+            return {str(k): dict(v) for k, v in got.items() if isinstance(v, dict)}
+    return {}
+
+
 def families() -> tuple[dict[str, Any], ...]:
     """The KPI vocabulary's families as stored: {key, label, pattern, industries}."""
     return tuple(_raw().get("families") or ())
