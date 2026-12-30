@@ -647,6 +647,12 @@ class DriverTreeAgent:
         base = (current.get("schedules") or {}).get("base") or base_year(t)
         if not base or not base.get("periods"):
             return []
+        if not base.get("current_year_rule"):  # the base year is still a proposal when both agents run once
+            from erw.ingest import industry_library
+
+            pack = str((effective.get(StageId.BUSINESS.key) or {}).get("industry_pack_id") or "")
+            rule = industry_library.current_year_rule(pack)
+            base = {**base, "current_year_rule": rule} if rule else base
         if self._bank(base, effective, t):
             ctx.notes.append(
                 "Bank: no segment revenue trees. The bank forecast template is the Stage 2 bank driver tree "
@@ -898,6 +904,8 @@ class DriverTreeAgent:
                         f" {base_fy} includes a material acquisition or divestiture, and the filings read do "
                         f"not say what it did to {series[level].label.lower()}: that growth is as reported."
                     )
+            if dt.steps_only(base):
+                tree["case_step"] = True
             tree = dt.build(tree, chosen, periods)
             for n in tree["nodes"]:
                 # a driver with no series of its own (net new ARR in an ARR build): brokers' line by its name

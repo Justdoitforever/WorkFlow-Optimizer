@@ -505,7 +505,13 @@ def wacc_proposals(
         elif not cover_usable:
             ctx.notes.append(
                 "Cost of debt: not proposed. A rating read off interest cover does not apply ("
-                + ("the company holds net cash" if net_cash else "no operating profit covers the interest")
+                + (
+                    "the company holds net cash"
+                    if net_cash
+                    else "the approved history has no interest expense, so cover cannot be measured"
+                    if not interest
+                    else "no operating profit covers the interest"
+                )
                 + "), and the filings give no usable interest expense / debt"
                 + (f" ({filed:.1%})" if filed else "")
                 + ". Enter the yield on the company's debt or its rating's spread."

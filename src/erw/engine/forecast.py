@@ -197,6 +197,8 @@ def default_value(driver: str, base: dict[str, Any], rates: dict[str, Any]) -> t
         return 0.0, "Financial company: interest is in revenue and operating costs, not financing"
     fallback, lo, hi, key = DEFAULTS.get(driver, (0.0, -1e9, 1e9, "avg3"))
     hist = rates.get(driver)
+    if driver == "buyback_pct" and hist and rates.get("dividend_pct"):
+        return _buyback_share(hist, rates, base, lo, hi, key)
     if not hist:
         # no reported history: borrow a related ratio, or leave the line out (zero) rather than invent it
         alt = {"ebit_margin": "pretax_margin", "capex_pct": "da_pct"}.get(driver)
@@ -216,6 +218,30 @@ def default_value(driver: str, base: dict[str, Any], rates: dict[str, Any]) -> t
             method += f", capped to {lo:g}..{hi:g}"
         return round(v, 4), method
     return fallback, "Default (no history)"
+
+
+def _buyback_share(
+    hist: dict[str, Any], rates: dict[str, Any], base: dict[str, Any], lo: float, hi: float, key: str
+) -> tuple[float, str]:
+    """Buybacks as a share of net income, no more than earnings or free cash flow can pay after the
+    dividend. A company that paid out more than it earned did so from its cash or by borrowing; held for
+    five years with no new debt in the defaults, that drives cash below zero."""
+    raw, method = latest.level(hist, key)
+    v = _clip(raw, lo, hi)
+    if v != raw:
+        method += f", capped to {lo:g}..{hi:g}"
+    dividend, _ = default_value("dividend_pct", base, rates)
+    fcf = (rates.get("fcf_to_ni") or {}).get("avg3")
+    source = max(1.0, fcf if fcf is not None else 1.0)
+    room = max(source - dividend, 0.0)
+    if v > room:
+        paid = "free cash flow" if source > 1.0 else "net income"
+        method += (
+            f" was {v:.0%}, held at {room:.0%}: with dividends of {dividend:.0%} more than that is above "
+            f"{paid} and would have to be borrowed"
+        )
+        v = room
+    return round(v, 4), method
 
 
 def _growth_path(g0: float, n: int) -> list[float]:
@@ -276,19 +302,19 @@ def default_cases(
     seg_g = _segment_growth(base, rates, g0)
     margin_key = "gross_margin" if base.get("gross_profit") is not None else "ebit_margin"
     spread = revenue_spread(rates)
-    sv = float(spread["value"])
+    sv, step = float(spread["value"]), driver_tree.steps_only(base)
     up_m, down_m = driver_tree.CASE_MARGIN_SHIFT["upside"], driver_tree.CASE_MARGIN_SHIFT["downside"]
     shifts = {
         "base": ([0.0] * n, 0.0, "Base case: history-anchored defaults."),
         "upside": (
-            [driver_tree.case_shift("upside", i, n, sv) for i in range(n)],
+            [driver_tree.case_shift("upside", i, n, sv, step) for i in range(n)],
             up_m,
-            f"Upside: growth {driver_tree.spread_note(spread, periods)}; margin {up_m:+.0%}.",
+            f"Upside: growth {driver_tree.spread_note(spread, periods, step)}; margin {up_m:+.0%}.",
         ),
         "downside": (
-            [driver_tree.case_shift("downside", i, n, sv) for i in range(n)],
+            [driver_tree.case_shift("downside", i, n, sv, step) for i in range(n)],
             down_m,
-            f"Downside: growth {driver_tree.spread_note(spread, periods)}; margin {down_m:+.0%}.",
+            f"Downside: growth {driver_tree.spread_note(spread, periods, step)}; margin {down_m:+.0%}.",
         ),
     }
     out: list[dict[str, Any]] = []

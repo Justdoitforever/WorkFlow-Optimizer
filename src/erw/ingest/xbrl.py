@@ -92,7 +92,13 @@ LINE_ITEMS: list[tuple[str, str, list[str], str, str]] = [
     # erw.engine.statements): the long-term part alone would leave out what falls due within the year
     ("debt", "Total debt", ["LongTermDebt"], "stock", "USD"),
     ("inventory", "Inventory", ["InventoryNet"], "stock", "USD"),
-    ("receivables", "Accounts receivable", ["AccountsReceivableNetCurrent"], "stock", "USD"),
+    (
+        "receivables",
+        "Accounts receivable",
+        ["AccountsReceivableNetCurrent", "ReceivablesNetCurrent"],
+        "stock",
+        "USD",
+    ),
     (
         "payables",
         "Accounts payable",
@@ -154,7 +160,17 @@ LINE_ITEMS: list[tuple[str, str, list[str], str, str]] = [
         "USD",
     ),
     ("current_assets", "Total current assets", ["AssetsCurrent"], "stock", "USD"),
-    ("ppe", "Property, plant and equipment, net", ["PropertyPlantAndEquipmentNet"], "stock", "USD"),
+    (
+        "ppe",
+        "Property, plant and equipment, net",
+        [
+            "PropertyPlantAndEquipmentNet",
+            # with finance-lease assets in the line, as many balance sheets print it since ASC 842
+            "PropertyPlantAndEquipmentAndFinanceLeaseRightOfUseAssetAfterAccumulatedDepreciationAndAmortization",
+        ],
+        "stock",
+        "USD",
+    ),
     ("goodwill", "Goodwill", ["Goodwill"], "stock", "USD"),
     (
         "intangibles",
@@ -168,7 +184,12 @@ LINE_ITEMS: list[tuple[str, str, list[str], str, str]] = [
         "current_debt",
         "Current portion of debt",
         # everything due within a year (commercial paper included) before the maturing long-term part alone
-        ["DebtCurrent", "LongTermDebtCurrent", "LongTermDebtAndCapitalLeaseObligationsCurrent"],
+        [
+            "DebtCurrent",
+            "LongTermDebtCurrent",
+            "LongTermDebtAndCapitalLeaseObligationsCurrent",
+            "ShortTermBorrowings",
+        ],
         "stock",
         "USD",
     ),

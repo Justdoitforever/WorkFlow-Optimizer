@@ -141,3 +141,50 @@ def test_basic_shares_stand_in_only_when_the_filed_eps_proves_nothing_is_dilutiv
     assert shares(6.40) == [] and shares(None) == []  # diluted below basic, or not filed: no count
     (own,) = shares(6.70, WeightedAverageNumberOfDilutedSharesOutstanding=("shares", 101.0))
     assert own.value == 101.0
+
+
+# ------------------------------------------------------------------ cases and payouts
+def test_cases_of_price_set_revenue_differ_in_level_not_in_trend() -> None:
+    rows = three_segments() + quarters("revenue", SPIKE)
+    out = accept_all(*propose(rows, {"industry_pack_id": "oil_gas_ep"}))
+    up, base, down = (growth(out, c) for c in ("upside", "base", "downside"))
+    assert up[1] > base[1] > down[1]
+    assert up[2:] == pytest.approx(base[2:], abs=2e-3) and down[2:] == pytest.approx(base[2:], abs=2e-3)
+    usual = accept_all(*propose(rows, {"industry_pack_id": "industrials"}))
+    assert growth(usual, "upside")[3] > growth(usual)[3] + 0.005
+
+
+def test_builds_proposed_before_the_base_year_is_accepted_follow_the_rule() -> None:
+    """Run all proposes the base year and the builds in one pass, so the builds cannot read it there."""
+    from erw.agents.base import AgentContext
+    from erw.agents.stage4_drivers import DriverTreeAgent
+    from erw.domain.models import StageId, StageInput
+
+    facts = three_segments() + quarters("revenue", SPIKE)
+    inp = StageInput(inherited={"history": {"facts": facts}, "business": {"industry_pack_id": "airlines"}})
+    trees = DriverTreeAgent().propose(AgentContext(run_id="", stage=StageId.FORECAST, input=inp))
+    builds = [t.proposed_value for t in trees if t.target_path.startswith("schedules.driver_trees.")]
+    assert builds and all(b.get("case_step") for b in builds)
+
+
+def _payer(buybacks: float, cfo: float) -> list[dict[str, Any]]:
+    from tests.unit.stage4.test_driver_tree import flow
+
+    years = (2023, 2024, 2025)
+    rows = flow("dividends", dict.fromkeys(years, 75.0)) + flow("buybacks", dict.fromkeys(years, buybacks))
+    return annual() + rows + flow("cfo", dict.fromkeys(years, cfo))
+
+
+def _buyback(facts: list[dict[str, Any]]) -> tuple[float, str, float]:
+    payload, _ = propose(facts)
+    rows = {a["driver"]: a for a in payload["assumptions"] if a["case"] == "base"}
+    first = lambda d: next(iter(rows[d]["values"].values()))  # noqa: E731
+    return first("buyback_pct"), rows["buyback_pct"]["method"], first("dividend_pct")
+
+
+def test_default_buybacks_stop_at_what_earnings_or_free_cash_flow_pay() -> None:
+    v, method, div = _buyback(_payer(120.0, 150.0))  # net income is about 140
+    assert v + div == pytest.approx(1.0, abs=1e-3) and "would have to be borrowed" in method
+    v, method, div = _buyback(_payer(120.0, 300.0))  # cash flow well above earnings: the history stands
+    assert v + div > 1.2 and "held at" not in method
+    assert "held at" not in _buyback(_payer(20.0, 150.0))[1]

@@ -93,5 +93,6 @@ def test_the_forecast_builds_without_gross_profit_or_operating_income():
 def test_an_empty_forecast_cannot_be_approved():
     from erw.domain.stages.stage4_forecast import ForecastStage, ForecastView
 
-    issues = ForecastStage().rule_issues(ForecastView())
-    assert any("no forecast" in i for i in issues)
+    history = {"history": {"facts": _company()}}
+    assert any("no forecast" in i for i in ForecastStage().context_issues(ForecastView(), history))
+    assert ForecastStage().context_issues(ForecastView(), {}) == []  # no history: nothing was missed

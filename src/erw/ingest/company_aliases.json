@@ -42,6 +42,13 @@
     {"alias": "tiktok", "name": "ByteDance", "ticker": ""},
     {"alias": "samsung", "name": "Samsung Electronics", "ticker": ""},
     {"alias": "aldi", "name": "Aldi", "ticker": ""},
-    {"alias": "lidl", "name": "Lidl", "ticker": ""}
+    {"alias": "lidl", "name": "Lidl", "ticker": ""},
+    {"alias": "alaska airlines", "name": "Alaska Air Group, Inc.", "ticker": "ALK"},
+    {"alias": "frontier airlines", "name": "Frontier Group Holdings, Inc.", "ticker": "ULCC"},
+    {"alias": "hawaiian airlines", "name": "Alaska Air Group, Inc.", "ticker": "ALK"},
+    {"alias": "wabtec", "name": "Westinghouse Air Brake Technologies Corporation", "ticker": "WAB"},
+    {"alias": "john deere", "name": "Deere & Company", "ticker": "DE"},
+    {"alias": "british airways", "name": "International Consolidated Airlines Group", "ticker": ""},
+    {"alias": "skyteam", "name": "SkyTeam", "ticker": ""}
   ]
 }

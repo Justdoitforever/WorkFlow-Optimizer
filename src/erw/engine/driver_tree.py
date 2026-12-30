@@ -553,9 +553,16 @@ def spread_of(
     return {"value": round(v, 6), "method": method, "basis": "street" if br and why == br[1] else "history"}
 
 
-def case_shift(case: str, i: int, n: int, spread: float) -> float:
+def case_shift(case: str, i: int, n: int, spread: float, step: bool = False) -> float:
     """Growth offset of a case in forecast year ``i`` (0-based) of ``n``: +/- the spread in the first year,
-    fading to half of it by the last (uncertainty narrows as growth converges)."""
+    fading to half of it by the last (uncertainty narrows as growth converges).
+
+    ``step`` (revenue set by a price, ``schedules.base.current_year_rule``): the offset applies in the first
+    two years only. A price or fare cycle moves the level, up or down; repeated every year it would say
+    the price keeps rising, or falling, for five years. (The first year is usually set from reported
+    quarters, so the second carries the case.)"""
+    if step:
+        return CASE_SIGN.get(case, 0.0) * spread if i <= 1 else 0.0
     fade_k = 1.0 - 0.5 * i / (n - 1) if n > 1 else 1.0
     return CASE_SIGN.get(case, 0.0) * spread * fade_k
 
@@ -577,8 +584,18 @@ def flow_path(base: list[float], level0: float | None, case: str, spread: float)
     return out
 
 
-def spread_note(spread: dict[str, Any], periods: list[str]) -> str:
+def steps_only(base: dict[str, Any] | None) -> bool:
+    """The industry library says this company's revenue moves in steps with a price, not in trends."""
+    return ((base or {}).get("current_year_rule") or {}).get("later_years") == "default_path"
+
+
+def spread_note(spread: dict[str, Any], periods: list[str], step: bool = False) -> str:
     s = float(spread["value"])
+    if step:
+        return (
+            f"Upside / downside +/-{s:.1%} in the first two years, then the base case's growth (a change in "
+            f"the level, not the trend): {spread['method']}"
+        )
     tail = f", fading to {s / 2:.1%} by {periods[-1]}" if len(periods) > 1 else ""
     return f"Upside / downside +/-{s:.1%}{tail}: {spread['method']}"
 
@@ -840,6 +857,7 @@ def _default_path(
     spread: float = 0.0,
     level0: float | None = None,
     acquired: float | None = None,
+    step: bool = False,
 ) -> tuple[list[float] | None, str]:
     """(values per forecast year, how they were set) for one input node. ``spread``: the case offset on
     the lever's growth (spread_of); ``level0``: the level a flow lever adds to (opening ARR for net new ARR),
@@ -856,7 +874,7 @@ def _default_path(
         g0 = _clip(g0, *growth_range)
         path = fade(g0, n)
         if spec.lever:
-            path = [round(g + case_shift(case, i, n, spread), 4) for i, g in enumerate(path)]
+            path = [round(g + case_shift(case, i, n, spread, step), 4) for i, g in enumerate(path)]
         return path, f"Last year {g0:.1%} fading to {TERMINAL_GROWTH:.0%}"
     if v0 is None:
         return None, "No base-year value: enter one"
@@ -870,7 +888,7 @@ def _default_path(
             said = f"last year without {acquired:,.0f} acquired; {g:.1%} as reported"
             g = organic
         g0 = _clip(g if g is not None else TERMINAL_GROWTH, -0.3, 0.5)
-        gs = [g + case_shift(case, i, n, spread) for i, g in enumerate(fade(g0, n))]
+        gs = [g + case_shift(case, i, n, spread, step) for i, g in enumerate(fade(g0, n))]
         out, level = [], v0
         for g in gs:
             level *= 1 + g
@@ -902,6 +920,7 @@ def build(
     old_nodes = {n["key"]: n for n in t.get("nodes") or []}
     p = PATTERNS.get(pattern) or PATTERNS["growth"]
     base_fy = fy(t.get("base_label") or "")
+    step = bool(t.get("case_step"))  # price-set revenue: set by the agent from the base year's rule
     hist = implied_history(p.pattern_id, t)
     specs: list[NodeSpec] = list(p.nodes)
     rev_formula = p.formula
@@ -972,7 +991,16 @@ def build(
             for case in CASES:
                 rng = (-0.2, 0.5) if t.get("target") == TOTAL_TARGET or s.key != "growth" else (-0.5, 1.5)
                 vals, method = _default_path(
-                    s, h, base_fy, periods, case, rng, float(spread["value"]) if spread else 0.0, level0, deal
+                    s,
+                    h,
+                    base_fy,
+                    periods,
+                    case,
+                    rng,
+                    float(spread["value"]) if spread else 0.0,
+                    level0,
+                    deal,
+                    step=step,
                 )
                 if vals is not None:
                     node["values"][case] = dict(zip(periods, vals, strict=True))
@@ -1004,7 +1032,7 @@ def build(
             if spread:
                 node["spread"] = spread
                 if node["values"]:
-                    node["method"] = f"{node['method']}. {spread_note(spread, periods)}"
+                    node["method"] = f"{node['method']}. {spread_note(spread, periods, step)}"
         nodes.append(node)
     t["pattern"] = p.pattern_id
     t["formula"] = rev_formula
@@ -1683,7 +1711,7 @@ def compile_into(payload: dict[str, Any]) -> dict[str, Any]:
     # they keep their distance from it after the current year
     base_delta: dict[str, float] = {}
     rule = base.get("current_year_rule") or {}  # industry library: price-set revenue does not trend
-    step_only = rule.get("later_years") == "default_path"
+    step_only = steps_only(base)
     for case in sorted(cases, key=lambda c: c != "base"):
         cur = currents.get(case)
         results: dict[str, Result] = {}

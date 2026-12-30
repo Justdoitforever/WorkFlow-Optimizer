@@ -95,6 +95,9 @@ class ForecastStage(StageSpec):
         from erw.ingest.share_splits import STEP_4, base_mismatch
 
         history = inherited.get(StageId.HISTORY.key) or {}
+        if history.get("facts") and not model.assumptions and not model.statements:
+            # nothing failed because there was nothing to check: Stage 5 then had nothing to value
+            return ["no forecast: the approved history has figures but this stage has no assumptions"]
         why = base_mismatch(history, (model.schedules or {}).get("base") or {})
         return [f"{why} {STEP_4}"] if why else []
 
@@ -131,9 +134,6 @@ class ForecastStage(StageSpec):
                 assumptions = [Assumption.model_validate(a) for a in fresh["assumptions"]]
         else:
             issues += [f"check failed: {name}" for name, ok in model.model_checks.items() if not ok]
-            if not model.statements:
-                # nothing failed because there was nothing to check: Stage 5 then had nothing to value
-                issues.append("no forecast: the stage has no assumptions and no statements")
         issues += [
             f"outlier assumption '{a.driver}' ({a.case}) needs a justification"
             for a in assumptions

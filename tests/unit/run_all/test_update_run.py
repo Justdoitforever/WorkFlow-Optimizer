@@ -17,7 +17,7 @@ from erw.services import run_all, update_run
 from erw.services.repository import Repository
 from tests.fixtures_payloads import VALID
 from tests.unit.exhibits.test_exhibits import industrial
-from tests.unit.run_all.test_new_filings import HISTORY, Edgar, completed
+from tests.unit.run_all.test_new_filings import HISTORY, TYPED_FORECAST, Edgar, completed
 
 FILINGS = [
     {
@@ -135,6 +135,8 @@ def test_inputs_the_analyst_added_are_carried_with_the_stage(wf, runs, session_f
         payload = copy.deepcopy(VALID[s])
         if s == StageId.HISTORY:
             payload = {**payload, "statements_tie": True, **copy.deepcopy(HISTORY)}
+        if s == StageId.FORECAST:
+            payload.update(copy.deepcopy(TYPED_FORECAST))
         wf.create_draft(base.run_id, s, payload)
         if s == StageId.FORECAST:
             wf.add_user_input(base.run_id, s, UserInput(kind="note", content="CET1 15.0%"))

@@ -43,6 +43,11 @@ HISTORY = {
     ]
 }
 
+# a forecast typed by hand: a run whose history has figures cannot be approved with an empty Stage 4
+TYPED_FORECAST = {
+    "statements": {"base": {"periods": ["FY2026E"], "income_statement": {"revenue": [250000.0]}}}
+}
+
 
 class Edgar:
     """A SecClient stand-in: the fixture's filing list, or an error."""
@@ -75,6 +80,8 @@ def completed(wf, runs, ticker="NVDA", history=None, extra=None):
                 "statements_tie": True,
                 **copy.deepcopy(history if history is not None else HISTORY),
             }
+        if s == StageId.FORECAST:
+            payload.update(copy.deepcopy(TYPED_FORECAST))
         payload.update((extra or {}).get(s, {}))
         wf.create_draft(run.run_id, s, payload)
         wf.submit(run.run_id, s)

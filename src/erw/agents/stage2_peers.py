@@ -66,6 +66,13 @@ STOP = {
     *"exhibit figure overweight underweight outperform underperform consensus estimates".split(),
     *"guidance continued rising".split(),
 }
+# first words many companies share: alone they say nothing about which company is meant
+PLACE_WORDS = {
+    *"american british canadian national united general first international global pacific atlantic".split(),
+    *"southern northern western eastern southwest northwest northeast southeast central royal new".split(),
+    *"alaska hawaiian texas california florida spirit frontier liberty pioneer summit horizon".split(),
+}
+COUNTRY_TAIL = {"states", "kingdom", "nations", "arab"}
 # Capitalised finance shorthand that is also somebody's ticker (ARR = Armour Residential REIT). A bare
 # ticker never counts when it is one of these; the company's name still does.
 ACRONYMS = {
@@ -146,6 +153,8 @@ def clean_name(raw: str) -> str:
     name = re.sub(r"\s+(Inc|Corp|Corporation|Ltd|LLC|plc|Co)\.?$", "", name)
     words = name.split()
     while words and words[0].lower() in STOP:
+        if words[0].lower() == "united" and len(words) > 1 and words[1].lower() not in COUNTRY_TAIL:
+            break  # "United Airlines" is a name; "United States" is a country
         words = words[1:]
     name = " ".join(words)
     if len(name) < 2 or name.lower() in STOP or all(w.lower() in STOP for w in words):
@@ -279,6 +288,13 @@ def core_words(name: str) -> list[str]:
     return words[1:] if len(words) > 1 and words[0] == "the" else words
 
 
+def _same_start(cand: list[str], core: list[str]) -> bool:
+    """A longer phrase names a company when it starts with the company's whole name ("Hitachi Construction"
+    for Hitachi), or when its first word is distinctive: it is all the filing name has besides words of its
+    trade ("Costco Warehouse" for Costco Wholesale: two words, the first shared)."""
+    return cand[: len(core)] == core or (len(core) == 2 and cand[0] == core[0] and core[0] not in PLACE_WORDS)
+
+
 class TickerBook:
     """SEC's ``company_tickers.json`` indexed by ticker, by name and by first word. The file is ordered
     by market value, so the first company found for a word is the largest."""
@@ -340,6 +356,8 @@ class TickerBook:
             return None
         key = " ".join(cw)
         acronym = cand.isupper() and len(cand) <= 5
+        if len(cw) == 1 and cw[0] in common and not ticker_ok:
+            return None  # an ordinary word opening a sentence ("People are ..."), outside any list of names
         if len(key) >= 3 and key in self.by_core and not (acronym and cand in ACRONYMS):
             return self._as(self.by_core[key], "name")
         if acronym:  # a bare ticker: only where the text plainly uses it as one
@@ -353,6 +371,8 @@ class TickerBook:
             return self._as(full[0], "name" if len(cw) > 1 else "first_word")
         if len(cw) > 1 and len(rows) > 1:
             return None  # "General Atlantic" is not General Electric
+        if len(cw) > 1 and not _same_start(cw, core_words(rows[0].name)):
+            return None  # only the first word is shared: "British Airways" is not British American Tobacco
         return self._as(rows[0], "first_word")
 
 
@@ -802,7 +822,10 @@ def reason(h: Named) -> str:
     if h.relation == "valuation_comp":
         text += " No source calls it a direct competitor."
     if not h.company.ticker:
-        text += " Private or not SEC-listed: a competitor, but it cannot give a valuation multiple."
+        text += (
+            " Private or not SEC-listed under this name: a competitor, but it cannot give a valuation "
+            "multiple. If it is listed under another name, add its ticker."
+        )
     return text
 
 
