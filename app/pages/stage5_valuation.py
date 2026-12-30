@@ -2545,6 +2545,13 @@ def target_evidence(payload: dict[str, Any]) -> Any:
         ("Current (NTM at today's price)", pt.get("current_multiple")),
         ("Implied by the DCF at the target date", pt.get("dcf_implied_multiple")),
     ]
+    for case, name in (("downside", "Downside"), ("upside", "Upside")):
+        c = (pt.get("cases") or {}).get(case) or {}
+        if c.get("multiple") is not None:
+            why = c.get("multiple_note") or (
+                "same as the base case" if c["multiple"] == pt.get("multiple") else "typed on this page"
+            )
+            rows.append((f"{name} case multiple", f"{c['multiple']:.1f}x: {why}"))
     comps = payload.get("comps") or {}
     stat = (comps.get("stats") or {}).get(pt["method"]) or {}
     basis = ", trailing" if stat.get("basis") == "trailing" else ""

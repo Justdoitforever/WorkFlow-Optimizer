@@ -6,6 +6,8 @@ Proposes, for the analyst to accept or edit:
 * one ``assumptions[]`` proposal per case (base, upside, downside): history-anchored defaults, labelled
   as assumptions; growth fades from the last reported year to 3%. Replace with guidance and your own
   driver build.
+* ``schedules.case_shocks``: the named risks the upside and downside are built from, each sized on evidence
+  (erw.engine.shocks, erw.services.case_evidence)
 * ``case_weights``: 50 / 25 / 25
 * ``schedules.current_year``: the first forecast year's reported quarters (and last year's), so that year is
   forecast as year-to-date actual + the guided or estimated remaining quarters (erw.engine.quarters)
@@ -19,7 +21,7 @@ from typing import Any
 
 from erw.agents.base import AgentContext, register
 from erw.domain.models import ClaimType, Evidence, Proposal, StageId
-from erw.engine import bank_model, latest, model3, quarters, saas_model
+from erw.engine import bank_model, latest, model3, quarters, saas_model, shocks
 from erw.engine.forecast import CASES, DRIVERS, LATEST_DRIVERS, default_cases, required_drivers
 from erw.engine.history import HistoryTable, base_rates, base_year, history_table
 from erw.ingest import share_splits
@@ -29,8 +31,9 @@ class ForecastAgent:
     agent_id = "engine-forecast-defaults"
     stage = StageId.FORECAST
 
-    def __init__(self, price_fetch: Any = None) -> None:
+    def __init__(self, price_fetch: Any = None, case_sources: Any = None) -> None:
         self.price_fetch = price_fetch  # a stub for prices_yahoo.fetch_raw (tests)
+        self.case_sources = case_sources  # company -> services.case_evidence.read_sources' result (tests)
 
     def share_price(self, ctx: AgentContext) -> dict[str, Any] | None:
         """The current share price for the buyback default: the one typed under Add inputs, else the last
@@ -191,6 +194,96 @@ class ForecastAgent:
                 "and rates on opening balances keep the fiscal year end (quarter-end balances are seasonal)."
             )
 
+    def _case_shocks(
+        self,
+        ctx: AgentContext,
+        base: dict[str, Any],
+        rates: dict[str, Any],
+        defaults: list[dict[str, Any]],
+        proposals: list[Proposal],
+        capital: dict[str, Any] | None,
+    ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+        """(the ``case_shocks`` block, the default rows with the upside and downside derived from it), or
+        (None, defaults) when the forecast has one already (the analyst's from then on) or nothing can be
+        sized, which the notes say. A failure to build it is a note: the forecast never waits on it."""
+        from erw.engine.forecast import recalc
+        from erw.services import case_evidence, street
+
+        current = ctx.current_payload or {}
+        sched = current.get("schedules") or {}
+        if shocks.block(sched):
+            return None, defaults
+        company = (ctx.input.effective().get(StageId.BRIEF.key) or {}).get("company") or {}
+        stored = list(current.get("assumptions") or [])
+        have = {a.get("driver") for a in stored if a.get("case", "base") == "base"}
+        year = next((p.proposed_value for p in proposals if p.target_path == "schedules.current_year"), None)
+        temp = {
+            **current,
+            "assumptions": stored + [a for a in defaults if a["case"] == "base" and a["driver"] not in have],
+            "schedules": {
+                **sched,
+                "base": base,
+                "base_rates": rates,
+                **({"current_year": year} if year else {}),
+                **({"bank_capital": capital} if capital else {}),
+            },
+        }
+        ticker = str(company.get("ticker") or "").strip().upper()
+        try:
+            rows = list(street.load(ticker, ctx.run_id, use_yahoo=False).rows) if ticker else []
+        except Exception as exc:  # noqa: BLE001 - reported; the brokers' range is then not used
+            rows = []
+            ctx.notes.append(f"Case risks: broker estimates could not be read ({type(exc).__name__}: {exc}).")
+        try:
+            sources = (self.case_sources or case_evidence.read_sources)(company)
+            blk = case_evidence.propose_block(
+                temp, _pack_id(ctx), company, defaults, street_rows=rows, sources=sources
+            )
+            if blk is not None:
+                done = recalc({**temp, "schedules": {**temp["schedules"], "case_shocks": blk}})
+        except Exception as exc:  # noqa: BLE001 - reported; the cases keep the template's spreads
+            ctx.notes.append(
+                f"Upside and downside are not built from named risks: {type(exc).__name__}: {exc}. They are "
+                "the template's spreads around the base case."
+            )
+            return None, defaults
+        if blk is None:
+            ctx.notes.append(
+                "Upside and downside are not built from named risks: no source gives a size for any of the "
+                "industry's risks (no SEC history, industry range or broker range). They are the template's "
+                "spreads around the base case."
+            )
+            return None, defaults
+        for key in ("facts_error", "bench_error"):
+            if sources.get(key):
+                ctx.notes.append(f"Case risks: {sources[key]}.")
+        blk = done["schedules"]["case_shocks"]
+        for case, drivers in (blk.get("released") or {}).items():
+            ctx.notes.append(
+                f"{shocks.NAMES[case]} case: {len(drivers)} row{'s' if len(drivers) > 1 else ''} "
+                "differ from the program's defaults, so they were left as they are. Use “Follow the "
+                "risks again” on the case to replace them."
+            )
+        return blk, [a for a in defaults if a["case"] == "base" or not shocks.active(blk, a["case"])] + [
+            a for a in done["assumptions"] if a["case"] != "base" and shocks.active(blk, a["case"])
+        ]
+
+    def _shock_proposal(self, blk: dict[str, Any], evidence: list[Evidence]) -> Proposal:
+        left = "; ".join(f"{s['label']}: {s['why']}" for s in blk.get("skipped") or [])
+        return Proposal(
+            agent_id=self.agent_id,
+            target_path="schedules.case_shocks",
+            proposed_value=blk,
+            rationale=". ".join(
+                f"{shocks.NAMES[c]}: {_shock_text(blk, c)}" for c in shocks.CASES if shocks.active(blk, c)
+            )
+            + ". Each size comes from evidence shown on the page; change a size, switch a risk off, or edit "
+            "the rows." + (f" Left out: {left}." if left else ""),
+            evidence=evidence[:1],
+            claim_type=ClaimType.ANALYST_ASSUMPTION,
+            confidence=0.5,
+        )
+
     def propose(self, ctx: AgentContext) -> list[Proposal]:
         history = ctx.input.effective().get("history", {})
         table = history_table(history.get("facts", []))
@@ -294,6 +387,10 @@ class ForecastAgent:
         )
         have_capital = capital or (current.get("schedules") or {}).get("bank_capital")
         defaults = default_cases(base, rates, self.share_price(ctx) if needs_price else None, have_capital)
+        blk, derived = self._case_shocks(ctx, base, rates, defaults, proposals, capital)
+        if blk is not None:
+            proposals.append(self._shock_proposal(blk, evidence))
+            defaults = derived
         for case in CASES:
             rows = [a for a in defaults if a["case"] == case and (case, a["driver"]) not in have]
             if not rows:
@@ -332,6 +429,18 @@ class ForecastAgent:
                 )
             )
         return proposals
+
+
+def _shock_text(blk: dict[str, Any], case: str) -> str:
+    return "; ".join(
+        f"{s['label']} ("
+        + ", ".join(
+            f"{e['label'].lower()} by {e['size'] * 100:.2g} points, from {shocks.BASIS_NAME[e['basis']]}"
+            for e in s["effects"]
+        )
+        + ")"
+        for s in shocks.active(blk, case)
+    )
 
 
 def _pack_id(ctx: AgentContext) -> str:
@@ -381,8 +490,8 @@ def _current_year(
                     f"{block['fy']} has no reported quarter yet, and the company has guided it. The model "
                     f"sets {block['period']} revenue from the accepted guidance: "
                     f"{str(est.get('method') or block.get('reason') or '').rstrip('.')}. Upside and downside "
-                    "take the top and bottom of the range. Switch it off on the driver page to leave the "
-                    "year to the annual drivers."
+                    "take the top and bottom of the range unless they are built from named risks. Switch it "
+                    "off on the driver page to leave the year to the annual drivers."
                 ),
                 evidence=evidence[:1],
                 claim_type=ClaimType.GUIDANCE,

@@ -377,6 +377,20 @@ def _assumptions(ws: Worksheet, run: CompletedRun) -> None:
         ws.cell(row=r, column=base + 2, value=a.get("outlier_justification", "")).alignment = Alignment(
             wrap_text=True
         )
+    from erw.engine import shocks
+
+    built = [(c, s, e) for c in shocks.CASES for s in shocks.summary(fc, c) for e in s["effects"]]
+    if built:
+        r += 2
+        r = _section(ws, r, "Risks behind the upside and downside (their rows above follow from these)")
+        _header(ws, r, ["Risk", "Case", "Size", "Effect, and where the size comes from"])
+        for case, s, e in built:
+            r += 1
+            ws.cell(row=r, column=1, value=_text(s["label"]))
+            ws.cell(row=r, column=2, value=case)
+            c = ws.cell(row=r, column=3, value=e["size"])
+            c.font, c.number_format = INPUT, "0.00%"
+            ws.cell(row=r, column=4, value=_text(f"{e['text']}. {e['source']} {e['note']}".strip()))
     gt = fc.get("guidance_track") or []
     if gt:
         r += 2

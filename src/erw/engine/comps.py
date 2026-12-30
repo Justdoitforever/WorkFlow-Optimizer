@@ -372,6 +372,47 @@ def own_history_multiple(
     }
 
 
+def case_factors(
+    own: dict[str, Any] | None, peers: dict[str, Any] | None, broker: dict[str, Any] | None
+) -> dict[str, Any]:
+    """How far the target multiple moves in the downside and the upside case: ``{downside: {factor, kind,
+    text}, upside: {...}}``, or ``{unavailable: why}``.
+
+    From the first source that has a range: the company's own trailing multiple (the lower and upper
+    quartile of its weekly history against its median), the peers' quartiles against their median, then the
+    lowest and highest broker target multiple against theirs. It is a ratio, so it applies to a base multiple
+    from any source, forward or trailing. The upside never moves further than the downside: an unusually
+    high multiple is mostly one the company has outgrown."""
+    why: list[str] = []
+    for kind, name, r in (
+        ("own_history", "the company's own trailing multiple", own or {}),
+        ("peers", "the peers' trailing multiples", peers or {}),
+        ("brokers", "the brokers' target multiples", broker or {}),
+    ):
+        m, low, high = (float(r[k]) if _pos(r.get(k)) else 0.0 for k in ("median", "low", "high"))
+        if not (m and low and high) or not (low < m or high > m):
+            why.append(f"{name}: {str(r.get('unavailable') or 'no range').rstrip('.')}")
+            continue
+        ends = ("lowest", "highest") if kind == "brokers" else ("lower quartile", "upper quartile")
+        down = low / m
+        up = min(high / m, 1 / down) if down < 1 else high / m
+        src = str(r.get("source") or "")
+        held = f", held at x{up:.2f}, as far as the downside moves" if up < high / m - 1e-9 else ""
+        return {
+            "downside": {
+                "factor": round(down, 4),
+                "kind": kind,
+                "text": f"{ends[0]} of {name}, {low:.1f}x against a median of {m:.1f}x ({src})",
+            },
+            "upside": {
+                "factor": round(up, 4),
+                "kind": kind,
+                "text": f"{ends[1]} of {name}, {high:.1f}x against a median of {m:.1f}x{held} ({src})",
+            },
+        }
+    return {"unavailable": "; ".join(why)}
+
+
 def _pos(v: Any) -> bool:
     return isinstance(v, int | float) and not isinstance(v, bool) and v > 0
 
@@ -405,8 +446,11 @@ def trailing_peer_multiple(method: str, peer_set: list[dict[str, Any]] | None) -
             "unavailable": f"{len(vals)} Stage 2 peer(s) have a positive trailing multiple of this kind; "
             "3 needed for a median."
         }
+    lo, hi = _quart([v for _, v in vals])
     return {
         "median": median(v for _, v in vals),
+        "low": lo,
+        "high": hi,
         "n": len(vals),
         "peers": [t for t, _ in vals],
         "basis": "trailing",

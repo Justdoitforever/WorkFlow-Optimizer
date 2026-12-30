@@ -1050,6 +1050,38 @@ def method_proposals(
                 + "; ".join(passed)
                 + "."
             )
+    mult = next(
+        (
+            p.proposed_value
+            for p in out
+            if p.target_path == "inputs.target" and "multiple" in p.proposed_value
+        ),
+        None,
+    )
+    ranges, moved = _case_ranges(ctx, inputs, mult or {**target, **staged}, method, views, price_history)
+    if mult is not None and ranges:
+        mult["multiple_source"] = {**(mult.get("multiple_source") or {}), "cases": ranges}
+        prop = next(p for p in out if p.proposed_value is mult)
+        prop.rationale += f" {moved}"
+    elif ranges and any("downside" in r for r in ranges.values()):
+        recorded = target.get("multiple_source")
+        source = recorded if isinstance(recorded, dict) else {}
+        out.append(
+            Proposal(
+                agent_id=ValuationAgent.agent_id,
+                target_path="inputs.target",
+                proposed_value={
+                    **target,
+                    **staged,
+                    "method": method,
+                    "multiple_source": {**source, "cases": ranges},
+                },
+                rationale=moved + (f" {_weights_text(stage)}" if staged.get("weights") else ""),
+                confidence=0.5,
+                claim_type=ClaimType.ANALYST_ASSUMPTION,
+            )
+        )
+        staged = {}
     if staged:
         out.append(
             Proposal(
@@ -1062,6 +1094,72 @@ def method_proposals(
             )
         )
     return out
+
+
+def _case_ranges(
+    ctx: AgentContext,
+    inputs: dict[str, Any],
+    target: dict[str, Any],
+    method: str,
+    views: list[dict[str, Any]] | None,
+    price_history: Callable[..., dict[str, Any] | None] | None,
+) -> tuple[dict[str, Any], str]:
+    """(method -> how far its multiple moves in the downside and upside, one sentence on it) for the target
+    method and every weighted multiple. Book-value methods are left out: their case multiples follow the
+    return each case earns. ({}, "") without a multiple, or when the ranges are recorded already."""
+    from erw.engine import comps as cp
+
+    if val._num(target.get("multiple")) is None:
+        return {}, ""
+    rec = target.get("multiple_source") if isinstance(target.get("multiple_source"), dict) else {}
+    have = (rec or {}).get("cases") or {}
+    names = [method, *[m for m, w in (target.get("weights") or {}).items() if m != method and val._num(w)]]
+    todo = [
+        m
+        for m in names
+        if m in mt.MULTIPLE_METHODS and m not in ("p_b", "p_tbv") and "downside" not in (have.get(m) or {})
+    ]
+    if not todo:
+        return {}, ""
+    base = ((ctx.input.inherited.get(StageId.FORECAST.key) or {}).get("schedules") or {}).get("base") or {}
+    shares = val._num((inputs.get("bridge") or {}).get("diluted_shares")) or val._num(
+        base.get("diluted_shares")
+    )
+    ticker, hist, err = _ticker(ctx), None, "no price history source"
+    if price_history is not None and ticker:
+        try:
+            hist = price_history(ticker, adjusted=False)
+            err = "the price history could not be read"
+        except Exception as exc:  # noqa: BLE001 - named; the peers' range is looked at next
+            err = f"the price history could not be read ({type(exc).__name__})"
+    years = _history_years(ctx)
+    brokers = target.get("broker_multiples") or cp.broker_multiples(views)
+    out = {k: v for k, v in have.items()}
+    bits = []
+    for m in todo:
+        own: dict[str, Any] = {"unavailable": err}
+        if hist and hist.get("points"):
+            own = cp.own_history_multiple(m, hist["points"], years, str(hist.get("source") or ""), shares)
+        bm = brokers.get(m) or {}
+        xs = [float(b["multiple"]) for b in bm.get("brokers") or [] if val._num(b.get("multiple"))]
+        rng: dict[str, Any] = {"unavailable": "fewer than two in the uploaded notes"}
+        if len(xs) >= 2:
+            who = ", ".join(str(b.get("broker")) for b in bm["brokers"])
+            rng = {"median": bm.get("median"), "low": min(xs), "high": max(xs), "source": who}
+        got = cp.case_factors(own, cp.trailing_peer_multiple(m, inputs.get("peer_set")), rng)
+        out[m] = got
+        name = mt.METHODS[m][0]
+        if "downside" in got:
+            d, u = got["downside"], got["upside"]
+            bits.append(
+                f"{name} times {d['factor']:.2f} in the downside ({d['text']}) and times {u['factor']:.2f} "
+                "in the upside"
+            )
+        else:
+            bits.append(
+                f"{name} the same in every case, because no range could be read ({got['unavailable']})"
+            )
+    return out, "Multiples move with the cases: " + "; ".join(bits) + "."
 
 
 def _history_years(ctx: AgentContext) -> list[dict[str, Any]]:

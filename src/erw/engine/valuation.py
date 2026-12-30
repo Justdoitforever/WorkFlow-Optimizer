@@ -1692,6 +1692,8 @@ def price_target_block(
                         f"{multiple:.2f}x scaled by the case's justified multiple "
                         f"({cj:.2f}x vs {base_j:.2f}x)"
                     )
+            elif typed is None and multiple and case != "base":
+                x, note = case_multiple(t, method, multiple, case)
             c = tg.price_target(forecast, inp, method, x, case, vd, horizon, add_div)
             cases[case] = {"multiple": x, "metric": c.get("metric_ntm_at_target"), "target": c.get("target")}
             if note:
@@ -1943,6 +1945,20 @@ def _independence(out: dict[str, Any]) -> None:
         out["independence_note"] = "The price target is the DCF alone: no multiple-based method is weighted."
 
 
+def case_multiple(t: dict[str, Any], method: str, multiple: float, case: str) -> tuple[float, str]:
+    """(the multiple a case is priced at, where the change comes from). A bad outcome usually brings a lower
+    multiple too: ``inputs.target.multiple_source.cases`` holds, per method, how far the multiple has moved
+    in the company's own history, across its peers or between brokers (erw.engine.comps.case_factors). No
+    recorded range: every case keeps the base multiple, and nothing is assumed."""
+    raw = t.get("multiple_source")
+    cases = (raw.get("cases") if isinstance(raw, dict) else None) or {}
+    f = (cases.get(method) or {}).get(case) or {}
+    k = _num(f.get("factor"))
+    if case == "base" or k is None or k <= 0:
+        return multiple, ""
+    return multiple * k, f"{multiple:.1f}x times {k:.2f}: {f.get('text') or 'recorded range'}"
+
+
 def _blend(
     out: dict[str, Any],
     weights: dict[str, float],
@@ -1978,7 +1994,7 @@ def _blend(
                         v = (cv.get("values") or {}).get("dcf_perpetuity")
                 per_case[case] = v
             elif m in mt.MULTIPLE_METHODS and _num((xrows.get(m) or {}).get("multiple")) is not None:
-                x = float(xrows[m]["multiple"])
+                x, _ = case_multiple(inp.get("target") or {}, m, float(xrows[m]["multiple"]), case)
                 per_case[case] = tg.price_target(forecast, inp, m, x, case, vd, horizon, add_div).get(
                     "target"
                 )

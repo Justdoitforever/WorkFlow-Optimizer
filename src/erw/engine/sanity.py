@@ -35,12 +35,14 @@ from erw.engine.benchmarks import LABELS, MEASURES, BenchmarkRange, unavailable
 
 HISTORY, INDUSTRY, STREET, VALUATION, TEMPLATE = "history", "industry", "street", "valuation", "template"
 GUIDANCE = "guidance"
+CASES = "cases"
 GROUPS = {
     HISTORY: "Against the company's own history",
     INDUSTRY: "Against the industry",
     STREET: "Against the Street",
     GUIDANCE: "Against the company's own guidance",
     VALUATION: "Valuation",
+    CASES: "Upside and downside cases",
     TEMPLATE: "Industry-specific",
 }
 NOTES_KEY = "sanity_notes"  # payload key (Stage 4 and Stage 5): {flag id: {note, at, value, benchmark}}
@@ -1376,6 +1378,161 @@ def _multiple_check(result: Result, valuation: Mapping[str, Any]) -> None:
 
 
 # ------------------------------------------------------------------------------------ 5. template rules
+BARELY_REVENUE = 0.02  # a case whose revenue ends this close to the base case is in effect the base case
+BARELY_MARGIN = 0.005
+
+
+def _case_value(valuation: Mapping[str, Any], case: str) -> float | None:
+    v = _f((((valuation.get("price_target") or {}).get("cases") or {}).get(case) or {}).get("target"))
+    if v is None:
+        v = _f((((valuation.get("results") or {}).get("cases") or {}).get(case) or {}).get("blended"))
+    return v
+
+
+def _case_basis(forecast: Mapping[str, Any], case: str) -> str:
+    """The risks a case is built from, for a flag's source line."""
+    from erw.engine import shocks
+
+    got = shocks.summary(dict(forecast), case)
+    if not got:
+        return "spreads around the base case (the case is not built from named risks)"
+    return "; ".join(f"{s['label']}: " + ", ".join(e["text"] for e in s["effects"]) for s in got)
+
+
+def case_checks(
+    result: Result,
+    forecast: Mapping[str, Any],
+    valuation: Mapping[str, Any] | None,
+    *,
+    rating: str = "",
+) -> None:
+    """Whether the upside and downside cases are plausible: far enough from the base case to be other
+    cases (Stage 4), on the expected side of the share price, and in line with the rating (Stage 5).
+
+    Warnings only. A flag is answered with evidence (a risk's size, a multiple, a justification); nothing
+    here moves a case towards the price."""
+    st = forecast.get("statements") or {}
+    base = (st.get("base") or {}).get("income_statement") or {}
+    cols = list((st.get("base") or {}).get("periods") or [])
+    for case, name in (("downside", "Downside"), ("upside", "Upside")):
+        inc = (st.get(case) or {}).get("income_statement") or {}
+        rev_b, rev_c = list(base.get("revenue") or []), list(inc.get("revenue") or [])
+        if len(rev_b) < 2 or len(rev_c) != len(rev_b) or not _f(rev_b[-1]) or not _f(rev_c[-1]):
+            continue
+        where = f"Stage 4: the risks behind the {case}, or its driver rows"
+        gap, last = float(rev_c[-1]) / float(rev_b[-1]) - 1, str(cols[-1]) if cols else ""
+        if abs(gap) < BARELY_REVENUE:
+            result.flags.append(
+                Flag(
+                    id=f"{CASES}.{case}_revenue",
+                    stage=4,
+                    group=CASES,
+                    label=f"{name} revenue difference from the base case",
+                    text=f"{name} revenue ends {gap:+.1%} from the base case in {last}: that is barely "
+                    "another case.",
+                    value=gap,
+                    period=last,
+                    benchmark=f"the {BARELY_REVENUE:.0%} under which two cases are in effect one",
+                    source=_case_basis(forecast, case),
+                    where=where,
+                )
+            )
+        key = "operating_income" if any(_f(v) for v in base.get("operating_income") or []) else "net_income"
+        inc_b, inc_c = list(base.get(key) or []), list(inc.get(key) or [])
+        pairs = [
+            abs(float(c) / float(rc) - float(b) / float(rb))
+            for b, c, rb, rc in zip(inc_b[1:], inc_c[1:], rev_b[1:], rev_c[1:], strict=False)
+            if None not in (_f(b), _f(c)) and _f(rb) and _f(rc)
+        ]
+        if pairs and max(pairs) < BARELY_MARGIN:
+            what = "operating margin" if key == "operating_income" else "net margin"
+            result.flags.append(
+                Flag(
+                    id=f"{CASES}.{case}_margin",
+                    stage=4,
+                    group=CASES,
+                    label=f"{name} {what} difference from the base case",
+                    text=f"The {case} {what} is never more than {max(pairs) * 100:.1f} points from the base "
+                    "case.",
+                    value=max(pairs),
+                    benchmark=f"the {BARELY_MARGIN * 100:.1f} points under which a margin has not moved",
+                    source=_case_basis(forecast, case),
+                    where=where,
+                )
+            )
+    if not valuation:
+        return
+    price = _f((valuation.get("price_target") or {}).get("price")) or _val(
+        (valuation.get("inputs") or {}).get("share_price")
+    )
+    down, up = _case_value(valuation, "downside"), _case_value(valuation, "upside")
+    where = "Stage 5: case multiples and target method; Stage 4: the risks behind the case"
+    if not price:
+        if down is not None or up is not None:
+            result.miss(f"{CASES}.price", CASES, "Case values against the share price", "no share price")
+        return
+    if down is not None and down > price:
+        result.flags.append(
+            Flag(
+                id=f"{CASES}.downside_above_price",
+                stage=5,
+                group=CASES,
+                label="Downside value per share",
+                text=f"The downside case is worth ${down:,.2f}, {down / price - 1:+.0%} against today's "
+                f"price of ${price:,.2f}: it says the shares rise even when things go wrong. Either the base "
+                "case is well above what the market expects, or the risks are too small.",
+                value=down,
+                unit="usd",
+                benchmark=f"the share price of ${price:,.2f}",
+                source=_case_basis(forecast, "downside"),
+                where=where,
+                high=price,
+                direction="above",
+            )
+        )
+    if up is not None and up < price:
+        result.flags.append(
+            Flag(
+                id=f"{CASES}.upside_below_price",
+                stage=5,
+                group=CASES,
+                label="Upside value per share",
+                text=f"The upside case is worth ${up:,.2f}, {up / price - 1:+.0%} against today's price of "
+                f"${price:,.2f}: even when things go right the shares fall. Check the method and the base "
+                "case before the upside.",
+                value=up,
+                unit="usd",
+                benchmark=f"the share price of ${price:,.2f}",
+                source=_case_basis(forecast, "upside"),
+                where=where,
+                low=price,
+                direction="below",
+            )
+        )
+    mine = RATING_WORDS.get(rating.strip().lower())
+    if not mine or down is None or up is None:
+        return
+    gain, loss = up / price - 1, down / price - 1
+    skew = gain + loss  # what the two outer cases offer, taken together
+    buy, sell = RATING_WORDS.get("buy"), RATING_WORDS.get("sell")
+    if (mine == buy and skew < 0) or (mine == sell and skew > 0):
+        side = "more to lose than to gain" if mine == buy else "more to gain than to lose"
+        result.flags.append(
+            Flag(
+                id=f"{CASES}.rating",
+                stage=5,
+                group=CASES,
+                label="Upside and downside taken together",
+                text=f"The rating is '{rating}', but the cases offer {side}: {gain:+.0%} in the upside and "
+                f"{loss:+.0%} in the downside.",
+                value=skew,
+                benchmark=f"a rating of '{rating}'",
+                source=f"case values and the share price of ${price:,.2f} (Stage 5)",
+                where="Stage 6: rating; or the cases at Stage 4 and Stage 5",
+            )
+        )
+
+
 def template_checks(
     result: Result, forecast: Mapping[str, Any], rules: Iterable[Mapping[str, Any]] | None, module: str = ""
 ) -> None:
@@ -1570,6 +1727,7 @@ def review(
         expected_rating=expected_rating,
         rating_rule=rating_rule,
     )
+    case_checks(result, forecast, valuation, rating=rating)
     stored = {4: notes_of(forecast), 5: notes_of(valuation)}
     for f in result.flags:
         n = stored.get(f.stage, {}).get(f.id)

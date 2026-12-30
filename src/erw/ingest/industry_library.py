@@ -261,15 +261,41 @@ def labels() -> dict[str, str]:
     return {m.id: m.label for m in modules()}
 
 
+# ------------------------------------------------------------------ upside and downside cases
+def case_shocks(module_id: str | None) -> tuple[list[dict[str, Any]], str]:
+    """(risks, module id they come from): what can go wrong, or right, for an industry, in order of
+    importance, and the model drivers each acts on (``case_shocks``; erw.engine.shocks). A module without
+    any, or an unknown id, gets the generic module's."""
+    for mid in (module_id, GENERIC_ID):
+        for m in _raw().get("modules") or []:
+            if mid and m.get("id") == mid and m.get("case_shocks"):
+                return [dict(x) for x in m["case_shocks"]], str(mid)
+    return [], ""
+
+
+def case_shock_measures() -> dict[str, dict[str, Any]]:
+    """Measure key -> how a case shock is sized on it (``case_shock_measures``)."""
+    got = _raw().get("case_shock_measures") or {}
+    return {str(k): dict(v) for k, v in got.items() if isinstance(v, dict)}
+
+
+def higher_is_worse() -> frozenset[str]:
+    """Model drivers where a higher value hurts (cost and loss ratios)."""
+    return frozenset(str(d) for d in _raw().get("cost_drivers") or ())
+
+
 __all__ = [
     "DATA",
     "GENERIC_ID",
     "Module",
     "acquired_measures",
+    "case_shock_measures",
+    "case_shocks",
     "esg_material",
     "esg_topics",
     "families",
     "forecast_template",
+    "higher_is_worse",
     "labels",
     "module_by_id",
     "module_for_sic",

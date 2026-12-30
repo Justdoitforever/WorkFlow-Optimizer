@@ -1013,6 +1013,31 @@ def _cases_build(d: ReportData, o: dict[str, Any]) -> Built:
     )
 
 
+def _case_risks_applies(d: ReportData) -> str | None:
+    from erw.engine import shocks
+
+    if any(shocks.summary(d.forecast, c) for c in shocks.CASES):
+        return "upside and downside cases built from named risks (Stage 4)"
+    return None
+
+
+def _case_risks_build(d: ReportData, o: dict[str, Any]) -> Built:
+    from erw.engine import shocks
+
+    rows = [["Case", "What happens", "Effect in the model", "Where the size comes from"]]
+    for case in shocks.CASES:
+        for s in shocks.summary(d.forecast, case):
+            for e in s["effects"]:
+                text = str(e["text"])
+                why = str(e["source"]) + (f" {e['note']}" if e["note"] else "")
+                rows.append([shocks.NAMES[case], str(s["label"]), text[:1].upper() + text[1:], why])
+    down = shocks.summary(d.forecast, "downside")
+    lead = "What the upside and downside cases assume"
+    if down:
+        lead = "The downside assumes: " + "; ".join(str(s["label"]).lower() for s in down)
+    return Built(table=rows, takeaway=lead, units="", source=_src(d, f"{OURS} (Stage 4 cases)"))
+
+
 def _rdcf_applies(d: ReportData) -> str | None:
     if _dcf_excluded(d):
         return None
@@ -2602,6 +2627,18 @@ _DEFS: list[ChartDef] = [
         _qtr_build,
         kind="table",
         order=24,
+        size="wide",
+    ),
+    ChartDef(
+        "case_risks",
+        "Upside and downside: the risks and their sizes",
+        "valuation",
+        ("downside", "risks", "valuation"),
+        "upside or downside cases built from named risks (Stage 4)",
+        _case_risks_applies,
+        _case_risks_build,
+        kind="table",
+        order=26,
         size="wide",
     ),
     ChartDef(

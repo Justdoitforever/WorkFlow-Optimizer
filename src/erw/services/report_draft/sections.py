@@ -1812,6 +1812,28 @@ def valuation(c: Ctx) -> Writer:
         w.say(f"Scenario values per share: {join_names(parts)}", ASSUMPTION, c.r(4, 5)).cite(
             "scenario_values", "scenarios"
         )
+        from erw.engine import shocks
+
+        for cs in ("downside", "upside"):
+            built = shocks.summary(d.forecast, cs)
+            if built:
+                w.say(
+                    f"The {cs} case assumes: "
+                    + "; ".join(f"{s['label'].lower()} ({s['effects'][0]['text']})" for s in built),
+                    ASSUMPTION,
+                    c.r(4),
+                ).cite("case_risks")
+        moved = {
+            cs: _f(((pt.get("cases") or {}).get(cs) or {}).get("multiple")) for cs in ("downside", "upside")
+        }
+        base_x = _f(pt.get("multiple"))
+        if base_x and all(moved.values()) and any(abs(x / base_x - 1) > 0.005 for x in moved.values() if x):
+            w.say(
+                f"The multiple moves with the case: {times(moved['downside'])} in the downside case and "
+                f"{times(moved['upside'])} in the upside case, against {times(base_x)} in the base case",
+                ASSUMPTION,
+                c.r(5),
+            )
         if d.case_weighted:  # the same basis as the case values above
             w.say(f"Weighted by probability they give {money(d.case_weighted)}", ASSUMPTION, c.r(4, 5))
     sens = _sensitivity_line(val) if dcf and ours else ""
@@ -2411,7 +2433,19 @@ def downside(c: Ctx) -> Writer:
         ASSUMPTION,
         c.r(5),
     )
-    if c.risks:
+    built = [r for r in c.risks if r.in_case]
+    if built:
+        w.say(
+            f"It is built from {len(built)} of our named risks"
+            if len(built) > 1
+            else "It is built on one named risk",
+            ASSUMPTION,
+            c.r(4),
+        )
+        for r in built:
+            w.bullet(f"{r.name}: {r.downside.removeprefix('the downside case has ')}", ASSUMPTION, c.r(4))
+        w.cite("case_risks", "risk_matrix")
+    elif c.risks:
         w.say(
             "The risks that would take it there: "
             + "; ".join(

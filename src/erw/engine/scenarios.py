@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from erw.engine import shocks
+
 CASE_NAMES = {"upside": "Bull", "base": "Base", "downside": "Bear"}
 LABELS = {
     "revenue_growth": "Revenue growth",
@@ -164,6 +166,10 @@ def build(
             "dcf": dcf,
             "vs_price": (val / price - 1) if val is not None and price else None,
             "drivers": drivers,
+            "risks": [
+                {"label": s["label"], "effects": [e["text"] for e in s["effects"]]}
+                for s in shocks.summary(forecast, case)
+            ],
             "summary": "; ".join(fmt_driver(d) for d in drivers[:3])
             if drivers
             else ("The Stage 4 base case." if case == "base" else "Same drivers as base."),

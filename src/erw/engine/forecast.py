@@ -17,7 +17,17 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from erw.engine import bank_model, calibration, driver_tree, latest, model3, non_gaap, quarters, saas_model
+from erw.engine import (
+    bank_model,
+    calibration,
+    driver_tree,
+    latest,
+    model3,
+    non_gaap,
+    quarters,
+    saas_model,
+    shocks,
+)
 
 DRIVERS: dict[str, tuple[str, str]] = {
     k: (s.label, s.kind)
@@ -493,7 +503,10 @@ def with_years(payload: dict[str, Any], years: int) -> dict[str, Any]:
 
 def recalc(payload: dict[str, Any]) -> dict[str, Any]:
     """Copy of a Stage 4 payload with statements, model checks and outlier flags recomputed. Active driver
-    trees (``schedules.driver_trees``) first rewrite the revenue (and mix margin) drivers they own."""
+    trees (``schedules.driver_trees``) first rewrite the revenue (and mix margin) drivers they own. Upside
+    and downside cases built from risks (``schedules.case_shocks``, erw.engine.shocks) are then derived from
+    the finished base case."""
+    payload, held = shocks.detach(payload)
     pre = (payload.get("schedules") or {}).get("base")
     # a bank's forecast runs on loans, deposits and the margin, and a SaaS forecast on its revenue build
     # (ARR, retention, RPO, mix): segment revenue trees do not drive them
@@ -509,10 +522,9 @@ def recalc(payload: dict[str, Any]) -> dict[str, Any]:
     rates = schedules.get("base_rates") or {}
     assumptions = flag_outliers(list(out.get("assumptions") or []), rates)
     by_case = _drivers_by_case(assumptions)
+    estimates = driver_tree.current_estimates(out, list(by_case))
     if own_build and saas_model.is_saas(base):  # the year to date, as the driver trees set it for the others
-        assumptions = saas_model.apply_current_year(
-            base, assumptions, driver_tree.current_estimates(out, list(by_case))
-        )
+        assumptions = saas_model.apply_current_year(base, assumptions, estimates)
         by_case = _drivers_by_case(assumptions)
     if bank_model.is_bank(base):  # a bank's own lines: interest, fees, costs, provisions and balances
         from erw.engine import bank_year
@@ -525,6 +537,14 @@ def recalc(payload: dict[str, Any]) -> dict[str, Any]:
             rates,
             schedules.get("bank_capital") or {},
         )
+        by_case = _drivers_by_case(assumptions)
+    if held:  # after every step that sets the base case: the risks are moves from its finished drivers
+        out = shocks.apply({**out, "assumptions": assumptions}, held, estimates.get("base"))
+        schedules = out["schedules"]
+        assumptions = [
+            f if a.get("case") in held else a
+            for a, f in zip(out["assumptions"], flag_outliers(out["assumptions"], rates), strict=True)
+        ]
         by_case = _drivers_by_case(assumptions)
     settings = settings_of(schedules)
     if bank_model.is_bank(base):

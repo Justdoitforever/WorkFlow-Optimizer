@@ -234,6 +234,30 @@ terminal export or the brokers' notes the analyst uploads.
   module has them. A value that was held shows what it was held to and why. With fewer than three reported
   values only the industry range is used; with neither, the case is not held and that is said.
 
+### Upside and downside cases are built from named risks
+
+- Each industry's entry in `industry_library.json` lists its risks under `case_shocks`, most important first:
+  a downside and an upside wording, the words that find the matching 10-K risk factor, and the measures each
+  moves (`case_shock_measures`) through the model's own drivers. Adding an industry needs an entry, not code; an
+  industry without one uses the generic list.
+- The case is the finished base case with those moves added (`erw.engine.shocks`), so a change to the base
+  carries into both cases. When the wanted driver is not in the model (fuel cost, comparable sales), the nearest
+  one is used and the evidence says so.
+- **Size.** First the company's own record: the typical year among its worst quarter of years (its weakest growth,
+  or how much growth it lost in a slowdown; the yearly falls in a margin). Under four yearly observations, or no
+  bad year on record: the industry's median to its weaker quartile. A wider broker range replaces either in
+  the downside. No source: the risk is left out, with the reason. The upside never moves a measure further than the
+  downside does. No size is set, or changed, to reach a value or the share price.
+- **Shape.** The risk lands in the first year that is still mostly unreported. A risk marked `recovers` (credit
+  losses, fuel, commodity prices) is one bad year; the others narrow over the forecast (growth) or stay (margin).
+- **Multiples move too** (`erw.engine.comps.case_factors`): from the median to the lower and upper quartile of the
+  company's own trailing multiple, else the peers', else the brokers' range. Book-value multiples follow the
+  return each case earns instead.
+- **Rows the analyst edited stay theirs**, and are listed on Stage 4 with "Follow the risks again".
+- The reasonableness check flags a downside above the share price, an upside below it, a case that barely differs
+  from the base, and cases that disagree with the rating. It only warns. A retailer with very steady margins is
+  expected to raise the margin flag: justify it, or change the size with a reason.
+
 ### Report text is read from the model, not from the industry pack
 
 - **How revenue is modelled** is one sentence read from the approved Stage 4 model

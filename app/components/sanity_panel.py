@@ -141,9 +141,9 @@ def view(result: eng.Result, stage: StageId) -> list[Any]:
             )
         )
     mine = (
-        (eng.HISTORY, eng.INDUSTRY, eng.STREET, eng.TEMPLATE)
+        (eng.HISTORY, eng.INDUSTRY, eng.STREET, eng.TEMPLATE, eng.CASES)
         if stage == StageId.FORECAST
-        else (eng.VALUATION,)
+        else (eng.VALUATION, eng.CASES)
     )
     missing = [u for u in result.unavailable if u["group"] in mine]
     if missing:

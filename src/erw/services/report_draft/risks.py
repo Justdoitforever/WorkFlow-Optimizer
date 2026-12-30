@@ -86,6 +86,7 @@ class Risk:
     sources: list[str] = field(default_factory=list)  # urls / doc refs
     quotes: list[Quote] = field(default_factory=list)
     from_10k: bool = False
+    in_case: bool = False  # one of the risks the downside case is built from (erw.engine.shocks)
 
     @property
     def matrix_line(self) -> str:
@@ -646,7 +647,53 @@ def build(src: Sources, f: Fin, limit: int = 6) -> list[Risk]:
         )
         r.downside = _downside(src, f, q.text)
         out.append(r)
-    return out
+    return case_risks(src, f, out, factors)[:limit]
+
+
+def case_risks(src: Sources, f: Fin, risks: list[Risk], factors: list[_Factor]) -> list[Risk]:
+    """The risks the downside case is built from, first and under the same names, then the others.
+
+    Each case risk takes the drafted 10-K or broker risk that names the same thing (the risk's own words in
+    the industry library), or the company's risk factor that does, with its description, source and
+    mitigation. Without one it is described by its mechanism and says that no filing was matched."""
+    from erw.engine import shocks
+
+    rest = list(risks)
+    out: list[Risk] = []
+
+    def hits(words: list[str], text: str) -> int:
+        return sum(1 for w in words if w.lower() in text.lower())
+
+    for s in shocks.summary(src.data.forecast, "downside"):
+        words = list(s["words"])
+        match = max(rest, key=lambda r: hits(words, f"{r.name} {r.description}"), default=None)
+        if match is not None and hits(words, f"{match.name} {match.description}"):
+            rest.remove(match)
+            r = match
+        else:
+            fac = max(factors, key=lambda x: hits(words, x.headline), default=None)
+            if fac is not None and hits(words, fac.headline) and src.tenk:
+                fw = tx.words_of(fac.headline)
+                url = fragment_url(src.tenk.url, fac.headline)
+                r = _rate(src, f, fac, s["label"], fw, [], url, _model_words(src))
+            else:
+                r = Risk(s["label"], str(s["risk"] or s["label"]).rstrip("."), 3, 3, "")
+                r.why_rated = "no matching risk factor was found in the documents read"
+        r.name, r.in_case = s["label"], True
+        r.impact = max(r.impact, 4)
+        r.why_rated = "; ".join(x for x in ("the downside case is built on it", r.why_rated) if x)
+        r.downside = "the downside case has " + " and ".join(
+            f"{e['text']} (size from {e['basis_name']})" for e in s["effects"]
+        )
+        out.append(r)
+    if out:
+        for r in rest:  # the case is built on the risks above, not on these
+            r.downside = re.sub(
+                r"^.*? is what the downside case models: ",
+                "the downside case is not built on this risk; for scale, it has ",
+                r.downside,
+            )
+    return [*out, *rest]
 
 
 def _rate(
