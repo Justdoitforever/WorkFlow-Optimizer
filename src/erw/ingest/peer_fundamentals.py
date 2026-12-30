@@ -19,6 +19,7 @@ one row per fiscal year, and ``coverage``, a plain sentence on what was found.
 
 from __future__ import annotations
 
+import re
 from datetime import date
 from typing import Any
 
@@ -82,7 +83,16 @@ STOCKS: dict[str, tuple[str, ...]] = {
         "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
         "CashAndCashEquivalents",
     ),
-    "debt": ("LongTermDebt", "LongTermDebtNoncurrent", "DebtInstrumentCarryingAmount", "Borrowings"),
+    # total debt as filed; without one, the part due within a year plus the rest; then the note's total
+    "debt": ("LongTermDebt", "DebtAndCapitalLeaseObligations", "DebtLongtermAndShorttermCombinedAmount"),
+    "long_term_debt": ("LongTermDebtNoncurrent", "LongTermDebtAndCapitalLeaseObligations"),
+    "current_debt": (
+        "DebtCurrent",
+        "LongTermDebtCurrent",
+        "LongTermDebtAndCapitalLeaseObligationsCurrent",
+        "ShortTermBorrowings",
+    ),
+    "debt_note": ("DebtInstrumentCarryingAmount", "Borrowings"),
     "assets": ("Assets",),
 }
 PER_SHARE = {"eps"}
@@ -145,6 +155,24 @@ def _annual(
     return out
 
 
+DEBT_TAG = re.compile(
+    r"^(?!.*(Securities|Receivable|AvailableForSale|HeldToMaturity)).*(Debt|Borrowings|NotesPayable)"
+)
+
+
+def _debt_dates(cf: dict[str, Any]) -> set[str]:
+    """The year ends at which the company files any balance of borrowings, whatever the tag."""
+    out: set[str] = set()
+    for taxonomy in TAXONOMIES:
+        for tag, body in ((cf.get("facts") or {}).get(taxonomy) or {}).items():
+            if not DEBT_TAG.match(tag):
+                continue
+            for unit, rows in (body.get("units") or {}).items():
+                if unit.isalpha() and len(unit) == 3:
+                    out |= {str(r["end"]) for r in rows if "start" not in r and r.get("val")}
+    return out
+
+
 def _fy(end: str) -> str:
     """Fiscal-year label by the calendar year the year ends in (the convention filings use)."""
     return f"FY{end[:4]}"
@@ -175,6 +203,8 @@ def fundamentals(
         by = share_splits.factor_at(report.splits, str(v[1].get("filed") or ""))
         return v[0] * by if k in COUNTS else v[0] / by if k in PER_SHARE else v[0]
 
+    borrowed = _debt_dates(cf)
+
     def f(k: str, e: str | None, scale: float = M) -> float | None:
         v = flows[k].get(e or "")
         return restated(k, v) / scale if v else None
@@ -193,6 +223,12 @@ def fundamentals(
         fcf = cfo - capex if cfo is not None and capex is not None else None
         ebitda = oi + da if oi is not None and da is not None else None  # no D&A tag: not guessed
         cash, debt = s("cash", e), s("debt", e)
+        if debt is None and s("long_term_debt", e) is not None:
+            debt = (s("long_term_debt", e) or 0.0) + (s("current_debt", e) or 0.0)
+        if debt is None:
+            debt = s("debt_note", e)
+        # a balance sheet with debt on it that none of the tags above total: net debt is not known
+        unread = debt is None and any(end == e for end in borrowed)
         sbc = f("sbc", e)
         return {
             "fy": _fy(e),
@@ -217,7 +253,7 @@ def fundamentals(
             "equity": eq,
             "cash": cash,
             "debt": debt,
-            "net_debt": (debt or 0.0) - cash if cash is not None else None,
+            "net_debt": (debt or 0.0) - cash if cash is not None and not unread else None,
             "assets": s("assets", e),
             "diluted_shares": f("diluted_shares", e),
         }

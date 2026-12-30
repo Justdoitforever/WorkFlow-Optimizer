@@ -13,7 +13,7 @@ import pytest
 
 from erw.agents.base import AgentContext
 from erw.agents.stage5_valuation import method_proposals, starting_multiple
-from erw.domain.models import StageId, StageInput
+from erw.domain.models import Proposal, StageId, StageInput
 from erw.engine import comps as cp
 from erw.engine import valuation as v
 from erw.ingest import market_data as md
@@ -324,3 +324,23 @@ def test_the_stage5_form_carries_the_source_through_a_calculate():
     form = page.target_form(inp)
     assert form["pt_source"] == src
     assert page.target_inputs(form)["target"]["multiple_source"] == src
+
+
+def test_run_all_reads_the_price_and_bridge_it_proposes_in_the_same_pass():
+    """One pass proposes the price, the bridge, the peers and the multiple. None of them is accepted yet, so
+    the multiple has to read the others as proposed, or every company starts on the DCF's own multiple."""
+    ctx = ctx_for(stage3_facts())
+    whole = {**BASE, "method": {**CHOICE, "analyst_override": True}}
+    pending = [
+        Proposal(agent_id="a", target_path=f"inputs.{k}", proposed_value=whole[k], rationale="r")
+        for k in ("share_price", "bridge")
+    ]
+    empty = {k: x for k, x in whole.items() if k not in ("share_price", "bridge")}
+
+    def kind(rows: list[Proposal]) -> str:
+        got = method_proposals(ctx, empty, None, None, history, rows)
+        kinds = [p.proposed_value["multiple_source"]["kind"] for p in got if p.target_path == "inputs.target"]
+        return kinds[0] if kinds else "none proposed"
+
+    assert kind(pending) == "own_history"
+    assert kind([]) in ("dcf_implied", "none proposed")  # no price: a trailing multiple cannot be restated

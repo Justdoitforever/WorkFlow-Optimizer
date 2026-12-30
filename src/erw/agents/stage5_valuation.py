@@ -178,11 +178,18 @@ class ValuationAgent:
         self.market = market  # None: erw.ingest.market_data (Damodaran, price history)
         self.fetch_peer = fetch_peer or sec_peer
 
-    def method_proposals(self, ctx: AgentContext, inputs: dict[str, Any]) -> list[Proposal]:
+    def method_proposals(
+        self, ctx: AgentContext, inputs: dict[str, Any], pending: list[Proposal] | None = None
+    ) -> list[Proposal]:
         from erw.ingest import market_data as md
 
         return method_proposals(
-            ctx, inputs, self.fetch_sic, self.broker_views(ctx.run_id), (self.market or md).price_history
+            ctx,
+            inputs,
+            self.fetch_sic,
+            self.broker_views(ctx.run_id),
+            (self.market or md).price_history,
+            pending,
         )
 
     def propose(self, ctx: AgentContext) -> list[Proposal]:
@@ -265,10 +272,12 @@ class ValuationAgent:
                 "Share price: add it under Add inputs (e.g. “share price 159.20 on 2026-11-17”)."
             )
 
-        out += self.method_proposals(ctx, inputs)
+        # read before the method: its starting multiple is measured with this pass's price, bridge and peers
+        bridge = bridge_proposals(ctx, inputs, self.fetch_facts)
+        peers = peer_proposals(ctx, inputs, self.fetch_peer)
+        out += self.method_proposals(ctx, inputs, [*out, *bridge, *peers])
         out += method_research_proposals(ctx, inputs, self.research_methods, self.fetch_sic)
-        out += bridge_proposals(ctx, inputs, self.fetch_facts)
-        out += peer_proposals(ctx, inputs, self.fetch_peer)
+        out += [*bridge, *peers]
 
         for c in (ctx.current_payload or {}).get("checks") or []:
             if isinstance(c, dict) and c.get("status") == "fail":
@@ -898,18 +907,31 @@ def _broker_evidence(views: list[dict[str, Any]] | None) -> list[Evidence]:
     ]
 
 
+def _with_pending(inputs: dict[str, Any], pending: list[Proposal]) -> dict[str, Any]:
+    """``inputs`` as they will read once this pass's proposals are accepted (whole inputs only)."""
+    out = dict(inputs)
+    for p in pending:
+        head, _, key = p.target_path.partition(".")
+        if head == "inputs" and key and "." not in key:
+            out[key] = p.proposed_value
+    return out
+
+
 def method_proposals(
     ctx: AgentContext,
     inputs: dict[str, Any],
     fetch_sic: SicFetcher | None = None,
     views: list[dict[str, Any]] | None = None,
     price_history: Callable[..., dict[str, Any] | None] | None = None,
+    pending: list[Proposal] | None = None,
 ) -> list[Proposal]:
     """The valuation method that fits the business (primary, cross-checks, exclusions, industry inputs),
     weighed against the methods the uploaded broker reports use, and a starting target multiple when none is
     set yet, when the proposed primary method changes, or when the one set has no recorded source and no
     written justification. The multiple comes from the first source that has one (``starting_multiple``),
-    and its source is stored with it (``target.multiple_source``)."""
+    and its source is stored with it (``target.multiple_source``). ``pending``: what the same pass proposes
+    for the price, the bridge and the peers. Those are not in ``inputs`` yet, and without them every source
+    but the DCF looks unreadable."""
     business = ctx.input.inherited.get(StageId.BUSINESS.key) or {}
     forecast = ctx.input.inherited.get(StageId.FORECAST.key) or {}
     facts = mt.facts_from(business, forecast)
@@ -996,11 +1018,12 @@ def method_proposals(
         and method in mt.MULTIPLE_METHODS
         and forecast.get("statements")
     ):
+        seen = _with_pending(inputs, pending or [])
         try:
             tmp = val.compute(
                 forecast,
                 {
-                    **inputs,
+                    **seen,
                     "method": use_choice,
                     "target": {**target, **staged, "multiple": None, "weights": {}},
                 },
@@ -1008,7 +1031,7 @@ def method_proposals(
         except Exception:  # a forecast the engine cannot read: nothing to suggest
             tmp = {}
         x, src, passed = starting_multiple(
-            ctx, inputs, method, tmp, use_choice, bool(stage), views, price_history
+            ctx, seen, method, tmp, use_choice, bool(stage), views, price_history
         )
         old = val._num(target.get("multiple"))
         if x is not None and unsourced and src["kind"] == "dcf_implied" and old is not None:
