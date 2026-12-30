@@ -268,7 +268,8 @@ def test_key_financials_and_valuation_tables():
     assert kf is not None and kf[0] == ["", "FY23", "FY24", "FY25", "FY26E", "FY27E", "FY28E"]
     assert kf[1][0].startswith("Revenue") and kf[1][3] == "1,464.1"
     vs = catalog.build("valuation_summary", d)
-    assert vs.table and vs.table[-1][0] == "Probability-weighted" and "$43.75" in vs.takeaway
+    assert vs.table and vs.table[0][-1] == "Probability-weighted" and "$43.75" in vs.takeaway
+    assert vs.table[-1][-1] == "$43.75"  # 25/50/25 of $30, $45 and $55
     ff = catalog.build("football_field", d)
     assert ff.fig is not None and "+9%" in ff.takeaway
 

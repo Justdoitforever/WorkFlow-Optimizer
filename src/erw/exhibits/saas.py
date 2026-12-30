@@ -715,8 +715,11 @@ def _fs_build(d: ReportData, o: dict[str, Any]) -> Any:
 
 # ------------------------------------------------------------------ what is left out
 NAMES = {
-    "saas_arr_bridge": ("ARR bridge", "the company does not report ARR"),
-    "saas_retention": ("Net revenue retention and current RPO", "the company reports neither"),
+    "saas_arr_bridge": ("ARR bridge", "the approved history has no ARR figure"),
+    "saas_retention": (
+        "Net revenue retention and current RPO growth",
+        "the approved history has fewer than 2 periods of either",
+    ),
     "saas_rule_of_40": ("Rule of 40 against peers", "fewer than 3 peers with NTM growth and FCF margin"),
     "saas_ev_ntm_growth": (
         "EV/NTM revenue against growth",

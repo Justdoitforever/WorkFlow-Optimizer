@@ -81,8 +81,10 @@ def _builds(c: Ctx) -> str:
         how = "growth rates" if pat == "growth" else (dt.PATTERNS[pat].label if pat in dt.PATTERNS else pat)
         if how and how.lower() not in [h.lower() for h in hows]:
             hows.append(how if how[:3].isupper() else how[0].lower() + how[1:])
-    if not names:
-        return "the growth rates in Stage 4"
+    if not names:  # no driver tree: the words the business section uses, from the same model
+        from erw.services.report_draft import build
+
+        return build.revenue_build(_fc(c)) or "the growth rates in Stage 4"
     return f"the Stage 4 builds for {join_names(names[:4])}" + (f" ({', '.join(hows)})" if hows else "")
 
 
@@ -158,8 +160,16 @@ def kpi_business(c: Ctx, w: Writer) -> None:
         w.end()
         return
     if not ks:
-        w.say(f"Our revenue forecast is built from {_builds(c)}", ASSUMPTION, c.r(4)).cite("revenue_build")
-        w.note("No company KPI was approved in Stage 3, so no KPI trend is drafted")
+        how = _builds(c)
+        if how not in w.body():  # the section has just said how the model builds revenue
+            w.say(f"Our revenue forecast is built from {how}", ASSUMPTION, c.r(4)).cite("revenue_build")
+        if c.d.kpis:
+            w.note(
+                "The approved Stage 3 history has no KPI trend to draft; the KPI values read from the "
+                "company's documents are context, which the forecast does not use"
+            )
+        else:
+            w.note("No company KPI was approved in Stage 3, so no KPI trend is drafted")
         w.end()
         return
     drivers = [k for k in ks if k.drives]

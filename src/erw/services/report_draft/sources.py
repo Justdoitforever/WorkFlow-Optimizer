@@ -60,6 +60,7 @@ class Sources:
     # growth that includes a deal: what Stage 4 started from and why (erw.engine.history.prefer_organic,
     # deal_notes), carried on the approved forecast's base year
     growth_notes: list[str] = field(default_factory=list)
+    inherited: dict[str, Any] = field(default_factory=dict, repr=False)  # the approved payloads
     _short: dict[int, str] = field(default_factory=dict, repr=False, compare=False)
 
     @property
@@ -114,6 +115,7 @@ def load(
         data=d,
         refs=refs or Refs(),
         brief=brief,
+        inherited=inherited,
     )
     from erw.ingest import share_splits
 

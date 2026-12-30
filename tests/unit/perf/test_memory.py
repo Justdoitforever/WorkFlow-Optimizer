@@ -438,7 +438,7 @@ def test_every_module_level_cache_is_bounded():
     assert delta.KEEP <= 48 and render._CACHE_SIZE <= 64 and report._CACHE_SIZE <= 64
     for i in range(40):
         report_checks.blocking({"n": i}, {})
-    assert len(report_checks._BLOCKING) <= 16
+    assert isinstance(report_checks._RUNS, Bounded) and len(report_checks._RUNS) <= 4
 
 
 def test_remembered_lists_are_kept_compressed():

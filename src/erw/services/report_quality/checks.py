@@ -1013,6 +1013,14 @@ def consistency(c: Ctx, p: dict[str, Any]) -> list[CheckResult] | Outcome:
     )
 
 
+def contradictions(c: Ctx, p: dict[str, Any]) -> list[CheckResult] | Outcome:
+    """The report's statements agree with each other (erw.services.report_consistency)."""
+    ext = c.external.get("contradictions")
+    if ext:
+        return ext
+    return Outcome(NA, "The report has no statements to compare with each other yet.")
+
+
 CHECKS: dict[str, Callable[[Ctx, dict[str, Any]], Any]] = {
     f.__name__: f
     for f in (
@@ -1039,6 +1047,7 @@ CHECKS: dict[str, Callable[[Ctx, dict[str, Any]], Any]] = {
         kpis,
         estimate_changes,
         consistency,
+        contradictions,
     )
 }
 

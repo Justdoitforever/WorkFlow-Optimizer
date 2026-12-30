@@ -17,9 +17,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from erw.engine import basis as bs
-from erw.ingest import name_check
+from erw.services import report_numbers as rn
 from erw.services import scorecard as sc
-from erw.services.report_draft import build, outlook
+from erw.services.report_consistency import family
+from erw.services.report_draft import build, outlook, watch
 from erw.services.report_draft import business as bz
 from erw.services.report_draft import saas as saas_text
 from erw.services.report_draft import text as tx
@@ -75,6 +76,8 @@ class Ctx:
     used: set[str] = field(default_factory=set)  # filing sentences already in the report
     has_variant_section: bool = False  # the template has its own variant-view section
     _sanity: Any = field(default=None, repr=False, compare=False)
+    _numbers: Any = field(default=None, repr=False, compare=False)  # watch.numbers
+    _watch: Any = field(default=None, repr=False, compare=False)  # watch.measures
 
     def sanity(self) -> Any:
         """The reasonableness review of the approved forecast and valuation (erw.engine.sanity.Result), or
@@ -226,12 +229,16 @@ def thesis_points(c: Ctx) -> list[tuple[str, str, list[str], list[str]]]:
     cg, span = f.cagr("revenue")
     g1 = f.f("growth")
     if cg is not None and g1 is not None and len(out) < 4:
-        verb = "accelerates to" if g1 > cg + 0.005 else "slows to" if g1 < cg - 0.005 else "holds at"
+        # the verb compares one year with the year before; the compound rate is context (a company whose
+        # growth fell from 60% to 22% "accelerates" to 27%, however high the multi-year average)
+        g0 = f.h("growth")
+        was = g0 if g0 is not None else cg
+        verb = "accelerates to" if g1 > was + 0.005 else "slows to" if g1 < was - 0.005 else "holds at"
         out.append(
             (
-                f"Revenue grew at a {pct(cg)} compound rate over {span}; in our base case growth {verb} "
-                f"{pct(g1)} in "
-                f"{f.fc_years[0]}",
+                f"Revenue grew at a {pct(cg)} compound rate over {span}"
+                + (f" and {pct(g0)} in {f.last}" if g0 is not None else "")
+                + f"; in our base case growth {verb} {pct(g1)} in {f.fc_years[0]}",
                 JUDGMENT,
                 c.r(3, 4),
                 [],
@@ -250,7 +257,7 @@ def thesis_points(c: Ctx) -> list[tuple[str, str, list[str], list[str]]]:
                 [],
             )
         )
-    g_rdcf = sc.reverse_dcf_first_year_growth(d.valuation) if sc.dcf_used(d.valuation) else None
+    g_rdcf = sc.reverse_dcf_first_year_growth(d.valuation) if sc.general_dcf_is_ours(d.valuation) else None
     if g_rdcf is not None and g1 is not None and len(out) < 5:
         word = "below" if g_rdcf < g1 else "above"
         out.append(
@@ -494,10 +501,9 @@ def business(c: Ctx) -> Writer:
         w.say(f"In {f.last} the operating margin was {pct(om)}", FACT, c.r(3))
     elif f.h("net_margin") is not None:
         w.say(f"In {f.last} the net margin was {pct(f.h('net_margin'))}", FACT, c.r(3))
-    kpis = [str(k.get("name")) for k in biz.get("kpis") or [] if isinstance(k, dict) and k.get("name")]
-    kpis = [k for k in kpis if name_check.well_formed(k)]  # a sentence fragment is not a KPI's name
+    kpis = watch.measures(c).named
     if kpis:
-        w.say(f"We track {join_names(kpis[:5])} each quarter", JUDGMENT, c.r(2))
+        w.say(f"We track {join_names(bz.lc_names(kpis[:5]))} each quarter", JUDGMENT, c.r(2))
     w.end()
     outlook.kpi_business(c, w)
     return w
@@ -903,7 +909,21 @@ def debates_section(c: Ctx) -> Writer:
 
 
 def _stance(c: Ctx, deb: Debate) -> str:
-    """Where our model stands on a debate: the matching forecast difference, else our growth."""
+    """Where our model stands on a debate: our figure for the measure the debate is about, against the
+    Street where there is one. Never another measure's figure, and never a side read from how many quotes
+    each has. A debate about no measure gets the matching forecast difference, else our growth."""
+    refs = watch.numbers(c)
+    asked = {family(k) for _, _, ks in rn._mentions(deb.topic, refs) for k in ks[:1]}  # noqa: SLF001
+    if asked:
+        for diff in c.diffs:
+            if {family(k) for _, _, ks in rn._mentions(diff.metric, refs) for k in ks[:1]} & asked:  # noqa: SLF001
+                return (
+                    f"Where we stand: our {diff.year} {diff.metric} is {diff.ours_text()} against "
+                    f"{diff.street_text()} for {diff.who}, because of {diff.driver}"
+                )
+    own = watch.stance(c, deb.topic)
+    if own:
+        return own
     words = tx.words_of(deb.topic)
     for diff in c.diffs:
         if words & tx.words_of(diff.metric + " " + diff.driver):
@@ -913,10 +933,9 @@ def _stance(c: Ctx, deb: Debate) -> str:
             )
     g = c.f.f("growth")
     if g is not None and c.f.fc_years:
-        lean = "bull" if len(deb.bull) >= len(deb.bear) else "bear"
         return (
-            f"Where we stand: our base case, with {pct(g)} revenue growth in {c.f.fc_years[0]}, sits closer "
-            f"to the {lean} case; this is a draft for your judgment"
+            f"Where we stand: the model has no line for this; our base case has {pct(g)} revenue growth in "
+            f"{c.f.fc_years[0]}, and which side that supports is for your judgment"
         )
     return ""
 
@@ -966,7 +985,7 @@ def variant(c: Ctx, w: Writer | None = None) -> Writer:
             JUDGMENT,
             c.r(5),
         )
-    g_rdcf = sc.reverse_dcf_first_year_growth(d.valuation) if sc.dcf_used(d.valuation) else None
+    g_rdcf = sc.reverse_dcf_first_year_growth(d.valuation) if sc.general_dcf_is_ours(d.valuation) else None
     g1 = c.f.f("growth")
     if g_rdcf is not None:
         w.say(
@@ -1028,16 +1047,14 @@ def proof_points(c: Ctx) -> list[str]:
                 f"Right if the {y} operating margin holds near {pct(om_b)}; wrong if it falls towards "
                 f"{pct(om_d)}"
             )
-    kpis = [
-        str(k.get("name"))
-        for k in (d.business or {}).get("kpis") or []
-        if isinstance(k, dict) and k.get("name")
-    ]
-    if kpis:
-        out.append(
-            f"Watch {join_names(kpis[:3])} each quarter: two quarters below the base-case path would break "
-            "the thesis"
+    see = watch.measures(c)
+    if see.modelled:
+        line = (
+            f"Watch {see.said(3)} each quarter: two quarters behind the base-case path would break the thesis"
         )
+        if see.followed:  # reported by the company, but there is no path of ours to be behind
+            line += f". We also follow {see.said(2, followed=True)}, which our model does not forecast"
+        out.append(line)
     return out
 
 
@@ -1237,8 +1254,7 @@ def estimates(c: Ctx, full: bool = False) -> Writer:
     if kp:
         w.table(
             kp,
-            "KPI values are those the company reported in the uploaded documents and filings (approved in "
-            "Stage 3)",
+            "KPI values are those the company reported in the uploaded documents and filings",
             SOURCE,
             c.r(2, 3),
         )
@@ -1437,7 +1453,8 @@ def _saas_metrics(c: Ctx, w: Writer) -> None:
     missing = [m for m in f.saas_info.get("not_reported") or [] if m in ("ARR", "Net revenue retention")]
     if missing:
         names = join_names([m if m == "ARR" else m.lower() for m in missing])
-        w.note(f"{c.name} does not report {names}, so the model does not estimate it")
+        # what the approved history holds, not what the company does: a broker may quote the figure
+        w.note(f"The approved history has no figure for {names}, so the model does not estimate it")
 
 
 def _bank_forecast(f: Fin, i: int) -> str:
@@ -1682,6 +1699,10 @@ def valuation(c: Ctx) -> Writer:
         return w
     pt = val.get("price_target") or {}
     dcf = sc.dcf_used(val)  # False for a business the DCF does not fit (a bank): no DCF sentence then
+    # an industry template with a DCF of its own: the general DCF's methods, grid and reverse DCF describe
+    # another valuation, so they are shown only where the two agree
+    own_dcf = bool(sc.template_dcf(val))
+    ours = sc.general_dcf_is_ours(val)
     if c.target:
         label = sc.price_target_label(val)
         line = f"We set the 12-month price target at {money(c.target)}"
@@ -1721,7 +1742,7 @@ def valuation(c: Ctx) -> Writer:
             w.say("That multiple is our judgment, with the reasons set out in Stage 5", ASSUMPTION, c.r(5))
         elif src.get("name"):
             w.say(f"That multiple comes from {src['name']}", ASSUMPTION, c.r(5))
-        if isinstance(implied, (int, float)) and dcf and not derived:
+        if isinstance(implied, (int, float)) and dcf and ours and not derived:
             w.say(f"Our DCF implies {times(implied)}, a cross-check on the multiple", ASSUMPTION, c.r(5))
         if not dcf:
             for x in pt.get("cross_checks") or []:
@@ -1736,7 +1757,7 @@ def valuation(c: Ctx) -> Writer:
         and str(m.get("case", "base")).lower() == "base"
         and isinstance(m.get("value_per_share"), (int, float))
     ]
-    if methods and dcf:
+    if methods and dcf and not own_dcf:
         parts = [f"{_method_name(str(m.get('method')))} {money(m['value_per_share'])}" for m in methods]
         wts = [m.get("weight") for m in methods]
         line = f"Base-case values by method: {join_names(parts)}"
@@ -1793,10 +1814,10 @@ def valuation(c: Ctx) -> Writer:
         )
         if d.case_weighted:  # the same basis as the case values above
             w.say(f"Weighted by probability they give {money(d.case_weighted)}", ASSUMPTION, c.r(4, 5))
-    sens = _sensitivity_line(val) if dcf else ""
+    sens = _sensitivity_line(val) if dcf and ours else ""
     if sens:
         w.say(sens, ASSUMPTION, c.r(5)).cite("sens_wacc_x_terminal_growth", "sens_exit_multiple_x_wacc")
-    g_rdcf = sc.reverse_dcf_first_year_growth(val) if dcf else None
+    g_rdcf = sc.reverse_dcf_first_year_growth(val) if dcf and ours else None
     if g_rdcf is not None:
         w.say(
             f"The reverse DCF shows the {money(c.price)} share price implies first-year revenue growth of "
@@ -2013,11 +2034,6 @@ def catalysts(c: Ctx) -> Writer:
     if not c.catalysts:
         w.raw("_No dated forward event was found in the filings or the uploaded documents._")
         return w
-    kpis = [
-        str(k.get("name"))
-        for k in (c.d.business or {}).get("kpis") or []
-        if isinstance(k, dict) and k.get("name")
-    ]
     for cat in c.catalysts:
         when = cat.when if cat.date else "date not found"
         line = f"{cat.event}: {when}"
@@ -2034,15 +2050,12 @@ def catalysts(c: Ctx) -> Writer:
     w.end()
     first = next((x for x in c.catalysts if "results" in x.event.lower()), None)
     if first and c.f.fc_years:
-        usual = (
-            "the net interest margin and credit costs"
-            if c.f.is_bank
-            else "revenue growth and the operating margin"
-        )
-        watch = join_names(kpis[:2]) if kpis else usual
+        see = watch.measures(c).said(2)
+        growth = c.f.f("growth")
+        path = f" ({pct(growth)} revenue growth)" if growth is not None else ""
         w.say(
-            f"At the next results, {watch} against our {c.f.fc_years[0]} path ({pct(c.f.f('growth'))} "
-            "revenue growth) is what would move the shares toward or away from the target",
+            f"At the next results, {see or 'revenue'} against our {c.f.fc_years[0]} path"
+            f"{path} is what would move the shares toward or away from the target",
             JUDGMENT,
             c.r(4),
         )
@@ -2440,14 +2453,12 @@ def premortem(c: Ctx) -> Writer:
 
 def kpis_monitor(c: Ctx) -> Writer:
     w = Writer()
-    names = [
-        str(k.get("name"))
-        for k in (c.d.business or {}).get("kpis") or []
-        if isinstance(k, dict) and k.get("name")
-    ]
-    if not names:
-        w.raw("_No KPIs approved in Stage 2._")
+    see = watch.measures(c)
+    if not see.named:
+        w.raw("_No KPI approved in Stage 2 has a figure in the approved stages._")
         return w
-    for n in names[:6]:
+    for n in see.modelled[:6]:
         w.bullet(f"{n}: check each quarter against the base-case path", JUDGMENT, c.r(2, 4))
+    for n in see.followed[: max(0, 6 - len(see.modelled))]:
+        w.bullet(f"{n}: follow each quarter; our model does not forecast it", JUDGMENT, c.r(2, 3))
     return w

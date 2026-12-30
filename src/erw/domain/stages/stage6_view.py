@@ -9,6 +9,21 @@ from pydantic import BaseModel, Field
 from erw.domain.models import ClaimType, StageId
 from erw.domain.stages.base import RuleCheck, StageSpec
 
+# words only the errors of erw.services.report_consistency use (each names both statements)
+CONTRADICTION_PHRASES = (
+    "use one value, or say how the two differ",
+    "build the row from those rows",
+    "show both on one basis",
+    "correct whichever is out of date",
+    "has no meaning: give the change in dollars",
+    "correct the percentage or the amount",
+    "correct the verb or the figures",
+    "correct the values or the case names",
+    "correct the weights",
+    "correct the weighted value",
+    "they come from two dcfs",
+    "correct the figure or the wording",
+)
 DEFAULT_DISCLAIMER = (
     "Personal research for educational purposes only. Not investment advice and not an offer "
     "to buy or sell any security."
@@ -124,6 +139,10 @@ class ViewStage(StageSpec):
                 "refers to an exhibit that is not in the report",
                 "scenario probabilities sum",
             ),
+        ),
+        RuleCheck(
+            "The report agrees with itself: one value per measure, tables that add up",
+            CONTRADICTION_PHRASES,
         ),
         RuleCheck("Every key question is answered with evidence", ("key question",)),
         RuleCheck("Every claim has a claim type and evidence", ("claim ",)),

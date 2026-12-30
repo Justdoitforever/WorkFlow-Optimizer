@@ -147,6 +147,7 @@ Nothing in the rubric files or the checks names a company, a ticker or an indust
 | `kpis` | Stage 2 KPIs, exhibits, tables in the text | the company's own KPIs are shown with numbers (naming them in prose earns a partial) |
 | `estimate_changes` | estimates section, earlier reports | changes described (only when an earlier report exists) |
 | `consistency` | report versus model | see below |
+| `contradictions` | the report's text, tables and exhibits against each other | none of the rules in `erw.services.report_consistency` finds a disagreement (warnings alone earn a partial, an error none) |
 | `length`, `disclaimer` | text, exhibits | estimated pages in range; disclaimer present |
 
 A check that cannot apply (the chart library offers no segment chart for this company) returns "na" with

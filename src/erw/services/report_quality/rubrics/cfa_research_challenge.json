@@ -256,7 +256,7 @@
         },
         {
           "id": "financials.coverage",
-          "points": 3,
+          "points": 2,
           "text": "It covers growth, profitability, cash generation, the balance sheet and returns on capital",
           "checks": [
             {
@@ -274,7 +274,7 @@
         },
         {
           "id": "financials.table",
-          "points": 2,
+          "points": 1,
           "text": "A financial summary table shows history and estimates together",
           "checks": [
             {
@@ -313,6 +313,12 @@
           "points": 3,
           "text": "The numbers in the report agree with the approved model",
           "checks": [{"check": "consistency"}]
+        },
+        {
+          "id": "financials.contradictions",
+          "points": 2,
+          "text": "The report does not contradict itself",
+          "checks": [{"check": "contradictions"}]
         },
         {
           "id": "financials.judgment",

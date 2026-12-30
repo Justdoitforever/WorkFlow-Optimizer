@@ -70,6 +70,8 @@ MAX_INPUTS = 4
 FLAG_SOURCES: list[tuple[str, str]] = [
     ("erw.services.sanity", "attention"),
 ]
+# the report's statements that contradict each other: added to the flags above, never instead of them
+REPORT_SOURCE = ("erw.services.report_checks", "attention")
 
 _ACTIONABLE = re.compile(
     r"\b(add |upload|set erw_|run (?:the|this) agent again|could not|cannot be read|not found|"
@@ -284,7 +286,10 @@ def flags(wf: StageWorkflow, run_id: str) -> list[Item]:
     """Reasonableness flags from the sanity checks, as list items (none when no source is installed)."""
     order = {"high": 0, "medium": 1, "low": 2}
     out: list[tuple[int, Item]] = []
-    for module, name in FLAG_SOURCES:
+    answered = False
+    for module, name in [*FLAG_SOURCES, REPORT_SOURCE]:
+        if answered and (module, name) != REPORT_SOURCE:
+            continue  # the first source that answers is the one in use
         try:
             found = getattr(importlib.import_module(module), name)(wf, run_id)
         except Exception:  # noqa: BLE001 - not installed, or failed: no flags from it
@@ -312,7 +317,7 @@ def flags(wf: StageWorkflow, run_id: str) -> list[Item]:
                 )
             except Exception:  # noqa: BLE001 - one odd flag does not hide the others
                 continue
-        break  # the first source that answers is the one in use
+        answered = True
     return [item for _sev, item in sorted(out, key=lambda x: (x[1].stage, x[0]))]
 
 

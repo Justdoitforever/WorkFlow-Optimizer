@@ -76,7 +76,8 @@ def test_a_company_without_arr_says_so_and_writes_no_arr() -> None:
     _, d = _draft(inh)
     text = _text(d)
     assert "ending ARR of" not in text and "Ending ARR" not in text
-    assert "does not report ARR" in text
+    # what our records lack is said of our records: nobody checked whether the company gives the figure
+    assert "approved history has no figure for ARR" in text and "does not report ARR" not in text
     assert "current RPO of" in text
 
 

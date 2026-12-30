@@ -580,6 +580,9 @@ def _kfin_build(d: ReportData, o: dict[str, Any]) -> Built:
     prev = d.annual("revenue")[len(d.fy_ends) - nh - 1] if len(d.fy_ends) > nh else None
     seq = [prev, *rev]
     growth = [(b / a - 1) if a and b is not None else None for a, b in zip(seq[:-1], seq[1:], strict=False)]
+    ends = [int(digits.group()) if (digits := re.search(r"\d+", x)) else 0 for x in labels[nh - 1 : nh + 1]]
+    if len(ends) == 2 and ends[1] - ends[0] != 1:
+        growth[nh] = None  # the forecast starts later than the next year: that ratio is not one year's growth
     div, unit = S.money_axis(_ok(rev))
     rows: list[tuple[str, list[str]]] = [
         (f"Revenue ({unit})", [f"{v / div:,.1f}" if v is not None else "-" for v in rev]),
@@ -596,6 +599,7 @@ def _kfin_build(d: ReportData, o: dict[str, Any]) -> Built:
     eps = row("eps_diluted")
     if _ok(eps):
         rows.append(("Diluted EPS ($)", [f"{v:,.2f}" if v is not None else "-" for v in eps]))
+    fcf_basis = ""
     if d.financial:
         _, roe = _roe_series(d)
         rows.append(
@@ -609,7 +613,8 @@ def _kfin_build(d: ReportData, o: dict[str, Any]) -> Built:
     elif d.has("cfo") and d.has("capex"):
         rep = d.reported_fcf()
         fcf_h = [rep[i] for i in hist_idx]
-        fcf_f = d.fc_line("unlevered_fcf")[:3]
+        fcf_all, fcf_basis = d.forecast_fcf()
+        fcf_f = fcf_all[:3]
         fcf = fcf_h + (fcf_f or [None] * (len(labels) - nh))
         rows.append((f"Free cash flow ({unit})", [f"{v / div:,.1f}" if v is not None else "-" for v in fcf]))
         rows += _saas_rows(d, nh, len(labels) - nh, div, unit)
@@ -620,9 +625,9 @@ def _kfin_build(d: ReportData, o: dict[str, Any]) -> Built:
         if len(growth) > nh and growth[nh] is not None:
             text += f", {pct(growth[nh], 1, sign=True)} forecast for {labels[nh]}"
     note = (
-        "Free cash flow: reported operating cash flow less capex"
+        "Free cash flow: operating cash flow less capex"
         + (" and capitalised software" if d.capitalises_software() else "")
-        + "; estimates are unlevered FCF."
+        + (f"; estimates are {fcf_basis} (the forecast has no cash flow statement)." if fcf_basis else ".")
         if any(r[0].startswith("Free cash flow") for r in rows)
         else ""
     )
@@ -864,7 +869,7 @@ def _dcf_excluded(d: ReportData) -> bool:
 
 def _sens_def(key: str, name: str, order: int, default: bool, dcf: bool = False) -> ChartDef:
     def grid(d: ReportData) -> dict[str, Any] | None:
-        if dcf and _dcf_excluded(d):
+        if dcf and not sc.general_dcf_is_ours(d.valuation):
             return None
         s = (d.valuation.get("sensitivities") or {}).get(key)
         if isinstance(s, dict):
@@ -1164,45 +1169,71 @@ def _vsum_applies(d: ReportData) -> str | None:
 
 
 def _vsum_build(d: ReportData, o: dict[str, Any]) -> Built:
+    """The DCF by method, its blend, and the price target by case, each row on its own basis: a blended row
+    only blends the rows above it, and the target's own method (a multiple, a mix) has a row of its own."""
     by: dict[str, dict[str, float]] = {}
     wts: dict[str, float] = {}
-    for m in d.valuation.get("methods") or []:
-        if isinstance(m, dict) and isinstance(m.get("value_per_share"), (int, float)):
-            name = str(m.get("method")).replace("_", " ")
-            by.setdefault(name, {})[str(m.get("case") or "base")] = float(m["value_per_share"])
-            if isinstance(m.get("weight"), (int, float)):
-                wts[name] = float(m["weight"])
+    own = sc.template_dcf(d.valuation)  # an industry template's DCF replaces the general one
+    if own:
+        by[sc.template_dcf_label(d.valuation)] = own
+    else:
+        for m in d.valuation.get("methods") or []:
+            if isinstance(m, dict) and isinstance(m.get("value_per_share"), (int, float)):
+                name = str(m.get("method")).replace("_", " ")
+                by.setdefault(name, {})[str(m.get("case") or "base")] = float(m["value_per_share"])
+                if isinstance(m.get("weight"), (int, float)):
+                    wts[name] = float(m["weight"])
     cases = [c for c in ("downside", "base", "upside") if any(c in v for v in by.values())]
+    w, price = d.weighted, d.price
+    prob = len(cases) > 1 and bool(d.weights)
     head = [
         "Method",
         "Weight",
         *[c.title() + (f" ({d.weights[c]:.0%})" if c in d.weights else "") for c in cases],
+        *(["Probability-weighted"] if prob else []),
     ]
     table = [head]
+
+    def add(label: str, weight: str, vals: list[float | None], weighted: float | None) -> None:
+        table.append([label, weight, *[ps(v) for v in vals], *([ps(weighted)] if prob else [])])
+
+    def mean(vals: list[float | None]) -> float | None:
+        """The cases weighted by the probabilities in the header."""
+        pairs = [(d.weights.get(c), v) for c, v in zip(cases, vals, strict=True)]
+        if not prob or any(p is None or v is None for p, v in pairs):
+            return None
+        total = sum(p for p, _ in pairs if p)
+        return sum(p * v for p, v in pairs if p and v is not None) / total if total else None
+
     for name, v in by.items():
-        table.append(
-            [
-                name.upper()
-                if name.startswith("dcf") is False and len(name) <= 4
-                else name.replace("dcf", "DCF"),
-                pct(wts.get(name)) if name in wts else "-",
-                *[ps(v.get(c)) for c in cases],
-            ]
-        )
-    blended = [d.case_value(c) for c in cases]
-    table.append(["Blended", "100%", *[ps(v) for v in blended]])
-    w, price = d.weighted, d.price
+        label = name.upper() if not name.lower().startswith("dcf") and len(name) <= 4 else name
+        vals = [v.get(c) for c in cases]
+        add(label.replace("dcf", "DCF"), pct(wts.get(name)) if name in wts else "-", vals, mean(vals))
+    total = sum(wts.values())
+    if len(by) > 1 and len(wts) == len(by) and total > 0:
+        blend = [
+            sum(wts[n] * v[c] for n, v in by.items()) / total if all(c in v for v in by.values()) else None
+            for c in cases
+        ]
+        what = "DCF blended" if all(n.lower().startswith("dcf") for n in by) else "Blended"
+        add(what, "100%", blend, mean(blend))
     text = "Valuation summary"
     if w is not None:
-        table.append(["Probability-weighted", "", ps(w), *[""] * (len(cases) - 1)])
         text = f"Probability-weighted value {ps(w)}" + (
             f", {pct(w / price - 1, 0, sign=True)} vs the {ps(price)} price" if price else ""
         )
     if d.target:
         label = sc.price_target_label(d.valuation)
-        table.append(
-            [f"Price target{f' ({label})' if label else ''}", "", ps(d.target), *[""] * (len(cases) - 1)]
-        )
+        by_case = [d.case_value(c) for c in cases]
+        if (d.valuation.get("price_target") or {}).get("cases") and all(v is not None for v in by_case):
+            add(f"Price target by case{f' ({label})' if label else ''}", "-", by_case, d.case_weighted)
+        base = d.case_value("base")
+        if (
+            not (d.valuation.get("price_target") or {}).get("cases")
+            or base is None
+            or (abs(base - d.target) > 0.005 * abs(d.target))
+        ):  # the report's target is not the approved base-case target: shown as its own row
+            add("Price target in this report", "-", [d.target if c == "base" else None for c in cases], None)
         text = (
             f"Price target {ps(d.target)}"
             + (f", {pct(d.target / price - 1, 0, sign=True)} vs the {ps(price)} price" if price else "")

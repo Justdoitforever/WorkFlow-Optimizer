@@ -666,7 +666,8 @@ def consistency_tab() -> html.Div:
                 [
                     html.Small(
                         "Numbers, price target, upside, claims, exhibits and freshness, checked against the "
-                        "approved Stages 2-5. Errors block approval; warnings and unverified numbers do not.",
+                        "approved Stages 2-5, and the report's own statements, tables and exhibits against "
+                        "each other. Errors block approval; warnings and unverified numbers do not.",
                         className="erw-hint",
                     ),
                     dbc.Button(

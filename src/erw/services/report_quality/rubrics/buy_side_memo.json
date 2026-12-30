@@ -116,13 +116,13 @@
       "criteria": [
         {
           "id": "valuation.methods",
-          "points": 4,
+          "points": 3,
           "text": "The valuation uses at least two methods",
           "checks": [{"check": "stage5", "what": "methods", "min": 2}]
         },
         {
           "id": "valuation.scenarios",
-          "points": 4,
+          "points": 3,
           "text": "Base, upside and downside cases are each valued",
           "checks": [{"check": "stage5", "what": "scenarios", "min": 3}]
         },
@@ -152,6 +152,12 @@
           "points": 3,
           "text": "The numbers in the memo agree with the approved model",
           "checks": [{"check": "consistency"}]
+        },
+        {
+          "id": "valuation.contradictions",
+          "points": 2,
+          "text": "The memo does not contradict itself",
+          "checks": [{"check": "contradictions"}]
         },
         {
           "id": "valuation.judgment",

@@ -140,7 +140,7 @@
         },
         {
           "id": "estimates.table",
-          "points": 3,
+          "points": 2,
           "text": "A financial summary table shows history and estimates",
           "checks": [
             {
@@ -168,7 +168,7 @@
         },
         {
           "id": "estimates.consensus",
-          "points": 3,
+          "points": 2,
           "text": "Our estimates are compared with consensus",
           "checks": [
             {
@@ -209,6 +209,12 @@
               "check": "consistency"
             }
           ]
+        },
+        {
+          "id": "estimates.contradictions",
+          "points": 2,
+          "text": "The note does not contradict itself",
+          "checks": [{"check": "contradictions"}]
         },
         {
           "id": "estimates.judgment",

@@ -248,12 +248,30 @@ class Row:
 
     @staticmethod
     def change(new: float | None, old: float | None, unit: str) -> float | None:
-        """Fraction for money and per-share lines, percentage points (as a fraction) for margins."""
+        """Fraction for money and per-share lines, percentage points (as a fraction) for margins. None from
+        a zero or negative base: a loss that halves is not "-50%", so no percentage is given."""
         if new is None or old is None:
             return None
         if unit == "pct":
             return new - old
-        return new / old - 1 if old else None
+        return new / old - 1 if old > 0 else None
+
+    @property
+    def verb(self) -> str:
+        """raise | lower | keep, by the amounts themselves ("" when there is no previous value)."""
+        if self.new is None or self.prev is None:
+            return ""
+        if self.chg is not None:
+            if round(self.chg * 100) == 0:
+                return "keep"
+        elif say(self.new, self.unit) == say(self.prev, self.unit):
+            return "keep"
+        return "raise" if self.new > self.prev else "lower"
+
+    @property
+    def size(self) -> str:
+        """ " 5%" for the sentence, or "" when a percentage has no meaning."""
+        return f" {abs(self.chg) * 100:.0f}%" if self.chg is not None else ""
 
     @property
     def chg(self) -> float | None:
@@ -269,7 +287,7 @@ class Row:
             return None
         if self.unit == "pct":
             return self.new - self.street
-        return self.new / self.street - 1 if self.street else None
+        return self.new / self.street - 1 if self.street > 0 else None
 
 
 @dataclass
@@ -427,6 +445,11 @@ def fmt_change(v: float | None, unit: str) -> str:
     return f"{p:+.1f}%" if p else "0.0%"  # never "-0.0%"
 
 
+def change_text(v: float | None, old: float | None, unit: str) -> str:
+    """The change cell: "n.m." (not meaningful) where there is a base but no percentage can be read."""
+    return "n.m." if v is None and old is not None else fmt_change(v, unit)
+
+
 def row_label(r: Row) -> str:
     return f"{r.label} ({UNIT_TEXT[r.unit]})" if r.unit != "pct" else r.label
 
@@ -443,25 +466,29 @@ def grid(t: Table) -> list[list[str]]:
     for r in t.rows:
         cells = [row_label(r), r.period, fmt_value(r.new, r.unit)]
         if not t.first:
-            cells += [fmt_value(r.prev, r.unit), fmt_change(r.chg, r.unit) if r.prev is not None else "new"]
+            cells += [
+                fmt_value(r.prev, r.unit),
+                change_text(r.chg, r.prev, r.unit) if r.prev is not None else "new",
+            ]
         if t.has_base:
-            cells += [fmt_value(r.base, r.unit), fmt_change(r.chg_base, r.unit)]
-        cells += [fmt_value(r.street, r.unit), str(r.street_n or "-"), fmt_change(r.vs_street, r.unit)]
+            cells += [fmt_value(r.base, r.unit), change_text(r.chg_base, r.base, r.unit)]
+        cells += [
+            fmt_value(r.street, r.unit),
+            str(r.street_n or "-"),
+            change_text(r.vs_street, r.street, r.unit),
+        ]
         out.append(cells)
     return out
 
 
 # ------------------------------------------------------------------------------------ sentences
-def _verb(chg: float | None) -> str:
-    if chg is None:
-        return ""
-    if round(chg * 100) == 0:
-        return "keep"
-    return "raise" if chg > 0 else "lower"
-
-
 def _vs(r: Row, noun: str = "consensus") -> str:
     d = r.vs_street
+    if d is None and r.new is not None and r.street is not None:  # a loss: the gap in dollars
+        gap = r.new - r.street
+        if say(r.new, r.unit) == say(r.street, r.unit):
+            return f", in line with {noun}"
+        return f", {say(abs(gap), r.unit)} {'above' if gap > 0 else 'below'} {noun}"
     if d is None:
         return ""
     if round(d * 100) == 0:
@@ -482,10 +509,10 @@ def _phrase(r: Row, what: str) -> str:
     val = say(r.new, r.unit)
     if r.prev is None:
         return f"our {what} estimate is {val}{_vs(r)}"
-    verb = _verb(r.chg)
+    verb = r.verb
     if verb == "keep":
         return f"we keep {what} at {val}{_vs(r)}"
-    return f"we {verb} {what} {abs(r.chg or 0) * 100:.0f}% to {val} (from {say(r.prev, r.unit)}){_vs(r)}"
+    return f"we {verb} {what}{r.size} to {val} (from {say(r.prev, r.unit)}){_vs(r)}"
 
 
 def sentences(t: Table) -> list[str]:
@@ -513,14 +540,11 @@ def sentences(t: Table) -> list[str]:
             s = f"our price target is {fmt_value(r.new, r.unit)}"
             s += _vs(r, "the brokers' median target")
         else:
-            verb = _verb(r.chg)
+            verb = r.verb
             if verb == "keep":
                 s = f"we keep our price target at {say(r.new, r.unit)}"
             else:
-                s = (
-                    f"we {verb} our price target {abs(r.chg or 0) * 100:.0f}% to {say(r.new, r.unit)}"
-                    f" (from {say(r.prev, r.unit)})"
-                )
+                s = f"we {verb} our price target{r.size} to {say(r.new, r.unit)} (from {say(r.prev, r.unit)})"
             s += _vs(r, "the brokers' median target")
         out.append(s[0].upper() + s[1:] + ".")
     return out
@@ -529,7 +553,7 @@ def sentences(t: Table) -> list[str]:
 # ------------------------------------------------------------------------------------ check
 _SENT = re.compile(
     r"\bwe (raise|lower|keep)\s+(?:our\s+)?(FY\d{2}E\s+)?(.{1,40}?)\s+"
-    r"(?:(\d+(?:\.\d+)?)%\s+to|at)\s+\$?([\d,]+(?:\.\d+)?)(bn|m\b|%)?",
+    r"(?:(?:(\d+(?:\.\d+)?)%\s+)?to|at)\s+\$?([-−]?[\d,]+(?:\.\d+)?)(bn|m\b|%)?",
     re.IGNORECASE,
 )
 
@@ -553,13 +577,15 @@ def check_text(text: str, t: Table) -> list[dict[str, str]]:
                 }
             )
             continue
-        want_verb = _verb(r.chg)
-        val = float(val_s.replace(",", "")) * (1000.0 if (scale or "").lower() == "bn" else 1.0)
+        want_verb = r.verb
+        val = float(val_s.replace(",", "").replace("−", "-")) * (
+            1000.0 if (scale or "").lower() == "bn" else 1.0
+        )
         new = r.new * 100 if r.unit == "pct" and r.new is not None else r.new
         tol = 0.006 if r.unit != "usd_m" else (50.0 if (scale or "").lower() == "bn" else 0.6)
         bad = []
         if verb.lower() != want_verb:
-            bad.append(f"{want_verb} (change {fmt_change(r.chg, r.unit)})")
+            bad.append(f"{want_verb} (change {change_text(r.chg, r.prev, r.unit)})")
         if (
             pct_s is not None
             and r.chg is not None

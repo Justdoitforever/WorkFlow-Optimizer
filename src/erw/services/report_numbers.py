@@ -92,8 +92,16 @@ VOCAB: tuple[Metric, ...] = (
         "fcf",
         "Free cash flow",
         MONEY,
-        r"(?:unlevered )?free cash flow(?! margin)(?! (?:less|minus|net of|after) )",
-        r"U?FCF(?! margin)(?! (?:less|minus|net of|after) )",
+        r"free cash flow(?! margin)(?! (?:less|minus|net of|after|to the firm) ?)",
+        r"FCF(?! margin)(?! (?:less|minus|net of|after) )",
+    ),
+    _m(
+        "unlevered_fcf",
+        "Unlevered FCF",
+        MONEY,
+        r"unlevered (?:free cash flow|FCF)(?! margin)",
+        r"free cash flow to the firm",
+        r"UFCF|FCFF",
     ),
     _m("da", "D&A", MONEY, r"D&A", r"depreciation (?:and|&) amorti[sz]ation"),
     _m("sbc", "Stock-based compensation", MONEY, r"(?:stock|share)-based compensation", r"SBC"),
@@ -118,6 +126,14 @@ VOCAB: tuple[Metric, ...] = (
     _m("net_debt", "Net debt", MONEY, r"net (?:debt|cash)"),
     _m("equity", "Shareholders' equity", MONEY, r"shareholders' equity", r"book (?:value|equity)(?! per)"),
     _m("total_assets", "Total assets", MONEY, r"total assets"),
+    _m(
+        "unlevered_fcf",
+        "Unlevered FCF",
+        MONEY,
+        r"unlevered (?:free cash flow|FCF)(?! margin)",
+        r"free cash flow to the firm",
+        r"FCFF",
+    ),
     _m("gross_margin", "Gross margin", PCT, r"gross margins?"),
     _m("operating_margin", "Operating margin", PCT, r"operating (?:profit )?margins?", r"EBIT margins?"),
     _m("ebitda_margin", "EBITDA margin", PCT, r"EBITDA margins?"),
@@ -297,7 +313,6 @@ _GAAP_WORD = re.compile(r"(?<!non-)(?<!non )\bGAAP\b", re.I)
 # statement keys that mean the same line in the Stage 3 table and the two Stage 4 shapes
 SAME = {
     "cash_from_operations": "cfo",
-    "unlevered_fcf": "fcf",
     "ebit": "operating_income",
     "operating_expenses": "total_opex",
     "eps": "eps_diluted",
@@ -342,6 +357,14 @@ class Refs:
 
     def has_series(self, metric: str) -> bool:
         return bool(self.series.get(metric))
+
+    def modelled(self, metric: str) -> bool:
+        """The approved forecast holds the measure in at least one estimate year."""
+        return any(y in self.fc_years for c, by in self.series.get(metric, {}).items() if c for y in by)
+
+    def reported(self, metric: str) -> bool:
+        """The approved history holds the measure."""
+        return bool(self.series.get(metric, {}).get(""))
 
     def values(self, metric: str, year: int | None, case: str = "", how: str = "value") -> list[Ref]:
         """Reference values for a metric: ``how`` = value | growth | share (of revenue) | change."""
@@ -459,6 +482,14 @@ def references(inherited: dict[str, Any], view: dict[str, Any] | None = None) ->
                 if isinstance(seg, dict) and seg.get("line_id"):
                     lines[str(seg["line_id"])] = seg.get("values") or []
                     company.setdefault(str(seg["line_id"]), str(seg.get("label") or ""))
+            # free cash flow is one measure in every year: cash from operations less capex, as reported
+            # (the DCF's unlevered line keeps its own name)
+            cash_flow = st.get("cash_flow") or {}
+            flows = [cash_flow.get("cash_from_operations") or [], cash_flow.get("capex") or []]
+            lines["fcf"] = [
+                a - abs(b) if isinstance(a, (int, float)) and isinstance(b, (int, float)) else None
+                for a, b in zip(*flows, strict=False)
+            ] or lines["unlevered_fcf"]
             for key, vals in lines.items():
                 for y, is_est, v in zip(years, est, vals, strict=False):
                     if y is not None:
@@ -674,7 +705,8 @@ def references(inherited: dict[str, Any], view: dict[str, Any] | None = None) ->
 
 # ------------------------------------------------------------------------------------ tokens
 _NUM = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
-_NUMBER = re.compile(rf"(?P<cur>(?:US)?\$\s?)?(?P<num>{_NUM})")
+# "$-0.36" is how the report writes a loss per share: the sign may follow the currency
+_NUMBER = re.compile(rf"(?:(?P<cur>(?:US)?\$\s?)(?P<neg>[-−](?=\d))?)?(?P<num>{_NUM})")
 _SCALE_WORD = re.compile(r"\s?(trillion|billion|million|thousand|tn|bn|mn|mm)\b", re.I)
 _SCALE_LETTER = re.compile(r"([bBmMkKtT])\b(?![&/])")
 _UNIT = re.compile(
@@ -764,7 +796,7 @@ def tokens(text: str, all_numbers: bool = False) -> list[Token]:
             continue
         lead = text[max(0, start - 28) : start]
         sign = text[max(0, start - 2) : start]
-        negative = bool(re.search(r"(?:^|[\s(])[-−–]$", sign)) or (
+        negative = bool(m["neg"] or re.search(r"(?:^|[\s(])[-−–]$", sign)) or (
             sign.endswith("(") and text[end : end + 1] == ")" and kind != PCT
         )
         out.append(
@@ -912,6 +944,16 @@ class Finding:
     strict: bool = False  # metric, period (and case) were explicit: a mismatch is an error
     near_value: bool = False  # mismatch is a warning ("matches no approved value")
     replacement: str = ""  # safe one-click replacement for ``text`` ("" = none offered)
+    # what the number says, for the checks that compare the report with itself (report_consistency)
+    year: int | None = None
+    how: str = ""  # value | growth | share | cagr | change ("" = the number was not read)
+    case: str = ""  # the case the text names ("" = none)
+    ref_case: str = ""  # the case of the approved value it matched
+    value: float | None = None  # in model units ($ millions, fractions), signed
+    tol: float = 0.0  # half of the last digit written, in model units
+    explicit: bool = False  # metric and period are stated, with no condition or range
+    prior: bool = False  # follows "from", "previously", "was": the earlier value of a pair, or a plain past
+    external: bool = False  # the sentence is about the Street, guidance or another company
 
 
 def _fmt_like(tok: Token, value: float) -> str:
@@ -926,7 +968,7 @@ def _fmt_like(tok: Token, value: float) -> str:
     num = f"{value / (tok.scale or 1.0):,.{d}f}"
     if "," not in tok.text:
         num = num.replace(",", "")
-    m = re.match(r"((?:US)?\$\s?)?[\d.,]+(.*)$", tok.text, re.S)
+    m = re.match(r"((?:US)?\$\s?[-−]?)?[\d.,]+(.*)$", tok.text, re.S)
     return f"{m.group(1) or '' if m else ''}{num}{m.group(2) if m else ''}"
 
 
@@ -966,6 +1008,20 @@ def _compare(
     return (MATCH if score <= 1 else ROUNDING if score <= 2.05 else MISMATCH), ref, tol
 
 
+def _written(tok: Token, kind: str) -> tuple[float, float]:
+    """(value, half of the last digit) of a token in model units, with its sign."""
+    unit = 10.0**-tok.decimals
+    if tok.kind == PCT:
+        by = 0.01
+    elif tok.kind == "bps":
+        by = 0.0001
+    elif tok.kind in (MONEY, SHARES) and kind in (MONEY, SHARES):
+        by = tok.scale if tok.scale is not None else 1e-6 if tok.value > 1e6 else 1.0
+    else:
+        by = 1.0
+    return (-1 if tok.negative else 1) * tok.value * by, 0.5 * unit * by
+
+
 def _nearest(
     spans: list[tuple[int, int, Any]],
     start: int,
@@ -998,6 +1054,19 @@ def _mentions(text: str, refs: Refs) -> list[tuple[int, int, list[str]]]:
         if not any(a < b0 and a0 < b for a, b, _ in out):
             out.append((a0, b0, keys))
     return sorted(out)
+
+
+_FILLER = re.compile(r"\b(?:growth|rate|ratio|margin|total|the|our|company|GAAP)\b|[^A-Za-z]+", re.I)
+
+
+def measure_of(name: str, refs: Refs) -> str:
+    """The measure a KPI's name stands for, or "" when the name says more than the vocabulary knows:
+    "Comparable sales growth" is not revenue growth, though it contains the word sales."""
+    spans = _mentions(name, refs)
+    if not spans:
+        return ""
+    rest = "".join(ch for i, ch in enumerate(name) if not any(a <= i < b for a, b, _ in spans))
+    return "" if _FILLER.sub("", rest) else spans[0][2][0]
 
 
 def _compatible(tok: Token, metric: Metric) -> bool:
@@ -1078,6 +1147,10 @@ def _judge(
     elif tok.kind == PCT and _CAGR.search(context) and metric.kind == PCT:
         f.reason, f.label = "a compound rate of a ratio is not in the model", metric.label
         return f
+    f.year, f.how, f.case = year, how, case
+    f.value, f.tol = _written(tok, kind)
+    f.explicit = explicit and not (tok.approx or tok.bound or tok.in_range)
+    f.prior = tok.prior
     candidates: list[Ref] = []
     for k in keys:
         if how == "cagr" and cagr_years:
@@ -1109,6 +1182,7 @@ def _judge(
     assert ref is not None
     f.source = ref.source
     f.expected_value = ref.value
+    f.ref_case = ref.case
     if status == MATCH:
         f.status = MATCH
         return f
@@ -1239,7 +1313,7 @@ def scan_prose(text: str, refs: Refs, offset: int = 0) -> list[Finding]:
             elif basis_note:
                 f.metric, f.reason = keys[0], basis_note
             elif external:
-                f.metric = keys[0]
+                f.metric, f.external = keys[0], True
                 f.reason = f"refers to “{external.group(0)}”, which is not in the approved model"
             elif tok.in_range:
                 f.metric, f.reason = keys[0], "part of a range"
@@ -1390,10 +1464,8 @@ def scan_table(lines: list[tuple[int, str]], refs: Refs, caption: str = "") -> l
                 tok = Token(**{**tok.__dict__, "negative": True})
             external = _EXTERNAL.search(ctx) or (refs.external.search(ctx) if refs.external else None)
             if external:
-                f.metric, f.reason = (
-                    keys[0],
-                    f"refers to “{external.group(0)}”, which is not in the approved model",
-                )
+                f.metric, f.external = keys[0], True
+                f.reason = f"refers to “{external.group(0)}”, which is not in the approved model"
                 out.append(f)
                 continue
             period = ps[0] if ps and not ps[0].quarter else None

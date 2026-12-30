@@ -1,6 +1,6 @@
 """Stage 6 consistency checks: the report against the approved model, and against itself.
 
-Five groups, all rule-based (no AI model), all computed from the run's own data:
+Six groups, all rule-based (no AI model), all computed from the run's own data:
 
 * ``numbers``: every number with a unit in the report text and tables is matched to the approved
   Stage 3-5 figures (erw.services.report_numbers). A number that contradicts the model is an error with
@@ -10,6 +10,9 @@ Five groups, all rule-based (no AI model), all computed from the run's own data:
   upside = target / price - 1; the target field agrees with Stage 5; scenario values and probabilities
   match Stage 5 and sum to 100%; the rating agrees with the text (and with the template's rating bands,
   when a template defines any); fiscal periods are labelled one way.
+* ``contradictions``: the report's statements against each other, text, tables and exhibits together
+  (erw.services.report_consistency): one measure with two values, "not reported" next to a figure, a verb
+  its own numbers do not support, a table row that is not the sum of its parts.
 * ``claims``: every claim has evidence, the evidence still exists and is the approved version, the claim
   type fits what is cited, and no claim is still AI-generated.
 * ``exhibits``: references point to exhibits that exist; each exhibit has data, a title and a source;
@@ -33,13 +36,16 @@ from datetime import date
 from typing import Any
 
 from erw.domain.models import ClaimType, StageId
+from erw.services import report_consistency as co
 from erw.services import report_numbers as rn
 from erw.services import scorecard as sc
+from erw.services.bounded import Bounded
 
 ERROR, WARNING, UNVERIFIED, PASS = "error", "warning", "unverified", "pass"
 GROUPS = {
     "numbers": "Numbers match the model",
     "consistency": "Internal consistency",
+    "contradictions": "The report agrees with itself",
     "claims": "Claims and evidence",
     "exhibits": "Exhibits",
     "freshness": "Freshness",
@@ -167,10 +173,15 @@ _ID = {
 }
 
 
-def number_items(view: dict[str, Any], refs: rn.Refs) -> list[Item]:
+def number_items(view: dict[str, Any], refs: rn.Refs, read: list[co.Text] | None = None) -> list[Item]:
+    """``read``: filled with every text and the numbers found in it, for the contradiction rules."""
     out: list[Item] = []
     for target, where, text, kind in texts(view):
-        for f in rn.scan(text, refs):
+        scanned = rn.scan(text, refs)
+        if read is not None and target not in ("questions", "exhibits"):  # both are read in their own right
+            place = co.Place(where, target)
+            read.append(co.Text(place, text, scanned, "section" if kind == "section" else "field"))
+        for f in scanned:
             group = "consistency" if f.metric in _ID else "numbers"
             item = Item(
                 "", group, PASS, "", where, target, f.text, f.expected, f.sentence[:240], f.start, f.end
@@ -915,15 +926,52 @@ def estimate_change_items(view: dict[str, Any], ctx: Context) -> list[Item]:
     return out
 
 
+def contradiction_items(
+    view: dict[str, Any],
+    inherited: dict[str, Any],
+    refs: rn.Refs,
+    read: list[co.Text],
+    ctx: Context | None,
+    skipped: list[str],
+) -> list[Item]:
+    """The report's own statements against each other (erw.services.report_consistency)."""
+    shown, why = co.exhibit_tables(view, inherited, ctx.data if ctx is not None else None)
+    if why and ctx is not None:  # without the run's records some exhibits have no data: not worth a line
+        skipped.append(why)
+    res = co.check(read, refs, view, inherited, shown)
+    out = [
+        Item(
+            f"contradictions.{c.rule}",
+            "contradictions",
+            c.level,
+            c.text[:1].upper() + c.text[1:],
+            c.place.where,
+            c.place.target,
+            c.found,
+            c.expected,
+            c.snippet,
+            c.start,
+            c.end,
+        )
+        for c in res.items
+    ]
+    if not out and (res.compared or res.tables):
+        text = f"{res.compared} statements and {res.tables} tables compared with each other: none disagree"
+        out.append(Item("contradictions.none", "contradictions", PASS, text, "Whole report"))
+    return out
+
+
 def run(view: dict[str, Any], inherited: dict[str, Any], ctx: Context | None = None) -> Report:
     """All checks. Without ``ctx`` the database-backed checks are skipped (and listed in ``skipped``)."""
     rep = Report()
     view, inherited = view or {}, inherited or {}
     refs = rn.references(inherited, view)
-    numbers = number_items(view, refs)
+    read: list[co.Text] = []
+    numbers = number_items(view, refs, read)
     rep.items += numbers
     rep.items += consistency_items(view, inherited, refs)
     rep.items += method_items(view, inherited)
+    rep.items += contradiction_items(view, inherited, refs, read, ctx, rep.skipped)
     rep.items += claim_items(view, inherited, ctx)
     rep.items += exhibit_items(view, ctx, refs)
     if ctx is not None:
@@ -940,30 +988,51 @@ def run(view: dict[str, Any], inherited: dict[str, Any], ctx: Context | None = N
     return rep
 
 
-BLOCKING_GROUPS = ("numbers", "consistency", "exhibits")
-_BLOCKING: dict[str, list[str]] = {}
+BLOCKING_GROUPS = ("numbers", "consistency", "contradictions", "exhibits")
+_RUNS: Bounded[str, Report] = Bounded(4)  # whole reports, so only the few being edited
+
+
+def _pure(view: dict[str, Any], inherited: dict[str, Any]) -> Report:
+    """The checks without the database, kept per content: the gate bar, the editor and the attention list
+    ask on every edit, and the answer rarely changes."""
+    key = hashlib.sha1(json.dumps([view, inherited], sort_keys=True, default=str).encode()).hexdigest()
+    hit = _RUNS.get(key)
+    if hit is None:
+        hit = _RUNS[key] = run(view, inherited)
+    return hit
 
 
 def blocking(view: dict[str, Any], inherited: dict[str, Any]) -> list[str]:
     """Approval issues for ``ViewStage.context_issues``: the errors that only these checks find (claims
     without evidence and unreviewed AI claims are already in the stage's own rule)."""
-    key = hashlib.sha1(json.dumps([view, inherited], sort_keys=True, default=str).encode()).hexdigest()
-    hit = _BLOCKING.get(key)
-    if hit is not None:  # the gate bar and the editor ask on every edit; the answer rarely changes
-        return list(hit)
     try:
-        rep = run(view, inherited)
+        rep = _pure(view, inherited)
     except Exception:  # noqa: BLE001 - a checker fault must never make a report unapprovable
         return []
-    out = []
-    for i in rep.errors:
-        if i.group in BLOCKING_GROUPS:
-            out.append(f"{i.where}: {i.text}" if i.where else i.text)
-    out = list(dict.fromkeys(out))
-    _BLOCKING[key] = out
-    while len(_BLOCKING) > 16:
-        _BLOCKING.pop(next(iter(_BLOCKING)))
-    return list(out)
+    out = [f"{i.where}: {i.text}" if i.where else i.text for i in rep.errors if i.group in BLOCKING_GROUPS]
+    return list(dict.fromkeys(out))
+
+
+def attention(wf: Any, run_id: str) -> list[dict[str, Any]]:
+    """The report's contradictions that do not block approval, for the "Needs your attention" list (the
+    errors are on the approval checklist, which the list already shows). None once Stage 6 is approved."""
+    cur = wf.current(run_id, StageId.VIEW)
+    if cur is None or cur.status.value == "approved" or not cur.payload:
+        return []
+    rep = _pure(cur.payload, cur.input.inherited)
+    return [
+        {
+            "id": i.id,
+            "stage": int(StageId.VIEW),
+            "label": f"The report disagrees with itself ({i.where})",
+            "text": i.text,
+            "where": f"Stage 6, Checks tab: {i.where}",
+            "source": "",
+            "severity": "low",
+        }
+        for i in rep.of(WARNING)
+        if i.group == "contradictions"
+    ]
 
 
 def apply_fix(view: dict[str, Any], fix: dict[str, Any]) -> tuple[dict[str, Any], str]:
@@ -1019,6 +1088,7 @@ def results(view: dict[str, Any], inherited: dict[str, Any], run_id: str | None 
             title=f"{i.where}: {i.text}" if i.where else i.text,
             evidence=i.snippet or i.found,
             fix=i.fix_label
+            or (i.text if i.group == "contradictions" else "")  # its text ends with what to do
             or (f"Change {i.found} to {i.expected}" if i.level == ERROR and i.expected else ""),
             stage="view",
             target=i.target,

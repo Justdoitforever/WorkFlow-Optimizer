@@ -99,6 +99,42 @@ def dcf_used(valuation: dict[str, Any]) -> bool:
     return not any(isinstance(e, dict) and e.get("method") == "dcf" for e in excluded)
 
 
+def template_dcf(valuation: dict[str, Any]) -> dict[str, float]:
+    """An industry template's own DCF value per share by case (software: stock compensation as a cost, growth
+    faded), or {} when the general DCF is the valuation's DCF."""
+    own = (valuation.get("saas") or {}).get("dcf")
+    if not isinstance(own, dict):
+        return {}
+    vals = {str(k): _num((v or {}).get("per_share")) for k, v in own.items() if isinstance(v, dict)}
+    return {k: v for k, v in vals.items() if v is not None}
+
+
+def template_dcf_label(valuation: dict[str, Any]) -> str:
+    """What Stage 5 calls the template's DCF."""
+    pt = valuation.get("price_target") or {}
+    rows = [*(pt.get("weights") or []), *(pt.get("cross_checks") or [])]
+    names = [str(r.get("label") or "") for r in rows if isinstance(r, dict) and r.get("method") == "dcf"]
+    return next((n for n in names if n), "DCF (SBC as a cost)")
+
+
+def general_dcf_is_ours(valuation: dict[str, Any]) -> bool:
+    """The general DCF (its methods, sensitivity grid, reverse DCF) describes the value the report shows:
+    the DCF is used, and no template DCF gives a base value outside what the general methods give."""
+    if not dcf_used(valuation):
+        return False
+    base = template_dcf(valuation).get("base")
+    if base is None:
+        return not (valuation.get("saas") or {}).get("dcf")
+    got = [
+        v
+        for m in valuation.get("methods") or []
+        if isinstance(m, dict) and str(m.get("case", "base")).lower() == "base"
+        for v in [_num(m.get("value_per_share"))]
+        if v is not None
+    ]
+    return bool(got) and min(got) - 0.01 * abs(min(got)) <= base <= max(got) + 0.01 * abs(max(got))
+
+
 def target_case_value(valuation: dict[str, Any], case: str) -> float | None:
     """A case's value on the price target's own method (bull or bear multiple x that case's forward metric),
     so the cases, the target and the rules measured on them share one basis. Without a multiple-based

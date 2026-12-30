@@ -116,6 +116,18 @@ class ReportData:
             for c, x, e in zip(self.annual("cfo"), self.annual("capex"), self.fy_ends, strict=False)
         ]
 
+    def forecast_fcf(self, case: str = "base") -> tuple[list[float | None], str]:
+        """(free cash flow per estimate year, basis): the forecast's cash from operations - capex, the
+        definition the reported years use. ``basis`` is "" then, or "unlevered FCF" for a forecast with no
+        cash flow statement, so a table never puts two definitions in one row without saying so."""
+        cfo, capex = self.fc_line("cash_from_operations", case), self.fc_line("capex", case)
+        out = [
+            c - abs(x) if c is not None and x is not None else None for c, x in zip(cfo, capex, strict=False)
+        ]
+        if any(v is not None for v in out):
+            return out, ""
+        return self.fc_line("unlevered_fcf", case), "unlevered FCF"
+
     def capitalises_software(self) -> bool:
         from erw.engine.saas_model import cap_software_by_year
 

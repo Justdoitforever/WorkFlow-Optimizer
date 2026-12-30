@@ -33,8 +33,7 @@ from typing import Any
 
 from erw.domain.stages.stage6_templates import ReportTemplate, substantive
 from erw.engine import basis as bs
-from erw.ingest import name_check
-from erw.services.report_draft import analysis, answers, catalysts, esg, risks, sections, update
+from erw.services.report_draft import analysis, answers, catalysts, esg, risks, sections, update, watch
 from erw.services.report_draft import text as tx
 from erw.services.report_draft.sources import Sources, load
 from erw.services.report_draft.writer import Refs, Writer, link_exhibits, money, pct
@@ -303,11 +302,7 @@ def _fields(c: sections.Ctx, template: ReportTemplate) -> dict[str, Any]:
     )
     out["thesis_breaks"] = sections.proof_points(c)
     if template.framing.value == "buy_side":
-        out["kpis_to_monitor"] = [
-            str(k.get("name"))
-            for k in (d.business or {}).get("kpis") or []
-            if isinstance(k, dict) and k.get("name") and name_check.well_formed(str(k.get("name")))
-        ][:6]
+        out["kpis_to_monitor"] = watch.measures(c).named[:6]
         pm = sections.premortem(c).body()
         if not pm.startswith("_"):  # a note that nothing could be drafted is not a pre-mortem
             out["premortem"] = pm

@@ -182,7 +182,5 @@ def estimates_lines(c: Any, w: Writer) -> None:
         ).cite("saas_fcf_sbc")
     gone = sx.left_out(d)
     if gone:
-        w.note(
-            "Not shown, as the data is not reported: " + "; ".join(f"{name} ({why})" for name, why in gone)
-        )
+        w.note("Not shown, for lack of approved data: " + "; ".join(f"{name} ({why})" for name, why in gone))
     w.end()

@@ -369,8 +369,8 @@ def test_valuation_exhibits_apply_with_peers_and_report_their_fit(models, valued
 def test_arr_and_retention_are_left_out_with_a_note_when_not_reported(models, valued) -> None:
     d = data(models["crwd"], valued["crwd"])
     gone = dict(sx.left_out(d))
-    assert gone["ARR bridge"] == "the company does not report ARR"
-    assert "Net revenue retention and current RPO" in gone
+    assert gone["ARR bridge"] == "the approved history has no ARR figure"
+    assert "Net revenue retention and current RPO growth" in gone
 
 
 def test_arr_bridge_and_retention_from_the_saas_template(models, valued) -> None:
@@ -442,7 +442,7 @@ def test_valuation_text_names_each_method_and_basis(models, valued) -> None:
     assert "Our DCF counts stock-based compensation as a cost" in body
     w2 = Writer()
     saas_text.estimates_lines(C(data(models["crm"], valued["crm"], "CRM")), w2)
-    assert "[[chart:saas_fcf_sbc]]" in w2.body() and "Not shown, as the data is not reported" in w2.body()
+    assert "[[chart:saas_fcf_sbc]]" in w2.body() and "Not shown, for lack of approved data" in w2.body()
 
 
 def test_report_check_target_matches_the_methods(valued) -> None:

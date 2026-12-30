@@ -226,6 +226,7 @@ class Quality:
 SKIP_GROUPS = ("claims",)  # the rubric has its own evidence criterion
 # checks the rubric scores with a criterion of its own: an exhibit no text cites ("exhibits.referenced")
 SKIP_IDS = ("exhibits.uncited",)
+CONTRADICTIONS = "consistency.the_report_agrees_with_itself"  # the group of report_consistency's findings
 
 
 def _consistency(
@@ -275,7 +276,9 @@ def _consistency(
             CheckResult(
                 f"consistency.{group.lower().replace(' ', '_')}",
                 FAIL if fails else PARTIAL if partials else PASS,
-                f"Report agrees with the model: {group[:1].lower() + group[1:]}",
+                group
+                if group.lower().startswith("the report agrees")
+                else f"Report agrees with the model: {group[:1].lower() + group[1:]}",
                 ev if worst is not None else "No disagreements found.",
                 fix,
                 "view",
@@ -308,7 +311,10 @@ def evaluate(
     ctx = ck.Ctx(view=view, inherited=inherited, topics=topics(), data=data, prior_reports=prior_reports)
     ext = _consistency(view, inherited, run_id)
     if ext is not None:
-        ctx.external["consistency"] = ext
+        # the report against the model, and the report against itself: a criterion each
+        own = [r for r in ext if r.id == CONTRADICTIONS]
+        ctx.external["consistency"] = [r for r in ext if r.id != CONTRADICTIONS]
+        ctx.external["contradictions"] = own
     cats = []
     for cat in r["categories"]:
         crits = [_criterion(ctx, c, settings) for c in cat["criteria"]]
