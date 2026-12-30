@@ -107,6 +107,7 @@ class Writer:
         self.end()
         if len(rows) < 2:
             return self
+        rows = [[fiscal_years(str(cell)) for cell in r] for r in rows]  # the report's one year style
         width = len(rows[0])
         lines = ["| " + " | ".join(rows[0]) + " |", "|" + "---|" * width]
         lines += ["| " + " | ".join((r + [""] * width)[:width]) + " |" for r in rows[1:]]

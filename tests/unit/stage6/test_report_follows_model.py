@@ -441,7 +441,9 @@ def test_everything_the_engine_writes_uses_one_fiscal_year_style() -> None:
     w.say("FY2027E is set by the quarters reported so far (Q4 FY2027 from Q4 FY2026)", ASSUMPTION)
     w.note("fiscal 2026 could not be read")
     w.bullet("Operating leverage to 7.4% in FY2031E", ASSUMPTION)
+    w.table([["Measure", "Period"], ["RPO", "Q3 FY2026"]])
     body = w.body()
+    assert "| RPO | Q3 FY26 |" in body
     assert "FY27E is set" in body and "Q4 FY27 from Q4 FY26" in body and "FY31E" in body
     assert "FY20" not in body and "fiscal 2026" not in body
     assert all("FY20" not in c["text"] for c in w.claims)
