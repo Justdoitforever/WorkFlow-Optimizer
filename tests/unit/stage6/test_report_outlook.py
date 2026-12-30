@@ -9,6 +9,8 @@ from __future__ import annotations
 import copy
 from typing import Any
 
+import pytest
+
 from erw.domain.models import ClaimType, StageId
 from erw.domain.stages.stage6_templates import template_for
 from erw.exhibits import catalog
@@ -336,6 +338,28 @@ def test_bank_year_to_date_of_another_measure_is_not_turned_into_a_quarter():
     assert "No company KPI was approved" in _section(d, "business").body  # no ARR for a bank
     keys = {c.key for c, _ in catalog.available(gather(lender(), {}))}
     assert "quarterly_estimates" not in keys
+
+
+# ------------------------------------------------------------------ guidance given as growth
+@pytest.mark.parametrize(
+    "low, high, label, said",
+    [
+        (0.90, 0.90, "Total Revenue YoY (%)", "is below it"),
+        (-0.90, -0.80, "Total Revenue YoY (%)", "is above it"),
+        (-0.90, 0.90, "Total Revenue YoY (%)", "is in line with it"),
+        (0.90, 0.90, "Adjusted revenue growth", ""),  # another measure: not compared
+    ],
+)
+def test_growth_guidance_is_compared_with_the_growth_our_estimate_implies(low, high, label, said):
+    inh = software(guidance=False)
+    row = {"metric": "revenue_growth", "label": label, "period": "Q4 FY2026", "unit": "pct"}
+    inh[StageId.FORECAST.key]["guidance_track"] = [{**row, "low": low, "high": high, "value": high}]
+    est = _section(_draft(inh), "estimates")
+    got = _claims(est, "The company guides Q4 FY26 revenue growth of")
+    assert bool(got) == bool(said)
+    if said:
+        assert said in got[0]["text"] and got[0]["claim_type"] == GUIDANCE
+    assert ("not compared with guidance" in est.body) == (not said)
 
 
 # ------------------------------------------------------------------ no guidance; unreadable brokers

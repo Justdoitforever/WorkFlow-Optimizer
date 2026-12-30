@@ -317,6 +317,23 @@ def near_term(c: Ctx, w: Writer) -> None:
     _quarters(c, w)
 
 
+def _guided_growth(c: Ctx, quarter: str) -> tuple[float, float] | None:
+    """Revenue growth the company guides for ``quarter`` on the reported basis, low and high; None when it
+    guides none, or guides an adjusted measure our revenue cannot be compared with."""
+    for g in _fc(c).get("guidance_track") or []:
+        if not isinstance(g, dict) or g.get("metric") != "revenue_growth" or g.get("unit") != "pct":
+            continue
+        about = f"{g.get('basis') or ''} {g.get('label') or ''}".lower()
+        if sp(str(g.get("period") or "")) != sp(quarter) or re.search(
+            r"adjust|non.?gaap|organic|constant", about
+        ):
+            continue
+        lo, hi = g.get("low", g.get("value")), g.get("high", g.get("value"))
+        if isinstance(lo, (int, float)) and isinstance(hi, (int, float)):
+            return float(lo), float(hi)
+    return None
+
+
 def _remaining(c: Ctx, w: Writer, cy: ol.CurrentYear) -> None:
     fy_rev = _fy_revenue(c, cy.period)
     if fy_rev is None:
@@ -327,15 +344,32 @@ def _remaining(c: Ctx, w: Writer, cy: ol.CurrentYear) -> None:
     year = int(re.search(r"(\d{4})", cy.fy).group(1))  # type: ignore[union-attr]
     before = [prior.get(re.sub(r"FY\d{4}", f"FY{year - 1}", q)) for q in cy.remaining]
     line = f"Our {sp(cy.period)} revenue of {musd(fy_rev)} (base case) implies {musd(rest)} for {names}"
+    ours: float | None = None  # the growth our estimate leaves for the quarters still to come
     if before and all(v is not None for v in before):
         b = sum(v for v in before if v is not None)
         if b:
+            ours = rest / b - 1
             line += f", {pct(rest / b - 1, 1, sign=True)} on the same period a year earlier ({musd(b)})"
     w.say(line, ASSUMPTION, c.r(4)).cite("quarterly_estimates")
     qt = ol.quarters(_fc(c), _lines(c))
     by_q = {r.quarter: r for r in (qt.rows if qt else [])}
     guided = [by_q[q].guidance for q in cy.remaining if q in by_q and by_q[q].guidance]
     if len(guided) != len(cy.remaining):
+        rate = _guided_growth(c, cy.remaining[0]) if len(cy.remaining) == 1 else None
+        if rate and ours is not None:
+            lo, hi = rate
+            text = f"{pct(lo)} to {pct(hi)}" if pct(lo) != pct(hi) else pct(lo)
+            if round(lo, 3) <= round(ours, 3) <= round(hi, 3):
+                side = "in line with it"
+            else:
+                side = "below it" if ours < lo else "above it"
+            w.say(
+                f"The company guides {names} revenue growth of {text}; the {pct(ours)} our estimate implies "
+                f"is {side}",
+                GUIDANCE,
+                c.r(4),
+            )
+            return
         w.note(
             f"No company guidance for {names} revenue as an amount was accepted in Stage 4, so the "
             "year is not compared with guidance"

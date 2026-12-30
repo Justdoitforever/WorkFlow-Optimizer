@@ -708,7 +708,7 @@ def industry(c: Ctx) -> Writer:
             FACT,
             c.r(3),
         )
-        w.note("No approved Stage 5 peer comparison sets that against the peers")
+        w.note("Stage 5 has no approved figures for the peers, so they are not compared here")
     elif not comps and rev and c.f.financial:
         ni = c.f.h("net_income")
         w.say(
@@ -717,7 +717,7 @@ def industry(c: Ctx) -> Writer:
             FACT,
             c.r(3),
         )
-        w.note("No approved Stage 5 peer comparison sets that against the peers")
+        w.note("Stage 5 has no approved figures for the peers, so they are not compared here")
     return w
 
 
