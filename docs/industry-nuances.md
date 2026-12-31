@@ -198,6 +198,37 @@ terminal export or the brokers' notes the analyst uploads.
 - **Not read.** Financial supplements above 1.5 MB (large banks file them as a second exhibit),
   infographic cells, and guidance given only on the call.
 
+### News alerts: which filings and releases count as major
+
+The news check (`src/erw/services/news.py`, rules in `src/erw/ingest/news_events.py`) reads SEC EDGAR and,
+where a company's robots.txt and terms of use allow it, its investor-relations site. The rules are the same
+for every company:
+
+- An 8-K is classified by its item numbers first (2.02 results, 2.01 acquisition or disposal, 5.02 officer
+  and director changes, 4.01 auditor, 4.02 restatement, 2.06 impairment, 1.01 material agreement, 1.03
+  bankruptcy, 1.05 cyber incident), then refined by the headline of the attached release (guidance, a
+  split, a financing, a buyback). Items 7.01, 8.01 and 9.01 alone say nothing about the event, so those
+  filings are classified by the release's headline only, and stay "Company disclosure" (notable, not
+  counted in the badge) when no rule matches.
+- 10-K, 10-Q and proxy statements are major; amendments and late-filing notices are listed as such.
+- A Form 4 is major when an open-market purchase is $100,000 or more, or a sale is $1 million or more; a
+  sale under a 10b5-1 plan is notable only. Grants, option exercises and tax withholding are routine.
+- A new Schedule 13D is major (an active holder), a new 13G is major (a new holder above 5%), amendments
+  to a 13G are routine.
+- The same event filed as an 8-K and published as a press release is one item (same event type, dates
+  within three days, similar headline); the EDGAR filing is kept as the source.
+- Importance: critical (bankruptcy, restatement), major, notable, routine. Only unread critical and major
+  items are counted in the badge.
+
+Industry-specific event types are not in code: each library module may carry `news_events`, a list of
+`{key, label, importance, words, affects}`, matched against the headline and the filing's own item text
+(for example monthly traffic for airlines, a regulator's decision on a drug, a rate case for a utility,
+stress-test results for a bank). A company whose industry has no module gets the general rules only.
+
+What is not read is said: a site whose terms forbid automated reading, a page that returns an error, or a
+release list drawn by JavaScript is named in "About this check" under the company, and a company whose
+check failed is shown as "Could not be checked", never as "no news".
+
 ### Industry measures: read with the library's wordings
 
 - **One reader** (`erw.ingest.kpi_values`) reads every measure of the company's module from release text

@@ -117,6 +117,17 @@ $env:ERW_SEC_USER_AGENT = ((Get-Content C:\Users\rz648\WorkFlow-Optimizer\.env |
 
 Never print that value, write it to a file, or send it anywhere but SEC EDGAR.
 
+## News check (the bell in the header)
+
+The app checks SEC EDGAR and company investor-relations sites for news on every company with a run or on
+the watchlist, in a background thread of the app itself (`src/erw/services/news_schedule.py`): daily or
+weekly, with a catch-up about 25 s after start. It starts only on the live server (port 8050, or
+`ERW_HOME` set), so **a test server on 8060+ does not check by itself**; "Check now" works everywhere, and
+`ERW_NEWS_SCHEDULE=1` turns the schedule on for a test server (`0` turns it off on the live one).
+`ERW_NEWS_TONE=0` skips the FinBERT tone marks. The live server's two slots share one claim in the
+database (`news_state`), so a deploy never runs two checks at once. Rules for what counts as major:
+`docs/industry-nuances.md`, "News alerts".
+
 ## Live server
 
 `scripts/start-live.cmd` (run from the main checkout) starts a supervisor that serves `origin/main` on

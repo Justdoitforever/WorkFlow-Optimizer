@@ -60,6 +60,7 @@ AREAS: list[tuple[str, list[str]]] = [
         r"research_docs|doc_(flow|store|profile|formats|agents)|pdf_pages|research_extract",
         ["tests/unit/research_docs"],
     ),
+    (r"news", ["tests/unit/news"]),
     (r"street", ["tests/unit/street"]),
     (r"coverage", ["tests/unit/coverage"]),
     (r"site_lab", ["tests/unit/site_lab"]),

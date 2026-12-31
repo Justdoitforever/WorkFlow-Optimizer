@@ -6,6 +6,8 @@ still holds every page; its own tab strip is hidden and the header buttons set i
 
 from __future__ import annotations
 
+import os
+
 import dash_bootstrap_components as dbc
 from dash import Dash, Input, Output, ctx, dcc, html
 
@@ -14,6 +16,7 @@ from app.components import (
     agent_dropdown,
     doc_store,
     inherited_view,
+    news_bubble,
     plan_view,
     table_editor,
     terminal_panel,
@@ -65,6 +68,7 @@ def _header() -> html.Header:
                     ],
                     className="erw-nav",
                 ),
+                news_bubble.header_button(),  # unread major news, on every page
                 html.Div(
                     [html.I(className="bi bi-person-circle"), settings().analyst],
                     className="erw-header-meta",
@@ -97,6 +101,7 @@ def create_app() -> Dash:
                     ),
                     className="erw-main",
                 ),
+                news_bubble.panel(),
                 html.Footer(
                     [
                         html.I(className="bi bi-info-circle"),
@@ -139,11 +144,16 @@ def create_app() -> Dash:
     version_diff.register_callbacks(app)  # "Compare versions" in every stage panel
     plan_view.register_callbacks(app)  # the brief's key questions at the top of stages 2-6
     terminal_panel.register_callbacks(app)  # terminal-export upload slots (Stages 2 and 5)
+    news_bubble.register_callbacks(app)  # the news badge in the header and its panel
     return app
 
 
 def main() -> None:
     cfg = settings()
+    # The news check's own schedule (daily or weekly, and a catch-up at start-up). In debug mode the
+    # reloader runs this function twice: only the serving process starts the thread.
+    if news_bubble.automatic() and (not cfg.debug or os.environ.get("WERKZEUG_RUN_MAIN") == "true"):
+        news_bubble.scheduler().start()
     # Hot reload stays on in debug mode; the floating dev-tools bar is off (errors still reach the log).
     create_app().run(host=cfg.host, port=cfg.port, debug=cfg.debug, dev_tools_ui=False)
 
