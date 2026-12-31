@@ -260,6 +260,22 @@ def test_without_net_flows_the_general_balance_build_is_used_and_said():
     assert [n["label"] for n in g["missing"]] == ["Net flows"]
 
 
+def test_the_balance_build_computes_revenue_though_yield_is_a_reserved_word():
+    """Found by the back-test: "avg(balance) * yield" was not a formula to the parser, so the build chosen
+    for a company with a balance and no flows stopped the whole model."""
+    assert dt.names("avg(balance) * yield") == {"balance", "yield"}
+    assert dt.evaluate("avg(balance) * yield", {"balance": 12.0, "yield": 0.5}, {"balance": 8.0}) == 5.0
+    for bad in ("a if b else c", "not a", "lambda: 1", "yield"):
+        if bad == "yield":
+            assert dt.names(bad) == {"yield"}
+        else:
+            assert dt.evaluate(bad, {"a": 1.0, "b": 1.0, "c": 1.0}, {}) is None
+    payload, trees = propose(_manager(flows=False), {"industry_pack_id": "asset_managers"})
+    out = accept(payload, trees)
+    assert base_row(out, "revenue_growth")["method"].startswith("Driver tree: Average balance x yield")
+    assert out["statements"]["base"]["income_statement"]["revenue"][1] is not None
+
+
 def test_two_years_of_market_movement_are_not_averaged_into_a_forecast():
     """Fewer than three reported years: no market return is assumed, the build is incomplete and writes
     no revenue row."""

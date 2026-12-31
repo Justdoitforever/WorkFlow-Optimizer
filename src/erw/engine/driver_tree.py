@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import keyword
 import math
 import re
 from dataclasses import dataclass, field
@@ -88,12 +89,20 @@ FUNCS = {"prev", "avg", "min", "max"}
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
+# a driver may be named like a word Python reserves ("yield" in "avg(balance) * yield"): it is read as a
+# name, never as the keyword
+_RESERVED = re.compile(r"\b(" + "|".join(k for k in keyword.kwlist if k.islower()) + r")\b")
+_AS_NAME = "__name"
+
+
 def parse(formula: str) -> ast.Expression:
     try:
-        tree = ast.parse(formula.strip(), mode="eval")
+        tree = ast.parse(_RESERVED.sub(lambda m: m.group(1) + _AS_NAME, formula.strip()), mode="eval")
     except SyntaxError as exc:
         raise FormulaError(f"not a formula: {formula!r}") from exc
     for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id.endswith(_AS_NAME):
+            node.id = node.id[: -len(_AS_NAME)]
         if not isinstance(node, _ALLOWED):
             raise FormulaError(f"only + - * / ( ) numbers, driver names and {sorted(FUNCS)} are allowed")
         if isinstance(node, ast.Call):
