@@ -194,7 +194,17 @@ EVENTS: dict[str, EventType] = {
             _GOV,
             (6, "A new large holder, above all an activist (13D), belongs in the view."),
         ),
-        _e("holder_update", "Large holder changed its stake", ROUTINE),
+        _e("holder_update", "Large holder changed its stake", ROUTINE, _GOV),
+        _e(
+            "insider_cluster",
+            "Several insiders trading the same way",
+            MAJOR,
+            (
+                6,
+                "Nothing in the model changes. Several insiders buying or selling together can support "
+                "or question the view.",
+            ),
+        ),
         _e("financing", "Debt or financing", NOTABLE, (4, "Debt, interest and maturities in the forecast.")),
         _e(
             "equity_issuance",
@@ -556,8 +566,31 @@ def classify_release(headline: str, text: str = "", module_id: str | None = None
 
 
 # ------------------------------------------------------------------ Form 4 (insider trades)
-BUY_MAJOR_USD = 100_000.0  # an open-market purchase by an insider is rare: this much is worth a look
-SELL_MAJOR_USD = 1_000_000.0
+# An insider trade is "large" relative to the company. Thresholds are a share of the company's market
+# value (the trade's own price times the shares outstanding on the cover of the latest 10-K or 10-Q),
+# between a floor and a cap; with no share count, the floor applies and the item says so.
+BUY_FLOOR_USD = 100_000.0  # an officer's or director's open-market purchase
+BUY_CAP_USD = 1_000_000.0
+BUY_SHARE = 0.00001  # 0.001% of market value
+SELL_FLOOR_USD = 1_000_000.0  # a sale, or a purchase by a holder who is not an officer or director
+SELL_CAP_USD = 25_000_000.0
+SELL_SHARE = 0.0001  # 0.01% of market value
+SELL_HOLDING_SHARE = 0.5  # ... or a sale of half of what the insider held
+CLUSTER_BUY_USD = 25_000.0  # the smallest purchase that counts towards a cluster (and is listed at all)
+CLUSTER_MIN = 3  # insiders trading the same way ...
+CLUSTER_DAYS = 14  # ... within this many days
+LARGE_STAKE_CHANGE = 2.0  # points of the class: an amended 13D/13G that moves this much is major
+BUY_MAJOR_USD, SELL_MAJOR_USD = BUY_FLOOR_USD, SELL_FLOOR_USD  # the fixed thresholds, as floors
+
+
+def insider_thresholds(market_value: float | None) -> tuple[float, float]:
+    """(purchase threshold, sale threshold) in dollars for a company of this market value."""
+    if not market_value or market_value <= 0:
+        return BUY_FLOOR_USD, SELL_FLOOR_USD
+    return (
+        min(max(BUY_SHARE * market_value, BUY_FLOOR_USD), BUY_CAP_USD),
+        min(max(SELL_SHARE * market_value, SELL_FLOOR_USD), SELL_CAP_USD),
+    )
 
 
 @dataclass
@@ -574,18 +607,51 @@ class InsiderFiling:
     held_after: float | None = None
     plan: bool = False  # the filing says the trades were made under a Rule 10b5-1 plan
     other_codes: list[str] = field(default_factory=list)  # grants, exercises, tax withholding ...
+    insider: bool = False  # an officer or a director (a 10% owner alone is an investor)
+    exercise_sale: bool = False  # every sale was on a day options were exercised, for no more shares
+    price: float = 0.0  # the last open-market price in the form
 
     @property
     def open_market(self) -> bool:
         return self.bought_usd > 0 or self.sold_usd > 0
 
     @property
-    def importance(self) -> int:
-        if self.bought_usd >= BUY_MAJOR_USD:
-            return MAJOR
-        if self.sold_usd >= SELL_MAJOR_USD:
-            return NOTABLE if self.plan else MAJOR
+    def buying(self) -> bool:
+        return self.bought_usd >= self.sold_usd
+
+    @property
+    def sold_share(self) -> float | None:
+        """The share of the insider's holding that was sold (None when the form gives no holding)."""
+        if self.held_after is None or self.sold_shares <= 0:
+            return None
+        return self.sold_shares / (self.sold_shares + self.held_after)
+
+    @property
+    def planned(self) -> bool:
+        """A sale that says nothing about the insider's view: scheduled in advance, or made to cover an
+        option exercise."""
+        return self.sold_usd > 0 and (self.plan or self.exercise_sale)
+
+    @property
+    def listed(self) -> bool:
+        """Worth a line under the routine switch (smaller trades are only counted)."""
+        return self.bought_usd >= CLUSTER_BUY_USD or self.sold_usd >= SELL_FLOOR_USD
+
+    def rank(self, market_value: float | None = None) -> int:
+        """MAJOR, NOTABLE or ROUTINE for a company of this market value (None: not known)."""
+        buy_at, sell_at = insider_thresholds(market_value)
+        if self.buying and self.bought_usd > 0:
+            if self.bought_usd >= (buy_at if self.insider else sell_at):
+                return MAJOR
+            return NOTABLE if self.bought_usd >= BUY_FLOOR_USD else ROUTINE
+        if self.sold_usd >= SELL_FLOOR_USD and not self.planned:
+            half = self.sold_share is not None and self.sold_share >= SELL_HOLDING_SHARE
+            return MAJOR if self.sold_usd >= sell_at or half else NOTABLE
         return ROUTINE
+
+    @property
+    def importance(self) -> int:
+        return self.rank(None)
 
 
 def _tag(xml: str, name: str) -> str:
@@ -620,8 +686,11 @@ def insider_filing(xml: str) -> InsiderFiling | None:
         owner=" and ".join(dict.fromkeys(o.title() if o.isupper() else o for o in owners[:3])),
         role=", ".join(roles),
         plan=_tag(xml, "aff10b5One") in ("1", "true"),
+        insider=_tag(xml, "isOfficer") in ("1", "true") or _tag(xml, "isDirector") in ("1", "true"),
     )
     dates: list[str] = []
+    exercised: dict[str, float] = {}  # shares received from option exercises (code M), by day
+    sold_on: dict[str, float] = {}
     for block in re.findall(r"<nonDerivativeTransaction>(.*?)</nonDerivativeTransaction>", xml, re.S):
         code = _tag(block, "transactionCode")
         shares = _num(_tag(block, "transactionShares"))
@@ -637,16 +706,26 @@ def insider_filing(xml: str) -> InsiderFiling | None:
             else:
                 out.sold_usd += shares * price
                 out.sold_shares += shares
+                sold_on[when] = sold_on.get(when, 0.0) + shares
+            out.price = price
             if when:
                 dates.append(when)
-        elif code and code not in out.other_codes:
-            out.other_codes.append(code)
+        else:
+            if code == "M" and shares:
+                exercised[when] = exercised.get(when, 0.0) + shares
+            if code and code not in out.other_codes:
+                out.other_codes.append(code)
     if dates:
         out.first, out.last = min(dates), max(dates)
+    out.exercise_sale = bool(sold_on) and all(
+        exercised.get(day, 0.0) >= n * 0.999 for day, n in sold_on.items()
+    )
     return out
 
 
 def money(v: float) -> str:
+    if abs(v) >= 1e12:
+        return f"${v / 1e12:,.2f} trillion"
     if abs(v) >= 1e9:
         return f"${v / 1e9:,.2f} billion"
     if abs(v) >= 1e6:
@@ -662,7 +741,12 @@ def insider_headline(f: InsiderFiling) -> str:
         parts.append(f"bought {f.bought_shares:,.0f} shares for {money(f.bought_usd)}")
     if f.sold_usd:
         parts.append(f"sold {f.sold_shares:,.0f} shares for {money(f.sold_usd)}")
-    return f"{who}{role} {' and '.join(parts)}" + (" under a 10b5-1 plan" if f.plan and f.sold_usd else "")
+    how = ""
+    if f.sold_usd and f.plan:
+        how = " under a 10b5-1 plan"
+    elif f.sold_usd and f.exercise_sale:
+        how = " on exercising options"
+    return f"{who}{role} {' and '.join(parts)}{how}"
 
 
 def insider_lines(f: InsiderFiling) -> list[str]:
@@ -683,11 +767,46 @@ def insider_lines(f: InsiderFiling) -> list[str]:
         )
     if f.held_after is not None:
         out.append(f"Shares held after the last reported transaction: {f.held_after:,.0f}.")
+    if f.sold_share is not None:
+        out.append(f"The sales were {f.sold_share:.0%} of the shares held before them.")
+    if f.exercise_sale:
+        out.append("Every sale was made on a day options were exercised, for no more shares than exercised.")
     out.append(
         "The form says the trades were made under a Rule 10b5-1 trading plan (set up in advance)."
         if f.plan
         else "The form does not mark the trades as made under a Rule 10b5-1 plan."
     )
+    return out
+
+
+@dataclass
+class Trade:
+    """One insider's listed trade, as the cluster rule needs it."""
+
+    key: str  # the item it came from
+    owner: str
+    date: str  # YYYY-MM-DD
+    buying: bool
+    usd: float
+
+
+def clusters(trades: list[Trade]) -> list[list[Trade]]:
+    """Groups of :data:`CLUSTER_MIN` or more different insiders trading the same way within
+    :data:`CLUSTER_DAYS` days, earliest first; a trade belongs to one group."""
+    from datetime import date as _date
+
+    out: list[list[Trade]] = []
+    for buying in (True, False):
+        side = sorted((t for t in trades if t.buying == buying and t.date), key=lambda t: (t.date, t.key))
+        i = 0
+        while i < len(side):
+            start = _date.fromisoformat(side[i].date)
+            group = [t for t in side[i:] if (_date.fromisoformat(t.date) - start).days <= CLUSTER_DAYS]
+            if len({t.owner.casefold() for t in group}) >= CLUSTER_MIN:
+                out.append(group)
+                i += len(group)
+            else:
+                i += 1
     return out
 
 
@@ -699,6 +818,16 @@ class HolderFiling:
     percent: float | None = None
     shares: float | None = None
     event_date: str = ""
+    rule: str = ""  # "b", "c" or "d": the paragraph of Rule 13d-1 a Schedule 13G says it is filed under
+    person_types: list[str] = field(default_factory=list)  # IA, HC, IN, CO ... as the filing gives them
+    filer_cik: str = ""
+
+    @property
+    def institution(self) -> bool:
+        """Filed under Rule 13d-1(b): a bank, adviser, fund or their parent holding the shares in the
+        ordinary course of business, without the purpose of changing control (what index and other
+        asset managers file under)."""
+        return self.rule == "b"
 
 
 def holder_filing(xml: str) -> HolderFiling | None:
@@ -731,7 +860,20 @@ def holder_filing(xml: str) -> HolderFiling | None:
         percent=max(pcts) if pcts else None,
         shares=max(shares) if shares else None,
         event_date=f"{m.group(3)}-{m.group(1)}-{m.group(2)}" if m else when,
+        rule=_rule(xml),
+        person_types=list(
+            dict.fromkeys(
+                t.strip().upper()
+                for t in re.findall(r"<(?:typeOfReportingPerson|typeOfPersonFiling)>([^<]+)<", xml)
+            )
+        ),
+        filer_cik=re.sub(r"\D", "", _tag(xml, "cik")).zfill(10) if _tag(xml, "cik") else "",
     )
+
+
+def _rule(xml: str) -> str:
+    found = set(re.findall(r"Rule\s+13d-1\(([bcd])\)", xml, re.I))
+    return found.pop().lower() if len(found) == 1 else ""
 
 
 _SUBJECT = re.compile(
@@ -764,8 +906,10 @@ __all__ = [
     "EventType",
     "HolderFiling",
     "InsiderFiling",
+    "Trade",
     "classify_filing",
     "classify_release",
+    "clusters",
     "holder_filing",
     "holder_form",
     "index_parties",
@@ -774,6 +918,7 @@ __all__ = [
     "insider_filing",
     "insider_headline",
     "insider_lines",
+    "insider_thresholds",
     "is_amendment",
     "items_of",
     "money",

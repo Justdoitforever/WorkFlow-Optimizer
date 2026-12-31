@@ -36,7 +36,7 @@ import threading
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import delete, func, select
@@ -52,7 +52,7 @@ FIRST_UNREAD_DAYS = 14  # ... but only the last two weeks of it count as unread 
 OVERLAP_DAYS = 1
 MAX_8K = 20  # filings read per company and check; the rest are listed without a summary
 MAX_FORM4 = 30
-MAX_HOLDER = 12
+MAX_HOLDER = 20
 MAX_OLDER_FILES = 3
 DEDUPE_DAYS = 3
 
@@ -556,6 +556,10 @@ def plain(html: str) -> str:
     return "\n".join(ln for ln in lines if ln)
 
 
+RULES = 2  # the version of the insider and holder ranking an item was stored under
+_RERANK = {"insider_trade", "insider_cluster", "new_holder", "holder_update"}
+
+
 def _raw_name(primary: str) -> str:
     """The data file behind a rendered form ("xslF345X06/form4.xml" -> "form4.xml")."""
     return primary.rsplit("/", 1)[-1] if primary.lower().startswith("xsl") else primary
@@ -701,8 +705,49 @@ def _form_item(co: Tracked, row: Row, ev: ne.Event) -> Item:
     )
 
 
-def _insider_item(client: Any, co: Tracked, row: Row) -> tuple[Item | None, str]:
-    """(the item, or None for a routine or foreign Form 4; an error when it could not be read)."""
+class CompanySize:
+    """The company's shares outstanding, read once per check from SEC's XBRL data (the cover of the
+    latest 10-K or 10-Q), so an insider trade can be sized against the company. When it cannot be read
+    nothing is assumed: ``shares`` stays None and ``why`` says what failed."""
+
+    def __init__(self, client: Any, cik: str) -> None:
+        self._client, self._cik = client, cik
+        self._done = False
+        self.shares: float | None = None
+        self.as_of = ""
+        self.why = ""
+
+    def _read(self) -> None:
+        self._done = True
+        url = (
+            f"https://data.sec.gov/api/xbrl/companyconcept/CIK{self._cik}/dei/"
+            "EntityCommonStockSharesOutstanding.json"
+        )
+        try:
+            data = self._client.get_json(url, f"shares_out_{self._cik}", 7 * 86400)
+            facts = [
+                f for f in (data.get("units") or {}).get("shares") or [] if f.get("val") and f.get("end")
+            ]
+        except Exception as exc:  # noqa: BLE001 - reported, never guessed around
+            self.why = f"SEC's share count could not be read ({type(exc).__name__}: {exc})"
+            return
+        if not facts:
+            self.why = "SEC's data gives no single count of shares outstanding (several share classes)"
+            return
+        last = max(facts, key=lambda f: (str(f["end"]), str(f.get("filed") or "")))
+        self.shares, self.as_of = float(last["val"]), str(last["end"])
+
+    def market_value(self, price: float) -> float | None:
+        if not self._done:
+            self._read()
+        return self.shares * price if self.shares and price > 0 else None
+
+
+def _insider_item(
+    client: Any, co: Tracked, row: Row, size: CompanySize | None = None
+) -> tuple[Item | None, str]:
+    """(the item, or None for a foreign Form 4, a grant or a small trade; an error when it could not
+    be read)."""
     from erw.ingest.sec import filing_url
 
     try:
@@ -711,39 +756,161 @@ def _insider_item(client: Any, co: Tracked, row: Row) -> tuple[Item | None, str]
         return None, f"{type(exc).__name__}: {exc}"
     if f is None:
         return None, "the form is not in SEC's ownership data format"
-    if f.issuer_cik != co.cik or not f.open_market or f.importance < ne.NOTABLE:
+    if f.issuer_cik != co.cik or not f.open_market or not f.listed:
         return None, ""  # the company's own filing about another issuer, a grant, or a small trade
+    value = size.market_value(f.price) if size is not None else None
+    buy_at, sell_at = ne.insider_thresholds(value)
+    importance = f.rank(value)
+    lines = ne.insider_lines(f)
+    at = (buy_at if f.insider else sell_at) if f.buying else sell_at
+    if value is not None and size is not None:
+        basis = (
+            f"For this company a {'purchase' if f.buying else 'sale'} counts as large from {ne.money(at)}: "
+            f"its market value is about {ne.money(value)} ({size.shares:,.0f} shares outstanding at "
+            f"{size.as_of}, at this trade's price)."
+        )
+    else:
+        why = size.why if size is not None and size.why else "the company's share count was not read"
+        basis = (
+            f"The trade could not be sized against the company ({why}), so the fixed threshold of "
+            f"{ne.money(at)} was used."
+        )
+    lines.append(basis)
+    if f.planned:
+        lines.append("A sale under a trading plan or to cover an option exercise is listed as routine.")
     ev = ne.EVENTS["insider_trade"]
+    large = "Large insider" if importance >= ne.MAJOR else "Insider"
     return (
         Item(
             item_id=item_id(co.ticker, row.accession),
             ticker=co.ticker,
             kind=ev.key,
-            importance=f.importance,
+            importance=importance,
             headline=ne.insider_headline(f),
             event_date=row.filed,
             form=row.form,
             accession=row.accession,
             url=filing_url(co.cik, row.accession, row.primary),
             detail={
-                "label": "Large insider purchase" if f.bought_usd >= f.sold_usd else "Large insider sale",
+                "label": f"{large} purchase" if f.buying else f"{large} sale",
                 "tags": [ev.key],
-                "summary": _summary(ne.insider_lines(f), "the Form 4's own data"),
+                "summary": _summary(lines, "the Form 4's own data"),
                 "bought_usd": f.bought_usd,
                 "sold_usd": f.sold_usd,
+                "owner": f.owner,
+                "insider": f.insider,
+                "planned": f.planned,
+                "traded": f.last or row.filed,
+                "rules": RULES,
             },
         ),
         "",
     )
 
 
-def _holder_item(client: Any, co: Tracked, row: Row) -> tuple[Item | None, str]:
+def _trade_of(it: Item) -> ne.Trade | None:
+    """An insider item as a cluster candidate: an officer's or director's own decision to trade."""
+    d = it.detail
+    if it.kind != "insider_trade" or not d.get("insider") or d.get("planned") or not d.get("owner"):
+        return None
+    bought, sold = float(d.get("bought_usd") or 0), float(d.get("sold_usd") or 0)
+    buying = bought >= sold
+    if (bought if buying else sold) < (ne.CLUSTER_BUY_USD if buying else ne.SELL_FLOOR_USD):
+        return None
+    return ne.Trade(
+        it.item_id, str(d["owner"]), str(d.get("traded") or it.event_date)[:10], buying, max(bought, sold)
+    )
+
+
+def cluster_items(co: Tracked, found: list[Item], stored: list[Item]) -> list[Item]:
+    """One major item per cluster of insiders trading the same way (and its members, now notable:
+    the cluster is the alert). ``found``: this check's items; ``stored``: the database's. Returns the
+    items to store on top of ``found``: cluster items, and stored members whose rank changed."""
+    by_id = {i.item_id: i for i in stored}
+    by_id.update({i.item_id: i for i in found})
+    trades = [t for t in (_trade_of(i) for i in by_id.values()) if t is not None]
+    out: list[Item] = []
+    found_ids = {i.item_id for i in found}
+    for group in ne.clusters(trades):
+        members = [by_id[t.key] for t in group]
+        buying = group[0].buying
+        cid = item_id(co.ticker, f"cluster-{'buy' if buying else 'sell'}-{members[0].item_id}")
+        total = sum(t.usd for t in group)
+        owners = list(dict.fromkeys(t.owner for t in group))
+        days = (date.fromisoformat(group[-1].date) - date.fromisoformat(group[0].date)).days
+        newest = max(members, key=lambda i: i.event_date)
+        old = by_id.get(cid)
+        item = Item(
+            item_id=cid,
+            ticker=co.ticker,
+            kind="insider_cluster",
+            importance=ne.MAJOR,
+            headline=(
+                f"{len(owners)} insiders {'bought' if buying else 'sold'} {ne.money(total)} of shares "
+                f"within {max(days, 1)} day{'s' if days > 1 else ''}"
+            ),
+            event_date=newest.event_date,
+            form="4",
+            accession=newest.accession,
+            url=newest.url,
+            detail={
+                "label": "Several insiders buying" if buying else "Several insiders selling",
+                "tags": ["insider_cluster"],
+                "members": [m.item_id for m in members],
+                "summary": _summary(
+                    [f"{t.date}: {by_id[t.key].headline}." for t in group]
+                    + [
+                        f"Counted together: {ne.CLUSTER_MIN} or more officers or directors trading the same "
+                        f"way within {ne.CLUSTER_DAYS} days, outside trading plans and option exercises."
+                    ],
+                    "the Form 4s' own data",
+                ),
+                "rules": RULES,
+            },
+        )
+        if old is not None:
+            item.found_at, item.dismissed_at = old.found_at, old.dismissed_at
+            same = list(old.detail.get("members") or []) == item.detail["members"]
+            item.read_at = old.read_at if same else None  # another insider joined: worth a second look
+        out.append(item)
+        for m in members:
+            if m.importance != ne.NOTABLE or m.detail.get("cluster") != cid:
+                m.importance = ne.NOTABLE
+                m.detail = {
+                    **m.detail,
+                    "cluster": cid,
+                    "label": str(m.detail.get("label", "")).replace("Large insider", "Insider"),
+                }
+                if m.item_id not in found_ids:
+                    out.append(m)
+    return out
+
+
+def _holder_key(h: ne.HolderFiling | None, holders: list[str]) -> str:
+    if h is not None and h.filer_cik:
+        return h.filer_cik
+    return re.sub(r"\W+", " ", holders[-1]).strip().casefold() if holders else ""
+
+
+def _holder_item(
+    client: Any, co: Tracked, row: Row, stakes: dict[str, float] | None = None
+) -> tuple[Item | None, str]:
+    """(the item for a Schedule 13D or 13G about this company, an error when it could not be read).
+    ``stakes``: the last stake known per holder, updated here, so an amendment can say how far it moved.
+
+    What counts as major is read from the filing itself: a 13D (the holder may seek to influence the
+    company), a first 13G that is not filed under Rule 13d-1(b) (the paragraph for banks, advisers and
+    funds holding in the ordinary course, which index managers use), and an amendment that moves the
+    stake by :data:`erw.ingest.news_events.LARGE_STAKE_CHANGE` points or more. No list of manager names
+    is used."""
     from erw.ingest.sec import filing_url
 
+    stakes = stakes if stakes is not None else {}
     schedule = ne.holder_form(row.form)
     amended = ne.is_amendment(row.form)
     holders: list[str] = []
     lines: list[str] = []
+    h: ne.HolderFiling | None = None
     try:
         xml = _doc(client, co.cik, row.accession, _raw_name(row.primary)) if row.primary else ""
         h = ne.holder_filing(xml)
@@ -776,16 +943,72 @@ def _holder_item(client: Any, co: Tracked, row: Row) -> tuple[Item | None, str]:
     except Exception as exc:  # noqa: BLE001
         return None, f"{type(exc).__name__}: {exc}"
     who = holders[-1] if holders else "A holder"
+    key = _holder_key(h, holders)
+    percent = h.percent if h is not None else None
+    before = stakes.get(key) if key else None
+    if key and percent is not None:
+        stakes[key] = percent
+    rule = h.rule if h is not None else ""
+    passive = ""
+    if schedule == "13G":
+        if rule == "b":
+            passive = (
+                "Filed under Rule 13d-1(b): a bank, adviser or fund holding the shares in the ordinary "
+                "course of business (the paragraph index and other asset managers file under)."
+            )
+        elif rule == "c":
+            passive = "Filed under Rule 13d-1(c): a passive holder that is not a bank, adviser or fund."
+        elif rule == "d":
+            passive = (
+                "Filed under Rule 13d-1(d): a holder exempt from the other paragraphs, usually from "
+                "before the listing."
+            )
+        else:
+            passive = (
+                "The filing does not say under which paragraph of Rule 13d-1 it is made, so it is not "
+                "known to be an institution's routine holding."
+            )
     if amended:
-        kind, importance = "holder_update", (ne.NOTABLE if schedule == "13D" else ne.ROUTINE)
-        headline = f"{who} amended its Schedule {schedule}"
+        kind = "holder_update"
         label = f"Schedule {schedule} amendment"
+        moved = abs(percent - before) if percent is not None and before is not None else None
+        if moved is not None and moved >= ne.LARGE_STAKE_CHANGE:
+            importance = ne.MAJOR
+            label = "Large change in a holder's stake"
+        else:
+            importance = ne.NOTABLE if schedule == "13D" else ne.ROUTINE
+        now_at = f": {percent:g}% of the class" if percent is not None else ""
+        was = f" (was {before:g}%)" if before is not None and percent is not None else ""
+        headline = f"{who} amended its Schedule {schedule}{now_at}{was}"
+        if before is None:
+            lines.append(
+                "The stake before this amendment is not known to this check (no earlier schedule from "
+                "this holder was read), so the size of the change is not stated."
+            )
+        else:
+            lines.append(f"Stake in the holder's previous schedule read here: {before:g}% of the class.")
     else:
-        kind, importance = "new_holder", ne.MAJOR
-        headline = f"{who} filed a new Schedule {schedule}" + (
-            " (an active holder, above 5%)" if schedule == "13D" else " (a passive holder, above 5%)"
-        )
-        label = f"New Schedule {schedule} holder"
+        kind = "new_holder"
+        stake_txt = f", {percent:g}% of the class" if percent is not None else ""
+        if schedule == "13D":
+            importance = ne.MAJOR
+            headline = f"{who} filed a new Schedule 13D (an active holder{stake_txt})"
+            label = "New Schedule 13D holder"
+        elif rule in ("b", "d"):
+            importance = ne.NOTABLE
+            what = "an institution's passive holding" if rule == "b" else "an existing holder"
+            headline = f"{who} filed a new Schedule 13G ({what}{stake_txt})"
+            label = (
+                "New Schedule 13G (passive institution)"
+                if rule == "b"
+                else "New Schedule 13G (exempt holder)"
+            )
+        else:
+            importance = ne.MAJOR
+            headline = f"{who} filed a new Schedule 13G (a new holder above 5%{stake_txt})"
+            label = "New Schedule 13G holder"
+    if passive:
+        lines.append(passive)
     return (
         Item(
             item_id=item_id(co.ticker, row.accession),
@@ -803,9 +1026,13 @@ def _holder_item(client: Any, co: Tracked, row: Row) -> tuple[Item | None, str]:
                 "label": label,
                 "tags": [kind],
                 "schedule": schedule,
+                "holder": key,
+                "percent": percent,
+                "rule": rule,
                 "summary": _summary(lines, "the schedule's own data")
                 if lines
                 else _unavailable("the schedule is not filed as structured data"),
+                "rules": RULES,
             },
         ),
         "",
@@ -935,7 +1162,7 @@ class CompanyCheck:
 
 
 def collect(
-    co: Tracked, client: Any, ir: Any, since: str, until: str
+    co: Tracked, client: Any, ir: Any, since: str, until: str, stakes: dict[str, float] | None = None
 ) -> tuple[list[Item], list[str], dict[str, Any]]:
     """Read one company's sources: (items, notes, the company's EDGAR record). Raises when EDGAR's filing
     list cannot be read: then nothing is known about the window and nothing is returned."""
@@ -950,7 +1177,10 @@ def collect(
     texts: list[str] = []
     skipped: Counter[str] = Counter()
     unread: Counter[str] = Counter()
-    n8k = n4 = nh = 0
+    n8k = n4 = 0
+    size = CompanySize(client, co.cik)
+    stakes = dict(stakes or {})
+    holder_rows: list[Row] = []
     for row in rows:
         form = row.form.upper()
         if form in ne.EIGHT_K:
@@ -964,7 +1194,7 @@ def collect(
             if n4 > MAX_FORM4:
                 unread["Form 4"] += 1
                 continue
-            got, err = _insider_item(client, co, row)
+            got, err = _insider_item(client, co, row, size)
             if got is not None:
                 items.append(got)
             elif err:
@@ -973,27 +1203,27 @@ def collect(
             else:
                 skipped["Form 4 (no large open-market trade)"] += 1
         elif ne.holder_form(form):
-            if form.endswith("13G/A"):
-                skipped["Schedule 13G amendment"] += 1
-                continue
-            nh += 1
-            if nh > MAX_HOLDER:
-                unread["Schedule 13D/13G"] += 1
-                continue
-            got, err = _holder_item(client, co, row)
-            if got is not None:
-                items.append(got)
-            elif err:
-                unread["Schedule 13D/13G"] += 1
-                notes.append(f"A {row.form} filed {row.filed} could not be read ({err}): it is not listed.")
-            else:
-                skipped[f"{row.form} about another company"] += 1
+            holder_rows.append(row)
         else:
             ev = ne.classify_filing(form, row.items)
             if ev is None:
                 skipped[row.form] += 1
             else:
                 items.append(_form_item(co, row, ev))
+    if len(holder_rows) > MAX_HOLDER:
+        unread["Schedule 13D/13G"] += len(holder_rows) - MAX_HOLDER
+    # oldest first, so an amendment is compared with the holder's schedule before it
+    for row in sorted(holder_rows[:MAX_HOLDER], key=lambda r: (r.filed, r.accession)):
+        got, err = _holder_item(client, co, row, stakes)
+        if got is not None:
+            items.append(got)
+        elif err:
+            unread["Schedule 13D/13G"] += 1
+            notes.append(f"A {row.form} filed {row.filed} could not be read ({err}): it is not listed.")
+        else:
+            skipped[f"{row.form} about another company"] += 1
+    if size.why and any(i.kind == "insider_trade" for i in items):
+        notes.append(f"Insider trades were ranked against fixed dollar thresholds: {size.why}.")
     for what, n in unread.items():
         if not any(what in x for x in notes) or n > 1:
             notes.append(
@@ -1032,6 +1262,16 @@ def check_company(
         co.cik = co.cik or (row.cik if row is not None else "")
         co.name = co.name or (row.name if row is not None else "")
     chk = CompanyCheck(co.ticker, since=since_for(ok_at, now), name=co.name, cik=co.cik)
+    with session_factory() as s:
+        stored = [_to_item(r) for r in s.scalars(select(NewsItemRow).where(NewsItemRow.ticker == co.ticker))]
+    # Insider and holder items ranked by an earlier version of the rules are read again, once.
+    stale = [i.event_date for i in stored if i.kind in _RERANK and i.detail.get("rules") != RULES]
+    if stale and ok_at is not None:
+        chk.since = min(chk.since, min(stale))
+    stakes: dict[str, float] = {}
+    for it in sorted(stored, key=lambda i: i.event_date):
+        if it.detail.get("holder") and it.detail.get("percent") is not None and it.event_date < chk.since:
+            stakes[str(it.detail["holder"])] = float(it.detail["percent"])
     items: list[Item] = []
     try:
         if not co.cik:
@@ -1040,24 +1280,22 @@ def check_company(
                 raise LookupError(f"SEC EDGAR lists no company under the ticker {co.ticker}")
             co.cik, co.name = match.cik, co.name or match.name
             chk.cik, chk.name = co.cik, co.name
-        items, chk.notes, sub = collect(co, client, ir, chk.since, now.date().isoformat())
+        items, chk.notes, sub = collect(co, client, ir, chk.since, now.date().isoformat(), stakes)
         chk.name = chk.name or str(sub.get("name") or "")
         chk.sic = f"{sub.get('sic') or ''} {sub.get('sicDescription') or ''}".strip()
         chk.ok = True
     except Exception as exc:  # noqa: BLE001 - offline, EDGAR refused, an unknown ticker: "could not check"
         chk.ok, chk.error, items = False, f"{type(exc).__name__}: {exc}", []
     if chk.ok:
-        with session_factory() as s:
-            stored = [
-                _to_item(r) for r in s.scalars(select(NewsItemRow).where(NewsItemRow.ticker == co.ticker))
-            ]
         keep, drop = merge(items, stored)
+        keep += cluster_items(co, keep, [i for i in stored if i.item_id not in drop])
         have = {i.item_id for i in stored}
         fresh = [i for i in keep if i.item_id not in have]
         for it in keep:
             if it.source == IR and it.summary.get("status") == "pending" and ir is not None:
                 _summarise_release(ir, it)
-        if ok_at is None:  # the first look at a company: its older news is background, not an alert
+        # the first look at a company, or a second reading under new rules: older news is background
+        if ok_at is None or stale:
             cut = (now - timedelta(days=FIRST_UNREAD_DAYS)).date().isoformat()
             for it in fresh:
                 if it.event_date < cut:

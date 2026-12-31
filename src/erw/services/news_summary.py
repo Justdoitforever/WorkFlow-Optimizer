@@ -92,6 +92,13 @@ def split_sentences(text: str) -> list[str]:
     return out
 
 
+# "34% and Rovuma, Mozambique to 50%, where ...": the end of a sentence cut at a decimal point or a
+# line break, starting with a bare number and a joining word
+_NUMBER_TAIL = re.compile(
+    r"^\$?\d[\d.,]*%?\s+(?:and|or|to|of|in|from|for|with|versus|vs\.?|but|while)\b", re.I
+)
+
+
 def sentences(text: str) -> list[str]:
     """The document's sentences, each as written (whitespace tidied), without boilerplate."""
     out: list[str] = []
@@ -101,7 +108,7 @@ def sentences(text: str) -> list[str]:
             words = s.split()
             if len(words) < 6 or len(s) > 900 or _BOILER.search(s):
                 continue
-            if s[0].islower() or _FRAGMENT.match(s):
+            if s[0].islower() or _FRAGMENT.match(s) or _NUMBER_TAIL.match(s):
                 continue  # the tail of a sentence broken across lines in the source
             if sum(c.isalpha() for c in s) < 0.5 * len(s):
                 continue  # a row of numbers that survived as text

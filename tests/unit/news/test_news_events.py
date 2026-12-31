@@ -167,7 +167,7 @@ def test_form4_large_sale_purchase_and_routine():
     buy = ne.insider_filing(form4("P", 2000, 100.0))
     assert buy.bought_usd == 200_000 and buy.importance == ne.MAJOR  # purchases matter at a lower size
     planned = ne.insider_filing(form4("S", 20000, 100.0, plan=True))
-    assert planned.importance == ne.NOTABLE and "10b5-1" in ne.insider_headline(planned)
+    assert planned.importance == ne.ROUTINE and planned.listed and "10b5-1" in ne.insider_headline(planned)
     grant = ne.insider_filing(form4("A", 20000, 0.0))
     assert not grant.open_market and grant.importance == ne.ROUTINE
     assert ne.insider_filing("<html>not a form</html>") is None

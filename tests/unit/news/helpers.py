@@ -106,34 +106,88 @@ RELEASE = """<html><body>
 </body></html>"""
 
 FORM4 = """<?xml version="1.0"?><ownershipDocument><issuer><issuerCik>{cik}</issuerCik></issuer>
-<reportingOwner><reportingOwnerId><rptOwnerName>DOE JANE</rptOwnerName></reportingOwnerId>
-<reportingOwnerRelationship><isDirector>false</isDirector><isOfficer>true</isOfficer>
-<officerTitle>Chief Financial Officer</officerTitle></reportingOwnerRelationship></reportingOwner>
-<aff10b5One>{plan}</aff10b5One><nonDerivativeTable><nonDerivativeTransaction>
-<transactionDate><value>2026-11-02</value></transactionDate>
+<reportingOwner><reportingOwnerId><rptOwnerName>{owner}</rptOwnerName></reportingOwnerId>
+<reportingOwnerRelationship><isDirector>false</isDirector><isOfficer>{officer}</isOfficer>
+<isTenPercentOwner>{ten}</isTenPercentOwner>
+<officerTitle>{title}</officerTitle></reportingOwnerRelationship></reportingOwner>
+<aff10b5One>{plan}</aff10b5One><nonDerivativeTable>{exercise}<nonDerivativeTransaction>
+<transactionDate><value>{date}</value></transactionDate>
 <transactionCoding><transactionCode>{code}</transactionCode></transactionCoding>
 <transactionAmounts><transactionShares><value>{shares}</value></transactionShares>
 <transactionPricePerShare><value>{price}</value><footnoteId id="F1"/></transactionPricePerShare>
-</transactionAmounts><postTransactionAmounts><sharesOwnedFollowingTransaction><value>90000</value>
+</transactionAmounts><postTransactionAmounts><sharesOwnedFollowingTransaction><value>{held}</value>
 </sharesOwnedFollowingTransaction></postTransactionAmounts></nonDerivativeTransaction></nonDerivativeTable>
 </ownershipDocument>"""
+EXERCISE = """<nonDerivativeTransaction><transactionDate><value>{date}</value></transactionDate>
+<transactionCoding><transactionCode>M</transactionCode></transactionCoding>
+<transactionAmounts><transactionShares><value>{shares}</value></transactionShares>
+<transactionPricePerShare><value>10.0</value></transactionPricePerShare></transactionAmounts>
+</nonDerivativeTransaction>"""
 
 
 def form4(
-    code: str = "S", shares: int = 20000, price: float = 100.0, cik: str = CIK, plan: bool = False
+    code: str = "S",
+    shares: int = 20000,
+    price: float = 100.0,
+    cik: str = CIK,
+    plan: bool = False,
+    *,
+    owner: str = "DOE JANE",
+    date: str = "2026-11-02",
+    held: int = 90000,
+    officer: bool = True,
+    exercised: int = 0,
 ) -> str:
-    return FORM4.format(code=code, shares=shares, price=price, cik=cik, plan="true" if plan else "false")
+    """A Form 4 with one transaction (and, with ``exercised``, an option exercise the same day)."""
+    return FORM4.format(
+        code=code,
+        shares=shares,
+        price=price,
+        cik=cik,
+        plan="true" if plan else "false",
+        owner=owner,
+        date=date,
+        held=held,
+        officer="true" if officer else "false",
+        ten="false" if officer else "true",
+        title="Chief Financial Officer" if officer else "",
+        exercise=EXERCISE.format(date=date, shares=exercised) if exercised else "",
+    )
 
 
-def schedule13(cik: str = CIK, holder: str = "Big Fund LP", pct: str = "6.3") -> str:
+def shares_outstanding(n: float, end: str = "2026-10-20") -> dict:
+    """SEC's company-concept answer for dei:EntityCommonStockSharesOutstanding."""
+    return {"units": {"shares": [{"end": "2026-07-20", "val": n * 0.99}, {"end": end, "val": n}]}}
+
+
+SHARES_KEY = "EntityCommonStockSharesOutstanding.json"
+
+
+def schedule13(
+    cik: str = CIK, holder: str = "Big Fund LP", pct: str = "6.3", *, rule: str = "c", filer: str = ""
+) -> str:
+    """A structured Schedule 13D/13G. ``rule``: "b" (institution), "c" (other passive holder), "d", or ""
+    for a schedule that names no paragraph (a 13D)."""
+    named = (
+        f"<designateRulesPursuantThisScheduleFiled><designateRulePursuantThisScheduleFiled>Rule 13d-1({rule})"
+        "</designateRulePursuantThisScheduleFiled></designateRulesPursuantThisScheduleFiled>"
+        if rule
+        else ""
+    )
+    creds = (
+        f"<headerData><filerInfo><filer><filerCredentials><cik>{filer}</cik></filerCredentials></filer></filerInfo></headerData>"
+        if filer
+        else ""
+    )
     return (
-        '<?xml version="1.0"?><edgarSubmission><formData><coverPageHeader>'
+        f'<?xml version="1.0"?><edgarSubmission>{creds}<formData><coverPageHeader>'
         "<eventDateRequiresFilingThisStatement>09/30/2026</eventDateRequiresFilingThisStatement>"
-        f"<issuerInfo><issuerCik>{cik}</issuerCik></issuerInfo></coverPageHeader>"
+        f"<issuerInfo><issuerCik>{cik}</issuerCik></issuerInfo>{named}</coverPageHeader>"
         f"<coverPageHeaderReportingPersonDetails><reportingPersonName>{holder}</reportingPersonName>"
         "<reportingPersonBeneficiallyOwnedAggregateNumberOfShares>1500000.00"
         "</reportingPersonBeneficiallyOwnedAggregateNumberOfShares>"
-        f"<classPercent>{pct}</classPercent></coverPageHeaderReportingPersonDetails></formData></edgarSubmission>"
+        f"<classPercent>{pct}</classPercent><typeOfReportingPerson>IA</typeOfReportingPerson>"
+        "</coverPageHeaderReportingPersonDetails></formData></edgarSubmission>"
     )
 
 

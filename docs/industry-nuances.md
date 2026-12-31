@@ -211,10 +211,24 @@ for every company:
   filings are classified by the release's headline only, and stay "Company disclosure" (notable, not
   counted in the badge) when no rule matches.
 - 10-K, 10-Q and proxy statements are major; amendments and late-filing notices are listed as such.
-- A Form 4 is major when an open-market purchase is $100,000 or more, or a sale is $1 million or more; a
-  sale under a 10b5-1 plan is notable only. Grants, option exercises and tax withholding are routine.
-- A new Schedule 13D is major (an active holder), a new 13G is major (a new holder above 5%), amendments
-  to a 13G are routine.
+- A Form 4 is ranked against the size of the company, not a flat amount. Market value is the trade's
+  own price times the shares outstanding on the cover of the latest 10-K or 10-Q (SEC's XBRL data). A sale
+  is major from 0.01% of market value (never below $1 million or above $25 million), or when it is half of
+  what the insider held. An open-market purchase by an officer or director is major from 0.001% of market
+  value (between $100,000 and $1 million); a purchase by a holder who is neither is ranked like a sale.
+  Sales under a Rule 10b5-1 plan, and sales on the day options were exercised for no more shares than
+  exercised, are routine at any size; grants, exercises and tax withholding are not trades. When SEC gives
+  no single share count (several share classes, or the data cannot be read), the floors are used and the
+  item says so.
+- Three or more officers or directors trading the same way within 14 days, outside plans and option
+  exercises, are one major item (the cluster); their own trades are listed as notable under it.
+- A new Schedule 13D is major. A new Schedule 13G is major unless the filing says it is made under Rule
+  13d-1(b) (a bank, adviser or fund holding in the ordinary course: what index and other asset managers
+  file under) or 13d-1(d) (an exempt holder, usually from before the listing): those are notable. A
+  schedule that names no paragraph is not assumed to be routine. An amendment is major when the stake
+  moved two points of the class or more against the holder's previous schedule read here, otherwise
+  routine (13G) or notable (13D); when no earlier schedule was read, no change is claimed. No list of
+  manager names is used.
 - The same event filed as an 8-K and published as a press release is one item (same event type, dates
   within three days, similar headline); the EDGAR filing is kept as the source.
 - Importance: critical (bankruptcy, restatement), major, notable, routine. Only unread critical and major

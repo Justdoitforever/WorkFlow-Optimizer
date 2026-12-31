@@ -114,3 +114,43 @@ def test_a_suggestion_only_navigates(bubble, session_factory, tmp_path, runs):
     (item,) = [i for i in news.items(session_factory) if i.ticker == "BETA"]
     assert bubble.go(item.item_id, 0) == {"tab": "research", "ticker": "BETA"}
     assert len(runs.list()) == 1
+
+
+def test_run_the_earnings_update_makes_the_coverage_pages_call_and_nothing_else(
+    bubble, session_factory, tmp_path, monkeypatch
+):
+    """The suggestion checks EDGAR for the approved run's company and hands the approved run to the same
+    function the Coverage button uses; no run is started here."""
+    from types import SimpleNamespace
+
+    from app.components import update_notice
+    from erw.services import coverage, news_suggest
+    from erw.services import new_filings as nf
+
+    item = news.Item(
+        "n_r", "ACME", "results", 3, "Acme Reports Results", "2026-11-20", detail={"tags": ["results"]}
+    )
+    news._store_items(session_factory, [item], [], NOW)
+    res = news_suggest.Research("ACME", "run_1", "Acme question", True, master_run_id="run_1")
+    monkeypatch.setattr(news_suggest, "research", lambda factory: {"ACME": res})
+    co = SimpleNamespace(master=SimpleNamespace(run=SimpleNamespace(run_id="run_1")))
+    calls: list[tuple] = []
+    monkeypatch.setattr(coverage, "company", lambda factory, ticker: calls.append(("company", ticker)) or co)
+    monkeypatch.setattr(
+        nf, "check_company", lambda factory, c, fresh: calls.append(("check", c is co, fresh))
+    )
+    monkeypatch.setattr(
+        update_notice, "created", lambda run_id: calls.append(("created", run_id)) or ("run_9", "made")
+    )
+    assert bubble.go("n_r", 0) == {"tab": "research", "run": "run_9", "msg": "made"}
+    assert calls == [("company", "ACME"), ("check", True, False), ("created", "run_1")]
+    # the approved run changed since the list was drawn: nothing is created
+    calls.clear()
+    co.master.run.run_id = "run_2"
+    assert "has changed" in bubble.go("n_r", 0)["msg"] and ("created", "run_1") not in calls
+    # the update flow refuses (say, no new filing): its message is shown and nothing opens
+    co.master.run.run_id = "run_1"
+    monkeypatch.setattr(
+        update_notice, "created", lambda run_id: ("", "No new filing since the approved run.")
+    )
+    assert bubble.go("n_r", 0) == {"msg": "No new filing since the approved run."}
