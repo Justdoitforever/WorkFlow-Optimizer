@@ -143,6 +143,47 @@ def test_basic_shares_stand_in_only_when_the_filed_eps_proves_nothing_is_dilutiv
     assert own.value == 101.0
 
 
+def _count(*rows: tuple[str, str, float, str]) -> list[float]:
+    """The share counts read for 2025 from (concept, unit, value, filing) rows."""
+    gaap: dict[str, Any] = _filings(REVENUE)["facts"]["us-gaap"]
+    for concept, unit, val, accn in rows:
+        row = {"start": "2025-01-01", "end": "2025-12-31", "val": val, "form": "10-K"}
+        row |= {"accn": accn, "filed": f"20{accn[-2:]}-02-20"}
+        gaap.setdefault(concept, {"units": {unit: []}})["units"][unit].append(row)
+    facts = xbrl.extract({"cik": 1, "facts": {"us-gaap": gaap}})
+    return [f.value for f in facts if f.key == "diluted_shares"]
+
+
+NET, EPS_FILED = ("NetIncomeLoss", "USD"), ("EarningsPerShareDiluted", "USD/shares")
+BASIC_COUNT = ("WeightedAverageNumberOfSharesOutstandingBasic", "shares")
+
+
+def test_basic_shares_stand_in_only_when_one_filing_gives_all_three_figures() -> None:
+    old, new = "0000000001-26", "0000000001-27"
+    whole = [(*NET, 670.0, old), (*EPS_FILED, 6.70, old), (*BASIC_COUNT, 100.0, old)]
+    assert _count(*whole) == [100.0]
+    # the count is in one filing, the EPS or the income that would prove it only in another
+    assert _count((*NET, 670.0, new), (*EPS_FILED, 6.70, old), (*BASIC_COUNT, 100.0, old)) == []
+    assert _count((*NET, 670.0, old), (*EPS_FILED, 6.70, new), (*BASIC_COUNT, 100.0, old)) == []
+    # a 2-for-1 split: the later filing restates all three together, and its count is used
+    split = [(*NET, 670.0, new), (*EPS_FILED, 3.35, new), (*BASIC_COUNT, 200.0, new)]
+    assert _count(*whole, *split) == [200.0]
+    # the later filing restates the count alone: nothing in it proves the new count
+    assert _count(*whole, (*BASIC_COUNT, 200.0, new)) == []
+
+
+def test_an_eps_of_a_few_cents_proves_no_share_count() -> None:
+    accn = "0000000001-26"
+
+    def count(income: float, eps: float) -> list[float]:
+        return _count((*NET, income, accn), (*EPS_FILED, eps, accn), (*BASIC_COUNT, 100.0, accn))
+
+    assert count(1.0, 0.02) == []  # half the EPS, yet within a cent of it
+    assert count(2.0, 0.02) == [] and count(-2.0, -0.02) == [] and count(0.0, 0.0) == []
+    assert count(10.9, 0.10) == []  # within a cent, but 9% out
+    assert count(10.2, 0.10) == [100.0] and count(-50.4, -0.50) == [100.0]
+
+
 # ------------------------------------------------------------------ cases and payouts
 def test_cases_of_price_set_revenue_differ_in_level_not_in_trend() -> None:
     rows = three_segments() + quarters("revenue", SPIKE)

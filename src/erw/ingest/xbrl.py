@@ -398,27 +398,49 @@ def extract(companyfacts: dict[str, Any], years: int = 4, quarters: int = 4) -> 
     return out
 
 
+# EPS is filed to the cent. Below ten cents that rounding alone is over 5% of it, so it proves no share count.
+EPS_ROUNDING, EPS_PROOF = 0.005, 0.05
+
+
+def _eps_agrees(income: float, shares: float, eps: float) -> bool:
+    """Whether ``income`` over ``shares`` gives the filed ``eps``: within a cent or 1%, whichever is more, and
+    never more than 5% of it. An EPS too small to tell counts as not agreeing."""
+    size = abs(eps)
+    if shares <= 0 or EPS_ROUNDING > EPS_PROOF * size:
+        return False
+    return abs(income / shares - eps) <= min(max(0.01, 0.01 * size), EPS_PROOF * size)
+
+
 def _with_undiluted(found: list[ReportedFact], gaap: dict[str, Any], cik: Any) -> list[ReportedFact]:
     """``found`` (diluted share counts) plus the basic count for periods where the company has nothing
     dilutive: it files a diluted EPS but no diluted count, and its net income over the basic count gives
-    that diluted EPS. A period where the figures do not agree stays without a count."""
+    that diluted EPS. All three are read from the filing that gives the count: figures of two filings can be
+    on two share bases (a split) or one of them restated. A period where they do not agree, or that the
+    filing does not give in full, stays without a count."""
 
-    def of(key: str, concepts: list[str], unit: str) -> dict[str, ReportedFact]:
-        cands = [(c, gaap.get(c, {}).get("units", {}).get(unit, [])) for c in concepts]
-        return {f.period: f for f in _chosen(cands, key, "Diluted shares (weighted)", "flow", unit, cik)}
+    def rows(concept: str, unit: str) -> list[dict[str, Any]]:
+        return list(gaap.get(concept, {}).get("units", {}).get(unit, []))
+
+    def filed_with(count: ReportedFact, concepts: list[str], unit: str) -> float | None:
+        for concept in concepts:
+            for r in rows(concept, unit):
+                same = r.get("accn") == count.accession and r.get("end") == count.end
+                if same and (_period(r, "flow") or ("", ""))[1] == count.period:
+                    return float(r["val"])
+        return None
 
     have = {f.period for f in found}
-    eps = of("eps", ["EarningsPerShareDiluted"], "USD/shares")
-    income = of("income", ["NetIncomeLossAvailableToCommonStockholdersDiluted", "NetIncomeLoss"], "USD")
-    extra = [
-        f
-        for p, f in of("diluted_shares", ["WeightedAverageNumberOfSharesOutstandingBasic"], "shares").items()
-        if p not in have
-        and p in eps
-        and p in income
-        and f.value > 0
-        and abs(income[p].value / f.value - eps[p].value) <= max(0.01, 0.01 * abs(eps[p].value))
-    ]
+    basic = "WeightedAverageNumberOfSharesOutstandingBasic"
+    extra = []
+    for f in _chosen(
+        [(basic, rows(basic, "shares"))], "diluted_shares", "Diluted shares (weighted)", "flow", "shares", cik
+    ):
+        if f.period in have:
+            continue
+        eps = filed_with(f, ["EarningsPerShareDiluted"], "USD/shares")
+        income = filed_with(f, ["NetIncomeLossAvailableToCommonStockholdersDiluted", "NetIncomeLoss"], "USD")
+        if eps is not None and income is not None and _eps_agrees(income, f.value, eps):
+            extra.append(f)
     return sorted([*found, *extra], key=lambda f: f.end) if extra else found
 
 
