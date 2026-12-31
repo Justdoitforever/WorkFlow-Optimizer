@@ -334,6 +334,57 @@ pharma and biotech, autos, airlines, transport, utilities, telecom, media, resta
 healthcare services, payments, asset managers, industrials and consumer staples. Tickers are
 representative, not exhaustive, and belong in the library file, not in code.
 
+## Model guides and industry builds (insurance, REITs, oil and gas, utilities, pharma, asset managers)
+
+- **What a guide is.** `src/erw/ingest/industry_model_guides.json` holds, per module of the industry
+  library, how the industry is normally modelled and valued: the build line by line, the figures the build
+  reads and where the company publishes each, the metrics to watch, the valuation methods (primary,
+  cross-checks, excluded with the reason, and the ones practitioners use that the workbench does not
+  compute, said so), what misleads, and what the build does not do. `erw.engine.model_guide.resolve` turns
+  it into the panel shown on Stage 2 (once the industry is known), Stage 4 (with what Stage 3 has and which
+  build is in use) and Stage 5 (the valuation part).
+- **The builds are options of the general model**, not templates of their own: revenue builds in
+  `erw.engine.driver_tree.PATTERNS`, chosen by the Stage 4 revenue-build agent when Stage 3 has what they
+  read, the guide's builds before the general ones.
+
+  | Industry | Build | Starts when Stage 3 has | Not in XBRL, so the analyst adds it |
+  |---|---|---|---|
+  | Insurance | `premiums_float`: premiums + yield on invested assets; with a combined ratio also the operating margin | premiums earned, total investments, net investment income (all filed) | combined ratio |
+  | Asset managers | `aum_flows`: AUM x (1 + net flows + market movement) x fee rate | AUM and net flows | both |
+  | Utilities | `rate_base`: rate base + net additions, x revenue per $ of rate base | rate base | rate base, allowed ROE |
+  | Oil and gas | `units_price` (default), `production_decline` (offered) | production | production; decline and new-well volumes are always the analyst's |
+  | REITs | `property_noi`: same-property growth + net investment x initial yield | same-property NOI growth with its unit | same-property growth, net investment, yield |
+  | Pharma | `components` when products are filed; `marketed_pipeline` (offered) | product revenue lines | patent expiries, pipeline sales, probabilities |
+
+- **Nothing is assumed where a filing gives no figure.** A decline rate, a probability of approval, an
+  initial yield or acquisitions have no default from history: the node is empty ("enter your own") or zero
+  with "None assumed", and an incomplete build writes no revenue row. A market movement is the average of
+  the reported years and needs three. A rate whose unit is not stated (4.0: 4% or 400%?) is not used; a
+  combined ratio is read either way (0.93 or 93).
+- **Margin from a build.** Only `premiums_float` gives a margin: (1 - combined ratio) x premiums +
+  investment income, over revenue, plus the base-year gap to the reported margin held constant
+  (`driver_tree.build_margin`). The combined ratio's default is its 3-year average, as for margins: one
+  light catastrophe year is not the run rate. Without a combined ratio the margin row is left as it was.
+- **Guide and Stage 5 agree.** `tests/unit/stage4/test_industry_builds.py` asserts the guide's primary
+  method, cross-checks and exclusions equal what `erw.engine.methods.choose` proposes for the industry's
+  SIC code. Change both or neither.
+- **Found on real filings** (database copy, 2026-12-30; one company per industry, named only as the case):
+  - PGR: the insurance build starts from filed figures alone once two Stage 3 gaps were closed: (1)
+    "Accrued Investment Income Receivable" stood for net investment income in the gap audit, so the real
+    line was never proposed (`gap_audit.NOT_THE_MEASURE` now excludes accrued items); (2) figures filed in
+    XBRL for an industry measure (`co.segments.filed.*`) were skipped by the revenue-build agent with the
+    segment lines.
+  - EOG, PLD, DUK: the build cannot start from EDGAR alone (production, same-property NOI and rate base
+    are not XBRL figures). The guide says which figure is missing and where the company publishes it.
+  - Not fixed here: DUK and BLK stop at Stage 3 (statements do not tie; BLK also has a new CIK since its
+    2024 reorganisation and SIC 6211, so it is not recognised as an asset manager); PLD stops at Stage 4
+    (cash goes negative in the general model: a REIT funds growth with debt and equity). The filed-measure
+    step takes the largest concept of a family, so PGR's "Net premiums earned" is direct premiums earned
+    (1.4% above net).
+- **Still open.** No build covers costs by line outside insurance; AFFO, reserve NAV, rNPV, DDM and
+  embedded value are named in the guides and not computed; life and health insurers, integrated oil
+  companies and unregulated utility businesses are outside what the builds were written for.
+
 ## Cyclical industries (airlines, autos, oil and gas, semiconductors, industrials, transport)
 
 - **Practice.** Analysts value a cyclical company on mid-cycle earnings, not on the year the forecast

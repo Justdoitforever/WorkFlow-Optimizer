@@ -768,6 +768,12 @@ def render_sections(
     # The industry card (pack and fit, accepted or suggested) heads the page, with the peer set: the page
     # shows the first entry above the research inputs and the rest below them.
     fit = fit_card(payload, proposals)
+    if fit and (payload.get("industry_pack_id") or (payload.get("business_map") or {}).get("industry_sic")):
+        # how this industry is normally modelled and valued, as soon as the industry is known
+        from app.components import model_guide as guide_panel
+        from erw.engine import model_guide as mg
+
+        fit = [*fit, guide_panel.panel(mg.resolve(payload, None))]
     return [html.Div([*fit, cards[0]]) if fit else cards[0], *cards[1:]]
 
 

@@ -24,10 +24,13 @@ from typing import Any
 from erw.ingest.xbrl import LINE_ITEMS, ReportedFact, _chosen, select
 
 # an XBRL label part that is a movement, a valuation or a disclosure detail, never the measure itself
+# ("accrued": income earned and not yet received is a balance-sheet item about the measure; without it
+# "Accrued Investment Income Receivable" stood for an insurer's net investment income, which was then
+# never proposed)
 NOT_THE_MEASURE = re.compile(
     r"\b(increase|decrease|payments?|proceeds|repayments?|fair value|gains?|loss(es)?|allowance|"
     r"percent(age)?|rate|interest( and fee)? (income|expense)|comprehensive|disclosure|weighted|average|"
-    r"amortization|accumulated|impairment|tax(es)?|expense|cost)\b"
+    r"amortization|accumulated|impairment|tax(es)?|expense|cost|accrued)\b"
 )
 LABEL_PARTS = 2  # the measure is named in the first parts of a label ("Revenue, Remaining Performance ...")
 UNIT_SCALE = {"USD": 1_000_000}

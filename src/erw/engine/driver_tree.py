@@ -179,7 +179,10 @@ class NodeSpec:
     unit: str
     role: str = "input"  # input | derived
     formula: str = ""  # derived nodes
-    default: str = "hold"  # input defaults: fade (level grows at its last growth, fading) | hold | growth
+    # input defaults: fade (level grows at its last growth, fading) | hold | growth | mean (the average of
+    # the reported years, for a rate that swings: a market return) | zero (none assumed until the analyst
+    # enters one: acquisitions, pipeline sales) | enter (no default: the analyst's input)
+    default: str = "hold"
     series: str = ""  # which tree series feeds this node's history: revenue | volume | flow | comp | ...
     lever: bool = False  # the node the upside / downside cases move
 
@@ -332,6 +335,144 @@ PATTERNS: dict[str, Pattern] = {
             examples="marketplaces, payments, travel bookings, insurance premiums",
         ),
         Pattern(
+            "premiums_float",
+            "Premiums + investment income (combined ratio)",
+            "premiums + avg(invested_assets) * investment_yield + other_revenue",
+            (
+                _ns("premium_growth", "Premium growth", "pct", default="growth", lever=True),
+                _ns(
+                    "premiums",
+                    "Net premiums earned",
+                    "usd_m",
+                    role="derived",
+                    formula="prev(premiums) * (1 + premium_growth)",
+                    series="premiums",
+                ),
+                _ns("invested_assets", "Invested assets (year end)", "usd_m", default="fade"),
+                _ns("investment_yield", "Investment income / average invested assets", "pct"),
+                _ns("other_revenue", "Other revenue (fees, gains)", "usd_m"),
+                _ns("combined_ratio", "Combined ratio", "pct", series="combined_ratio"),
+                _ns(
+                    "op_margin",
+                    "Underwriting result + investment income, % of revenue",
+                    "pct",
+                    role="derived",
+                    formula="((1 - combined_ratio) * premiums + avg(invested_assets) * investment_yield) / "
+                    "(premiums + avg(invested_assets) * investment_yield + other_revenue)",
+                ),
+            ),
+            needs=("premiums", "invested_assets", "investment_income"),
+            explain="Revenue = premiums earned + the yield on the invested float + other revenue. With a "
+            "combined ratio (claims and expenses as a share of premiums) the build also gives the margin: "
+            "the underwriting result plus investment income.",
+            examples="property and casualty insurers, reinsurers",
+        ),
+        Pattern(
+            "aum_flows",
+            "Balance roll-forward: flows + market, x fee rate",
+            "avg(balance) * fee_rate",
+            (
+                _ns("net_flow_rate", "Net flows, % of opening balance", "pct", lever=True),
+                _ns("market_return", "Market movement, % of opening balance", "pct", default="mean"),
+                _ns(
+                    "balance",
+                    "Balance (year end)",
+                    "usd_m",
+                    role="derived",
+                    formula="prev(balance) * (1 + net_flow_rate + market_return)",
+                    series="balance",
+                ),
+                _ns("fee_rate", "Revenue / average balance (fee rate)", "pct"),
+            ),
+            needs=("balance", "net_flows"),
+            explain="The balance (assets under management) rolls forward with client net flows and market "
+            "movement; revenue = the average balance x the fee rate.",
+            examples="asset managers, wealth managers",
+        ),
+        Pattern(
+            "rate_base",
+            "Rate base roll-forward x revenue per $ of rate base",
+            "avg(rate_base) * revenue_yield",
+            (
+                _ns("rate_base_additions", "Net additions to rate base", "usd_m", lever=True),
+                _ns(
+                    "rate_base",
+                    "Rate base (year end)",
+                    "usd_m",
+                    role="derived",
+                    formula="prev(rate_base) + rate_base_additions",
+                    series="rate_base",
+                ),
+                _ns("revenue_yield", "Revenue / average rate base", "pct"),
+            ),
+            needs=("rate_base",),
+            explain="Rate base grows with capital spending less depreciation; regulated revenue follows the "
+            "rate base. Earnings are then checked against rate base x equity share x allowed return.",
+            examples="regulated electric, gas and water utilities",
+        ),
+        Pattern(
+            "production_decline",
+            "Production (decline + new volumes) x realised price",
+            "units * price",
+            (
+                _ns("decline", "Base decline of existing production", "pct", default="enter"),
+                _ns("additions", "Volumes added by new wells or projects", "count", default="enter"),
+                _ns(
+                    "units",
+                    "Production",
+                    "count",
+                    role="derived",
+                    formula="prev(units) * (1 - decline) + additions",
+                    series="units",
+                ),
+                _ns("price", "Revenue per unit (realised price)", "usd_m_per_unit", series="price"),
+            ),
+            needs=("units",),
+            explain="Production = last year's, less the natural decline of existing wells, plus volumes from "
+            "new wells; revenue = production x realised price. The decline rate and the new volumes are "
+            "yours to enter: filings do not report them as figures.",
+            examples="oil and gas producers, miners",
+        ),
+        Pattern(
+            "property_noi",
+            "Same-property growth + net investment x yield",
+            "prev(revenue) * (1 + same_store_growth) + net_investment * initial_yield",
+            (
+                _ns("same_store_growth", "Same-property growth", "pct", default="growth", lever=True),
+                _ns(
+                    "net_investment",
+                    "Acquisitions and development, net of disposals",
+                    "usd_m",
+                    default="zero",
+                ),
+                _ns("initial_yield", "Initial yield on net investment", "pct", default="zero"),
+            ),
+            needs=("same_store",),
+            explain="Revenue from the properties already owned grows at the same-property rate; acquisitions "
+            "and development, net of disposals, add their initial yield.",
+            examples="REITs and other property owners",
+        ),
+        Pattern(
+            "marketed_pipeline",
+            "Marketed products + pipeline x probability",
+            "marketed + pipeline_sales * success_probability",
+            (
+                _ns("marketed_growth", "Growth of marketed products", "pct", default="growth", lever=True),
+                _ns(
+                    "marketed",
+                    "Marketed products",
+                    "usd_m",
+                    role="derived",
+                    formula="prev(marketed) * (1 + marketed_growth)",
+                ),
+                _ns("pipeline_sales", "Pipeline sales if approved (unrisked)", "usd_m", default="zero"),
+                _ns("success_probability", "Probability of approval", "pct", default="zero"),
+            ),
+            explain="Revenue = marketed products, whose growth you set year by year (a patent expiry is a "
+            "fall in that year), plus unrisked pipeline sales x the probability of approval.",
+            examples="pharmaceuticals and biotech with products in trials",
+        ),
+        Pattern(
             "components",
             "Sum of revenue lines",
             "",  # built from the lines: c1 + c2 + ...
@@ -355,6 +496,22 @@ PATTERNS: dict[str, Pattern] = {
 # ------------------------------------------------------------------ KPI lexicon (generic, label based)
 # kind -> (regex on the KPI's label, money?)  first match wins; order matters
 KPI_KINDS: tuple[tuple[str, str, bool], ...] = (
+    ("combined_ratio", r"\bcombined ratio\b", False),
+    (
+        "same_store",
+        r"same[- ](?:store|property|centre|center|park) (?:cash )?(?:noi|net operating income)",
+        False,
+    ),
+    ("investment_income", r"\bnet investment income\b", True),
+    ("premiums", r"premiums?(?:,)? (?:earned|revenue)|\bearned premiums?\b|premiums earned", True),
+    (
+        "invested_assets",
+        r"total investments\b|^investments$|\binvested assets\b|investments and cash|"
+        r"cash and invest(?:ments|ed assets)",
+        True,
+    ),
+    ("net_flows", r"\bnet (?:client |long[- ]term |new )?(?:in)?flows\b|net new (?:client )?assets", True),
+    ("rate_base", r"\brate base\b(?! growth)", True),
     ("net_new_arr", r"net new (?:total |digital media |)?arr|\bnnarr\b|incremental arr", True),
     ("arr", r"\barr\b|annual(?:ized)? recurring revenue", True),
     (
@@ -385,7 +542,7 @@ KPI_KINDS: tuple[tuple[str, str, bool], ...] = (
     (
         "units",
         r"\bunits?\b|shipments|deliveries|vehicles|\btons?\b|tonnes|barrels|\bboe\b|ounces|\bmwh?\b|\bgwh?\b|"
-        r"passengers|revenue passenger|\brpms?\b|\basms?\b|volumes?\b|orders\b",
+        r"passengers|revenue passenger|\brpms?\b|\basms?\b|volumes?\b|orders\b|\bproduction\b",
         False,
     ),
     ("market", r"market size|\btam\b|addressable market|industry (?:sales|shipments|volume|revenue)", True),
@@ -400,9 +557,37 @@ PATTERN_FOR_KIND = {
     "balance": "balance_yield",
     "gmv": "base_rate",
     "market": "market_share",
+    "premiums": "premiums_float",
+    "net_flows": "aum_flows",
+    "rate_base": "rate_base",
+    "same_store": "property_noi",
 }
+# kinds that are a rate, not a level or a flow: the one place a ratio line feeds a build
+RATE_KINDS = frozenset({"combined_ratio", "same_store"})
+# kinds whose name holds a word that usually marks a ratio ("rate base" is a balance, not a rate)
+NAMED_LIKE_A_RATE = frozenset({"rate_base"})
+# kinds read from the company's own balance sheet when no KPI line carries them
+STATEMENT_KINDS = frozenset({"invested_assets"})
+# builds of the whole company's revenue: never proposed for one segment
+WHOLE_COMPANY = frozenset({"premiums_float"})
+# builds whose drivers are the analyst's to enter: offered as an alternative, never chosen by default
+ENTER_ONLY = frozenset({"production_decline", "marketed_pipeline"})
+# money kinds ($ millions); every other kind is a count
+MONEY_KINDS = frozenset(k for k, _rx, money in KPI_KINDS if money)
 # preference when one segment has several kinds of KPI
-KIND_RANK = ("arr", "subscribers", "stores", "units", "gmv", "balance", "market")
+KIND_RANK = (
+    "premiums",
+    "net_flows",
+    "rate_base",
+    "same_store",
+    "arr",
+    "subscribers",
+    "stores",
+    "units",
+    "gmv",
+    "balance",
+    "market",
+)
 # company-wide KPIs (no segment named) go to the segment these words describe
 KIND_AFFINITY = {
     "arr": r"subscri|recurring|digital|cloud|software|saas",
@@ -489,6 +674,10 @@ def fade(g0: float, n: int, target: float = TERMINAL_GROWTH) -> list[float]:
     return [round(g0 + (target - g0) * (i + 1) / n, 4) for i in range(n)]
 
 
+MEAN_MIN_YEARS = 3  # a "mean" default needs this many reported years
+# held ratios that swing with the cycle like a margin (one light catastrophe year is not the run rate):
+# the default is the 3-year average, as for margins
+AVERAGED = frozenset({"combined_ratio"})
 CASE_MARGIN_SHIFT = {"base": 0.0, "upside": 0.02, "downside": -0.03}
 CASE_SIGN = {"base": 0.0, "upside": 1.0, "downside": -1.0}
 # scenario spread on a growth driver (see spread_of): the company's own volatility or the brokers' range
@@ -690,6 +879,56 @@ def implied_history(pattern: str, tree: dict[str, Any]) -> dict[str, dict[str, f
             vals = _ser(tree, name)
             out[key] = vals
             out[f"{key}_growth"] = _yoy(vals)
+    elif pattern == "premiums_float":
+        prem, inv, nii = (
+            _ser(tree, "premiums"),
+            _ser(tree, "invested_assets"),
+            _ser(tree, "investment_income"),
+        )
+        cr = _ser(tree, "combined_ratio")
+        other = {y: rev[y] - prem[y] - nii[y] for y in rev if y in prem and y in nii}
+        out |= {
+            "premiums": prem,
+            "premium_growth": _yoy(prem),
+            "invested_assets": inv,
+            "investment_yield": _ratio(nii, _avg_series(inv)),
+            "other_revenue": other,
+            "combined_ratio": cr,
+            # the margin the build explains: underwriting result + investment income, over revenue
+            "op_margin": {
+                y: ((1 - cr[y]) * prem[y] + nii[y]) / rev[y]
+                for y in cr
+                if y in prem and y in nii and rev.get(y)
+            },
+        }
+    elif pattern == "aum_flows":
+        bal, flows = _ser(tree, "balance"), _ser(tree, "net_flows")
+        ys = _sorted_years(bal)
+        opening = {b: bal[a] for a, b in zip(ys, ys[1:], strict=False) if bal[a] > 0}
+        out |= {
+            "balance": bal,
+            "net_flow_rate": {y: flows[y] / opening[y] for y in opening if y in flows},
+            # what is left of the change in the balance after flows: markets, currency, deals
+            "market_return": {
+                y: (bal[y] - opening[y] - flows[y]) / opening[y] for y in opening if y in flows
+            },
+            "fee_rate": _ratio(rev, _avg_series(bal)),
+        }
+    elif pattern == "rate_base":
+        rb = _ser(tree, "rate_base")
+        ys = _sorted_years(rb)
+        out |= {
+            "rate_base": rb,
+            "rate_base_additions": {b: rb[b] - rb[a] for a, b in zip(ys, ys[1:], strict=False)},
+            "revenue_yield": _ratio(rev, _avg_series(rb)),
+        }
+    elif pattern == "production_decline":
+        u = _ser(tree, "units")
+        out |= {"units": u, "price": _ratio(rev, u)}
+    elif pattern == "property_noi":
+        out |= {"same_store_growth": _ser(tree, "same_store")}
+    elif pattern == "marketed_pipeline":
+        out |= {"marketed": rev, "marketed_growth": _yoy(rev)}
     for m in MARGIN_NODES:
         if m in (tree.get("series") or {}):
             out[m] = _ser(tree, m)
@@ -737,6 +976,8 @@ def applicable(tree: dict[str, Any]) -> list[str]:
             out.append(pid)
         elif pid in ANCHORABLE and quarter_anchor(tree, pid) is not None:
             out.append(pid)
+    # builds the industry's model guide offers that need no series (the drivers are the analyst's)
+    out += [p for p in tree.get("offer") or [] if p in PATTERNS and p not in out]
     out.append("custom")
     return out
 
@@ -866,6 +1107,16 @@ def _default_path(
     n = len(periods)
     v0 = _f(hist.get(base_fy))
     years = [y for y in _sorted_years(hist) if fy(y) <= base_fy]
+    if spec.default == "enter":
+        return None, "Not reported as a figure: enter your own"
+    if spec.default == "zero":
+        return [0.0] * n, "None assumed: enter your own"
+    if spec.default == "mean":
+        # a rate that swings from year to year (a market return): its average, never one year held
+        if len(years) < MEAN_MIN_YEARS:
+            return None, f"Fewer than {MEAN_MIN_YEARS} reported years to average: enter a value"
+        v = sum(hist[y] for y in years) / len(years)
+        return [round(v, 6)] * n, f"Average of {fy(years[0])}-{fy(years[-1])} ({v:.1%})"
     if spec.default == "growth":
         # a rate node (revenue growth, comps): last value fading to the terminal rate
         g0 = _f(hist.get(base_fy))
@@ -895,7 +1146,7 @@ def _default_path(
             out.append(round(level, 4))
         return out, f"{fy(base_fy)} level growing {g0:.1%} ({said}), fading to {TERMINAL_GROWTH:.0%}"
     # hold: a ratio held at its last (or 3-yr average for margins) level
-    if spec.unit == "pct" and spec.key in MARGIN_NODES and len(years) >= 3:
+    if spec.unit == "pct" and (spec.key in MARGIN_NODES or spec.key in AVERAGED) and len(years) >= 3:
         v = sum(hist[y] for y in years[-3:]) / 3
         method = f"3-yr average ({years[-3]}-{years[-1]})"
     else:
@@ -908,6 +1159,8 @@ def _default_path(
         method += f", less {acquired:,.0f} added by acquisitions"
     if spec.lever and spec.unit == "usd_m":  # a flow lever (net new ARR): the level's growth +/- the spread
         return flow_path([v] * n, level0, case, spread), method
+    if spec.lever and spec.unit == "pct":  # a rate lever held at its level (net flows): +/- the spread
+        return [round(v + case_shift(case, i, n, spread, step), 6) for i in range(n)], method
     return [round(v, 6)] * n, method
 
 
@@ -947,7 +1200,7 @@ def build(
                 )
             )
     for m, _target in MARGIN_NODES.items():
-        if hist.get(m):
+        if hist.get(m) and not any(sp.key == m for sp in specs):
             label = "Gross margin" if m == "gross_margin" else "Operating margin"
             src = ((t.get("series") or {}).get(m) or {}).get("label") or label
             specs.append(_ns(m, f"{label} ({src})" if src != label else label, "pct", default="hold"))
@@ -1046,7 +1299,7 @@ def build(
 
 
 # a flow lever and the level it adds to (net new ARR -> ending ARR)
-LEVEL_OF_FLOW = {"net_new_arr": "arr"}
+LEVEL_OF_FLOW = {"net_new_arr": "arr", "rate_base_additions": "rate_base"}
 
 
 def node_base_of(hist: dict[str, dict[str, float]], key: str | None, base_fy: str) -> float | None:
@@ -1444,6 +1697,49 @@ def mix_margin(
         out[p] = round(num / den + adj, 6)
     label = "gross" if node == "gross_margin" else "operating"
     return driver, out, f"Driver tree: segment {label} margins weighted by segment revenue, {adj_note}"
+
+
+def build_margin(
+    base: dict[str, Any], trees: list[dict[str, Any]], case: str, periods: list[str]
+) -> tuple[dict[str, float], str, str] | None:
+    """(operating margin per year, method, why) from a total-revenue build whose pattern computes the
+    margin itself (premiums and a combined ratio: the underwriting result plus investment income), or None.
+
+    Only for a company that reports no gross profit (the model then runs on the operating margin), with a
+    reported operating or pre-tax income to anchor to: the base-year gap between the reported margin and
+    the build's (interest, corporate costs, items the build does not model) is held constant, as for the
+    segment mix. A year the build cannot compute (no combined ratio entered) gives nothing at all: the
+    margin row is then left as it was."""
+    if _f(base.get("gross_profit")) is not None:
+        return None
+    tree = next((t for t in trees if t.get("target") == TOTAL_TARGET), None)
+    spec = PATTERNS.get(str((tree or {}).get("pattern") or ""))
+    if (
+        tree is None
+        or spec is None
+        or not any(n.key == "op_margin" and n.role == "derived" for n in spec.nodes)
+    ):
+        return None
+    rev0 = _f(base.get("revenue"))
+    reported0 = (
+        _f(base.get("operating_income"))
+        if base.get("operating_income") is not None
+        else _f(base.get("pretax_income"))
+    )
+    m0 = node_base(tree, "op_margin")
+    if not rev0 or reported0 is None or m0 is None:
+        return None
+    r = run(tree, case, periods)
+    got = r.margin.get("op_margin") or {}
+    if not r.complete or any(p not in got for p in periods):
+        return None
+    adj = reported0 / rev0 - m0
+    return (
+        {p: round(got[p] + adj, 6) for p in periods},
+        f"{TREE_METHOD}: {spec.label}",
+        f"{spec.explain} Plus a constant {adj:+.1%} for what the build does not model (base-year gap to "
+        "the reported margin).",
+    )
 
 
 def _rationale(tree: dict[str, Any]) -> str:
@@ -1847,6 +2143,9 @@ def compile_into(payload: dict[str, Any]) -> dict[str, Any]:
         if mix:
             driver, vals_m, method = mix
             put(case, driver, vals_m, method, "Mix of segment margins from the driver trees (Revenue build).")
+        built = None if seg_level else build_margin(base, trees, case, periods)
+        if built:
+            put(case, MARGIN_NODES["op_margin"], built[0], built[1], built[2])
     for i, a in enumerate(assumptions):
         key = (a.get("case", "base"), a["driver"])
         if key in written:

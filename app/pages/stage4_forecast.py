@@ -1278,6 +1278,19 @@ def _stage5_pointer() -> list[Any]:
     ]
 
 
+def notes_view(run_id: str | None, payload: dict[str, Any]) -> Any:
+    """Above the forecast: the industry's model guide (how it is normally modelled, what Stage 3 has of it,
+    which build is in use), then the warnings."""
+    from app.components import model_guide as guide_panel
+
+    try:
+        guide = guide_panel.panel(guide_panel.for_run(run_id, payload))
+    except Exception:  # noqa: BLE001 - the guide is advice: a failure to draw it never hides the forecast
+        guide = None
+    warn = warn_view(payload)
+    return [x for x in (guide, warn) if x is not None] or None
+
+
 def warn_view(payload: dict[str, Any]) -> Any:
     items = [
         *disc.warnings(payload),
@@ -1727,7 +1740,7 @@ def register_callbacks(app) -> None:  # type: ignore[no-untyped-def]
             [no_update if _same_value(v, old) else v for v, old in zip(bx, boxes, strict=True)],
             menu,
             readout(fresh),
-            warn_view(fresh),
+            notes_view(run_id, fresh),
             sent,
         )
 

@@ -136,6 +136,8 @@ class Choice:
     # the industry's rule for the general DCF's terminal value (normalise margins over the cycle), from the
     # industry library; None = the forecast's own terminal year unless its earnings are too thin to value
     terminal_value: dict[str, Any] | None = None
+    # the industry the model guide is shown for ({module, how}): erw.engine.model_guide
+    industry: dict[str, str] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         out = {
@@ -155,6 +157,8 @@ class Choice:
             out["stage"] = self.stage
         if self.terminal_value:
             out["terminal_value"] = self.terminal_value
+        if self.industry:
+            out["industry"] = self.industry
         return out
 
 
@@ -362,7 +366,14 @@ def terminal_rule(f: Facts) -> dict[str, Any] | None:
 
 def choose(f: Facts) -> Choice:
     """The method choice (``_choose``) with the industry's terminal-value rule attached."""
+    from erw.engine import model_guide
+
     c = _choose(f)
+    module, how = model_guide.module_of(
+        {"industry_pack_id": f.pack_id, "industry_sic": f"{f.sic} {f.sic_description}".strip()}
+    )
+    if module:
+        c.industry = {"module": module, "how": how}
     if applies(c.as_dict(), "dcf"):
         c.terminal_value = terminal_rule(f)
         if c.terminal_value:

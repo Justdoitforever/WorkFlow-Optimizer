@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 DATA = Path(__file__).with_name("industry_library.json")
+GUIDES = Path(__file__).with_name("industry_model_guides.json")
 GENERIC_ID = "generic"
 
 
@@ -247,6 +248,31 @@ def driver_ranges(module_id: str | None) -> dict[str, dict[str, Any]]:
     return {}
 
 
+@lru_cache(maxsize=1)
+def _guides() -> dict[str, Any]:
+    data: dict[str, Any] = json.loads(GUIDES.read_text(encoding="utf-8"))
+    return dict(data.get("guides") or {})
+
+
+def model_guide(module_id: str | None) -> dict[str, Any]:
+    """How a module's industry is normally modelled and valued (``industry_model_guides.json``): the
+    build, what it needs, the metrics to watch, the valuation methods and what misleads. A copy, with
+    ``module`` (the id asked for) and ``generic`` (True when the module has no guide of its own: the
+    generic guide comes back, which says that no industry build exists)."""
+    import copy
+
+    own = _guides().get(str(module_id or ""))
+    guide = copy.deepcopy(own if own and module_id != GENERIC_ID else _guides().get(GENERIC_ID) or {})
+    guide["module"] = str(module_id or "")
+    guide["generic"] = not own or module_id == GENERIC_ID
+    return guide
+
+
+def guided_modules() -> list[str]:
+    """Module ids with a model guide of their own."""
+    return [k for k in _guides() if k != GENERIC_ID]
+
+
 def families() -> tuple[dict[str, Any], ...]:
     """The KPI vocabulary's families as stored: {key, label, pattern, industries}."""
     return tuple(_raw().get("families") or ())
@@ -306,9 +332,11 @@ __all__ = [
     "esg_topics",
     "families",
     "forecast_template",
+    "guided_modules",
     "higher_is_worse",
     "labels",
     "module_by_id",
+    "model_guide",
     "module_for_sic",
     "modules",
     "operating_leverage",

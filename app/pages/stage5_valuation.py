@@ -2256,6 +2256,17 @@ def target_panel() -> html.Div:
     )
 
 
+def guide_view(choice: dict[str, Any]) -> Any:
+    """The industry's model guide, valuation part (None when the stored choice names no industry)."""
+    from app.components import model_guide as guide_panel
+    from erw.engine import model_guide as mg
+
+    ind = choice.get("industry") or {}
+    if not ind.get("module"):
+        return None
+    return guide_panel.panel(mg.for_module(str(ind["module"]), str(ind.get("how") or "")), part="valuation")
+
+
 def method_view(choice: dict[str, Any]) -> Any:
     if not choice:
         return html.Small(
@@ -2263,6 +2274,7 @@ def method_view(choice: dict[str, Any]) -> Any:
             className="erw-hint",
         )
     items = [
+        guide_view(choice),
         html.Div(
             [html.Strong(f"{choice.get('label', '')}: "), (choice.get("primary") or {}).get("reason", "")],
         ),

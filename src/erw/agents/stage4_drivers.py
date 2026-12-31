@@ -168,13 +168,48 @@ def _canonical(label: str, fallback: str) -> str:
 
 QUARTER_RE = re.compile(r"^Q([1-4])\s*FY\s?(\d{4}|\d{2})$", re.I)
 # year-end levels take the fiscal Q4 figure as the year's value; flows take the sum of the four quarters
-LEVEL_KINDS = {"arr", "subscribers", "stores", "balance", "market"}
-FLOW_KINDS = {"net_new_arr", "units", "gmv"}
+LEVEL_KINDS = {"arr", "subscribers", "stores", "balance", "market", "invested_assets", "rate_base"}
+FLOW_KINDS = {"net_new_arr", "units", "gmv", "premiums", "investment_income", "net_flows"}
 # a rate about a measure ("Net new ARR growth", "Loan yield", "Churn %") is not the measure: it cannot be
 # a level or flow in a build (it is listed with the KPIs, not used)
 RATIO_LABEL = re.compile(
     r"\bgrowth\b|%|\brates?\b|\bmargins?\b|\bratios?\b|\byields?\b|\bchurn\b|\bper\b", re.I
 )
+
+
+# figures the company files in XBRL for a measure of its industry (Stage 3's gap audit, the Segments & KPIs
+# tab): KPIs like any other, though their key sits under the segments prefix
+FILED_PREFIX = f"{SEGMENT_PREFIX}filed."
+# balance-sheet lines of the company's own statement that are the level of an industry build
+STATEMENT_PREFIX = "co.balance."
+
+
+def _not_a_kpi(key: str) -> bool:
+    """The filing's own segment lines: revenue by segment, not operating measures."""
+    return key.startswith(SEGMENT_PREFIX) and not key.startswith(FILED_PREFIX)
+
+
+def _line_label(key: str, label: str) -> str:
+    """A statement line without a label of its own is named by its concept ('co.balance.us-gaap.investments'
+    -> 'investments'), so the kinds that are balance-sheet levels (an insurer's investments) are found."""
+    return key.rsplit(".", 1)[-1] if label == key and key.startswith(STATEMENT_PREFIX) else label
+
+
+def _rate_values(kind: str, values: dict[str, float], units: set[str]) -> tuple[dict[str, float], str]:
+    """(a rate line's values as fractions, why not) for a build. A combined ratio is unmistakable either
+    way (0.9 or 90); any other rate is used only when its facts say the unit: 2.5 could be 2.5% or 250%,
+    and a guess would put a wrong growth rate in the forecast."""
+    if not values:
+        return {}, ""
+    pct = bool(units & {"%", "percent", "pct"})
+    frac = bool(units & {"pure", "ratio", "fraction"})
+    if kind == "combined_ratio":
+        return {k: (v / 100 if abs(v) > 3 else v) for k, v in values.items()}, ""
+    if pct and not frac:
+        return {k: v / 100 for k, v in values.items()}, ""
+    if frac and not pct:
+        return dict(values), ""
+    return {}, "its unit (per cent or a fraction) is not stated, so it is not used in a build"
 
 
 def _is_ratio(label: str, fact: dict[str, Any] | None = None) -> bool:
@@ -196,7 +231,7 @@ def _quarterly(facts: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         raw = str(f.get("line_item") or "")
         m = QUARTER_RE.match(str(f.get("period") or "").strip())
         v = _millions(f)
-        if not m or v is None or raw.startswith(SEGMENT_PREFIX) or f.get("status", "approved") != "approved":
+        if not m or v is None or _not_a_kpi(raw) or f.get("status", "approved") != "approved":
             continue
         year = int(m.group(2)) + (2000 if len(m.group(2)) == 2 else 0)
         row = out.setdefault(
@@ -238,17 +273,32 @@ def _kpis(
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     quarterly = _quarterly(facts or [])
-    for k in dict.fromkeys([*t.lines, *quarterly]):
-        if k.startswith(SEGMENT_PREFIX):
+    units: dict[str, set[str]] = {}
+    for f in facts or []:
+        units.setdefault(str(f.get("line_item") or ""), set()).add(str(f.get("unit") or "").lower())
+    statement = [k for k in t.stocks if k.startswith(STATEMENT_PREFIX)]
+    for k in dict.fromkeys([*t.lines, *quarterly, *statement]):
+        if _not_a_kpi(k):
             continue
         ln, q = t.lines.get(k) or {}, quarterly.get(k) or {}
-        label = str(ln.get("label") or q.get("label") or k)
+        label = _line_label(k, str(ln.get("label") or q.get("label") or k))
         kind = dt.classify_kpi(label)
+        if k in statement and kind not in dt.STATEMENT_KINDS:
+            continue  # a balance-sheet line is a build's level only for the kinds that say so
         annual = t.flows.get(k) or t.stocks.get(k) or {}
         quarters = dict(q.get("quarters") or {})
         if not kind or not (annual or quarters):
             continue
-        if q.get("ratio") or ln.get("style") == "ratio" or _is_ratio(label):
+        if kind in dt.RATE_KINDS:
+            annual, _why = _rate_values(kind, dict(annual), units.get(k) or set())
+            quarters = {}
+            if not annual:
+                continue
+        elif q.get("ratio") or ln.get("style") == "ratio":
+            continue
+        elif _is_ratio(label) and not (
+            kind in dt.NAMED_LIKE_A_RATE and not (units.get(k) or set()) & {"%", "percent", "pct", "pure"}
+        ):
             continue
         slug = k.split(".")[-1]
         out.append(
@@ -334,7 +384,7 @@ def kpi_inventory(t: HistoryTable, facts: list[dict[str, Any]], used: dict[str, 
     quarterly = _quarterly(facts)
     rows = []
     for k in dict.fromkeys([*t.lines, *quarterly]):
-        if k.startswith(SEGMENT_PREFIX) or "." not in k:  # filing lines and statement items are not KPIs
+        if _not_a_kpi(k) or "." not in k:  # filing lines and statement items are not KPIs
             continue
         ln, q = t.lines.get(k) or {}, quarterly.get(k) or {}
         label = str(ln.get("label") or q.get("label") or k)
@@ -563,6 +613,11 @@ NEED_TEXT = {
     "balance_yield": "average balances (loans, deposits, AUM ...)",
     "base_rate": "volume through the platform (GMV, payment volume, bookings)",
     "components": "the segment's own revenue lines",
+    "premiums_float": "net premiums earned, total investments and net investment income",
+    "aum_flows": "assets under management and net flows",
+    "rate_base": "the rate base",
+    "production_decline": "production volumes",
+    "property_noi": "same-property NOI growth",
 }
 
 
@@ -687,6 +742,12 @@ class DriverTreeAgent:
         except Exception:  # noqa: BLE001
             industry = ""
         kpis = _kpis(t, ctx.run_id, industry, facts)
+        from erw.engine import model_guide as mg
+
+        guide = mg.resolve(effective.get("business") or {}, facts, current)
+        guide_patterns = [str(p) for p in (guide.get("build") or {}).get("patterns") or []]
+        if said := mg.build_note(guide):
+            ctx.notes.append(said)
         hints = _hints(effective)
         street = _street_lines(ctx.run_id, industry)
         gross = base.get("gross_profit") is not None
@@ -794,7 +855,7 @@ class DriverTreeAgent:
                 series[name] = dt.Series(
                     name,
                     k["label"],
-                    "usd_m" if name in ("arr", "net_new_arr", "balance", "gmv", "market") else "count",
+                    "pct" if name in dt.RATE_KINDS else "usd_m" if name in dt.MONEY_KINDS else "count",
                     k["values"],
                     source=k["source"],
                     street_metric=k["street_metric"],
@@ -815,19 +876,31 @@ class DriverTreeAgent:
                 tree["street_range"] = rng
             if is_group:
                 tree["order"] = -1  # the company-wide build first
+            offer = [p for p in guide_patterns if p in dt.ENTER_ONLY and not dt.PATTERNS[p].needs]
+            if offer:
+                tree["offer"] = offer
             options = dt.applicable(tree)
-            # choose: the data-backed operating pattern ranked first, else components, else growth
+            # a build of the whole company's revenue (premiums plus investment income) fits no one segment
+            total = not seg and abs(value - rev0) <= 0.02 * abs(rev0)
+            options = [p for p in options if p not in dt.WHOLE_COMPANY or total]
+            # choose: the data-backed operating pattern ranked first, else components, else growth; the
+            # industry's own build (its model guide) comes before the general ones
             chosen, why = "growth", ""
-            data_patterns = [p for p in options if p not in ("growth", "custom", "components")]
+            data_patterns = [
+                p for p in options if p not in ("growth", "custom", "components") and p not in dt.ENTER_ONLY
+            ]
             ranked = sorted(
                 data_patterns,
-                key=lambda p: min(
-                    (
-                        dt.KIND_RANK.index(k)
-                        for k, v in dt.PATTERN_FOR_KIND.items()
-                        if v == p and k in dt.KIND_RANK
+                key=lambda p: (
+                    guide_patterns.index(p) if p in guide_patterns else 99,
+                    min(
+                        (
+                            dt.KIND_RANK.index(k)
+                            for k, v in dt.PATTERN_FOR_KIND.items()
+                            if v == p and k in dt.KIND_RANK
+                        ),
+                        default=99,
                     ),
-                    default=99,
                 ),
             )
             if ranked:
@@ -980,7 +1053,14 @@ class DriverTreeAgent:
                 )
             for p in options:
                 if p not in (chosen, "growth", "custom") and not any(a["pattern"] == p for a in alternatives):
-                    alternatives.append({"pattern": p, "reason": "The data for it is there too."})
+                    alternatives.append(
+                        {
+                            "pattern": p,
+                            "reason": f"Your inputs: {dt.PATTERNS[p].explain}"
+                            if p in dt.ENTER_ONLY
+                            else "The data for it is there too.",
+                        }
+                    )
             covered = [
                 m
                 for m in [series["revenue"].street_metric, *[s.street_metric for s in series.values()]]

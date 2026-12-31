@@ -1,0 +1,312 @@
+{
+  "_about": "Model guides: how each industry of the industry library (industry_library.json, same module ids) is normally modelled and valued, as data. Read through erw.ingest.industry_library.model_guide and resolved for a run by erw.engine.model_guide. Per module: summary; build (label, patterns = revenue builds of erw.engine.driver_tree in order of preference, lines = the build line by line); needs (what the build reads: kind = the driver-tree series, measure = the library measure key, label, where = where the company publishes it, required = the build cannot start without it); metrics (what to watch and why); valuation (primary, cross = methods of erw.engine.methods the workbench computes; excluded with the reason; reference = methods practitioners also use that the workbench does not compute, said so); misleading (figures that mislead for this industry); limits (what this build does not do). template: the module has a Stage 4 template of its own (banks, software) and the guide describes it. Nothing here names a company. A module without a guide gets the 'generic' one, and the page says no industry build exists.",
+  "guides": {
+    "insurance": {
+      "summary": "A property and casualty insurer is modelled from premiums, the combined ratio and the income on its invested float, and valued on book value against the return it earns on it.",
+      "build": {
+        "label": "Premiums, combined ratio and investment income",
+        "patterns": ["premiums_float"],
+        "lines": [
+          {"line": "Net premiums earned", "how": "last year's premiums x (1 + premium growth): policies in force and rate"},
+          {"line": "Underwriting result", "how": "premiums x (1 - combined ratio); the combined ratio is claims plus expenses as a share of premiums"},
+          {"line": "Net investment income", "how": "average invested assets x the portfolio yield"},
+          {"line": "Operating profit", "how": "underwriting result + investment income, less what the build does not model (held at its base-year share of revenue)"},
+          {"line": "Book value", "how": "opening equity + net income - dividends and buybacks; unrealised bond gains and losses move it outside earnings"}
+        ]
+      },
+      "needs": [
+        {"kind": "premiums", "measure": "kpi.premiums_earned", "label": "Net premiums earned", "where": "Income statement; filed in XBRL, Stage 3 proposes it", "required": true},
+        {"kind": "invested_assets", "measure": "", "label": "Total investments", "where": "Balance sheet", "required": true},
+        {"kind": "investment_income", "measure": "fin.net_investment_income", "label": "Net investment income", "where": "Income statement; filed in XBRL, Stage 3 proposes it", "required": true},
+        {"kind": "combined_ratio", "measure": "kpi.combined_ratio", "label": "Combined ratio", "where": "Earnings release and 10-K MD&A (not an XBRL figure): add it on Stage 3's Segments & KPIs tab or upload the release", "required": false}
+      ],
+      "metrics": [
+        {"measure": "kpi.combined_ratio", "label": "Combined ratio", "why": "Below 100% the insurer earns an underwriting profit before any investment income."},
+        {"measure": "kpi.premiums_written", "label": "Net premiums written growth", "why": "Written premiums lead earned premiums by the policy term."},
+        {"measure": "kpi.catastrophe_losses", "label": "Catastrophe losses", "why": "The main source of year-to-year volatility; analysts look at the ratio with and without them."},
+        {"measure": "fin.book_value_per_share", "label": "Book value per share and ROE", "why": "What the shares are valued on."}
+      ],
+      "valuation": {
+        "primary": "p_b",
+        "cross": ["pe", "residual_income"],
+        "excluded": [
+          {"method": "ev_ebitda", "why": "Policy liabilities and the float are the business, not its financing: enterprise value has no meaning."},
+          {"method": "dcf", "why": "Operating and financing cash flows cannot be separated, so an unlevered DCF does not apply."}
+        ],
+        "reference": [
+          {"label": "Embedded value (life insurers)", "why": "Life and annuity books are valued on the present value of in-force business; the workbench does not compute it."}
+        ],
+        "why": "Insurers trade on book value: the justified P/B is (ROE - g) / (cost of equity - g)."
+      },
+      "misleading": [
+        {"metric": "EV/EBITDA and EV/Sales", "why": "Debt-like liabilities are operating; revenue includes investment gains."},
+        {"metric": "One year's ROE", "why": "A light catastrophe year or a reserve release flatters it: use a through-the-cycle combined ratio."}
+      ],
+      "limits": [
+        "Written for property and casualty insurers. Life insurers, health insurers and insurance brokers are modelled differently; for those the build is a starting point only.",
+        "Reserve development and catastrophe losses are not modelled as lines: they are inside the combined ratio you set."
+      ]
+    },
+    "reits": {
+      "summary": "A REIT is modelled from the income of the properties it owns plus what it buys and builds, measured on FFO and AFFO per share, and valued on P/FFO with net asset value as the cross-check.",
+      "build": {
+        "label": "Same-property growth plus net investment",
+        "patterns": ["property_noi"],
+        "lines": [
+          {"line": "Rental revenue", "how": "last year's revenue x (1 + same-property growth) + net investment x its initial yield"},
+          {"line": "Net operating income", "how": "revenue less property operating costs"},
+          {"line": "FFO", "how": "net income + real-estate depreciation - gains on property sales (NAREIT definition)"},
+          {"line": "AFFO", "how": "FFO less recurring capital spending and straight-line rent"},
+          {"line": "Net asset value", "how": "forward NOI / market cap rate, less net debt"}
+        ]
+      },
+      "needs": [
+        {"kind": "same_store", "measure": "kpi.same_property_noi", "label": "Same-property NOI growth", "where": "Quarterly supplemental and earnings release (not an XBRL figure): add it on Stage 3's Segments & KPIs tab or upload the supplemental", "required": true},
+        {"kind": "", "measure": "kpi.occupancy", "label": "Occupancy", "where": "Quarterly supplemental", "required": false},
+        {"kind": "", "measure": "kpi.ffo_per_share", "label": "FFO / AFFO per share as the company reports it", "where": "Earnings release reconciliation", "required": false}
+      ],
+      "metrics": [
+        {"measure": "kpi.ffo_per_share", "label": "FFO and AFFO per share", "why": "The earnings measure: net income is depressed by depreciation that property values do not follow."},
+        {"measure": "kpi.same_property_noi", "label": "Same-property NOI growth", "why": "Organic growth of the existing portfolio."},
+        {"measure": "kpi.occupancy", "label": "Occupancy", "why": "The rent base."},
+        {"measure": "kpi.leasing_spread", "label": "Leasing spreads", "why": "Where rents reset as leases expire."}
+      ],
+      "valuation": {
+        "primary": "p_ffo",
+        "cross": ["nav", "dcf"],
+        "excluded": [
+          {"method": "pe", "why": "Real-estate depreciation distorts REIT earnings."}
+        ],
+        "reference": [
+          {"label": "P/AFFO and dividend yield", "why": "Common alongside P/FFO; the workbench computes FFO from the forecast but not AFFO."}
+        ],
+        "why": "REITs are valued on funds from operations, with net asset value (NOI at a market cap rate, less net debt) as the anchor."
+      },
+      "misleading": [
+        {"metric": "P/E and net income", "why": "Depreciation is charged on buildings that usually hold or gain value."},
+        {"metric": "EV/EBIT", "why": "For the same reason: EBIT is after real-estate depreciation."}
+      ],
+      "limits": [
+        "FFO is computed as net income plus depreciation less the gains on sale you enter in Stage 5; it is not the company's own reconciliation.",
+        "The cap rate for NAV is your input: the workbench does not look one up."
+      ]
+    },
+    "oil_gas_ep": {
+      "summary": "An oil and gas producer is modelled from production times the realised price, with production set by the decline of existing wells and what new wells add, and valued on mid-cycle EV/EBITDA.",
+      "build": {
+        "label": "Production x realised price",
+        "patterns": ["units_price", "production_decline"],
+        "lines": [
+          {"line": "Production", "how": "last year's volume x (1 - base decline) + volumes from new wells; or, without those two figures, the reported volume growing at its own rate"},
+          {"line": "Realised price", "how": "revenue per unit of production: it follows the commodity price, so set it from your price deck"},
+          {"line": "Revenue", "how": "production x realised price"},
+          {"line": "Cash costs", "how": "lifting, gathering and production taxes per unit"},
+          {"line": "Reserve life", "how": "proved reserves / annual production: the years the forecast volumes can be sustained"}
+        ]
+      },
+      "needs": [
+        {"kind": "units", "measure": "kpi.production", "label": "Production (annual volume)", "where": "10-K Items 1 and 2 and the earnings release (not an XBRL financial figure): add it on Stage 3's Segments & KPIs tab or upload the release", "required": true},
+        {"kind": "", "measure": "kpi.reserves", "label": "Proved reserves", "where": "10-K supplemental oil and gas information", "required": false},
+        {"kind": "", "measure": "kpi.lifting_cost", "label": "Lifting cost per unit", "where": "10-K Item 2 / earnings release", "required": false}
+      ],
+      "metrics": [
+        {"measure": "kpi.production", "label": "Production", "why": "Volume: the half of revenue the company controls."},
+        {"measure": "kpi.realized_price", "label": "Realised price", "why": "The half it does not: the commodity price less differentials and hedges."},
+        {"measure": "kpi.reserves", "label": "Reserve life and replacement", "why": "Whether production can be sustained."},
+        {"measure": "kpi.lifting_cost", "label": "Lifting cost per unit", "why": "The cash margin at any price."}
+      ],
+      "valuation": {
+        "primary": "ev_ebitda",
+        "cross": ["pe", "dcf"],
+        "excluded": [],
+        "reference": [
+          {"label": "NAV of proved reserves (PV-10 at a price deck)", "why": "The standard asset value for a producer; the workbench does not compute it. The 10-K's standardised measure is the filed starting point."},
+          {"label": "EV/EBITDAX and EV per flowing barrel", "why": "Producer-specific multiples the workbench does not compute."}
+        ],
+        "why": "Earnings follow the commodity price, so producers are valued on EV/EBITDA at mid-cycle prices, never on a peak or trough year."
+      },
+      "misleading": [
+        {"metric": "P/E on the latest year", "why": "A price spike or collapse makes one year's earnings unrepresentative."},
+        {"metric": "Revenue growth as a trend", "why": "A price move is a change in level, not a growth rate to extrapolate."}
+      ],
+      "limits": [
+        "The decline rate and new-well volumes are your inputs: filings do not report them as figures. Until you enter them the build uses reported volumes growing at their own rate.",
+        "There is no price deck: the realised price is held at the base year's level until you change it.",
+        "Integrated companies and refiners need a build per segment (upstream, downstream, chemicals)."
+      ]
+    },
+    "utilities": {
+      "summary": "A regulated utility earns an allowed return on its rate base, so it is modelled from rate base growth (the capital plan) and the allowed return, and valued on P/E against that growth.",
+      "build": {
+        "label": "Rate base x allowed return",
+        "patterns": ["rate_base"],
+        "lines": [
+          {"line": "Rate base", "how": "opening rate base + capital spending - depreciation"},
+          {"line": "Regulated revenue", "how": "average rate base x revenue per dollar of rate base (the revenue requirement: return, depreciation, operating cost, fuel passed through)"},
+          {"line": "Earnings power", "how": "rate base x equity share x allowed return on equity; the gap to earned ROE is regulatory lag"},
+          {"line": "Financing", "how": "the capital plan is funded with debt and new equity: check EPS, not only net income"}
+        ]
+      },
+      "needs": [
+        {"kind": "rate_base", "measure": "kpi.rate_base", "label": "Rate base (year end)", "where": "Investor presentation and 10-K business section (not an XBRL figure): add it on Stage 3's Segments & KPIs tab or upload the presentation", "required": true},
+        {"kind": "", "measure": "kpi.allowed_roe", "label": "Allowed return on equity", "where": "Rate case orders, summarised in the 10-K and investor presentation", "required": false},
+        {"kind": "", "measure": "fin.capital_plan", "label": "Capital plan", "where": "Investor presentation; 10-K liquidity section", "required": false}
+      ],
+      "metrics": [
+        {"measure": "kpi.rate_base", "label": "Rate base growth", "why": "The main source of earnings growth."},
+        {"measure": "kpi.allowed_roe", "label": "Allowed and earned ROE", "why": "Regulatory lag shows in the gap."},
+        {"measure": "fin.capital_plan", "label": "Capital plan and how it is funded", "why": "Sets future rate base, and the dilution from new equity."}
+      ],
+      "valuation": {
+        "primary": "pe",
+        "cross": ["ev_ebitda", "dcf"],
+        "excluded": [],
+        "reference": [
+          {"label": "Dividend discount model", "why": "Utilities pay out most of their earnings; the workbench lists the method but does not compute it."},
+          {"label": "Premium to rate base", "why": "Enterprise value against rate base; not computed."}
+        ],
+        "why": "Regulated utilities trade on forward P/E against rate-base growth and the quality of their regulation."
+      },
+      "misleading": [
+        {"metric": "Revenue growth", "why": "Fuel and purchased power are passed through to customers: revenue moves with fuel prices without changing earnings."},
+        {"metric": "Free cash flow", "why": "Negative by design while the rate base grows: the spending earns the allowed return."}
+      ],
+      "limits": [
+        "Rate base is not in XBRL: the build starts only when you add it to Stage 3.",
+        "Rate cases are not modelled one by one, and unregulated businesses (merchant generation, renewables development) need their own build."
+      ]
+    },
+    "pharma_biotech": {
+      "summary": "A drug company is modelled product by product, each with its patent life, plus a pipeline weighted by the probability of approval, and valued on P/E with a DCF that carries the patent cliffs.",
+      "build": {
+        "label": "Marketed products plus risk-weighted pipeline",
+        "patterns": ["components", "marketed_pipeline"],
+        "lines": [
+          {"line": "Marketed products", "how": "each product's sales with its own growth; in the year exclusivity ends, sales fall (small molecules often lose most of their sales within two years, biologics more slowly)"},
+          {"line": "Pipeline", "how": "unrisked sales if approved x probability of approval for the phase the product is in"},
+          {"line": "R&D and SG&A", "how": "set against revenue, not held as a fixed share when a large product goes off patent"}
+        ]
+      },
+      "needs": [
+        {"kind": "components", "measure": "", "label": "Revenue by product", "where": "10-K revenue note; segment and product tables in XBRL where the company files them", "required": false},
+        {"kind": "", "measure": "kpi.pipeline", "label": "Pipeline by phase, and patent expiry by product", "where": "10-K Item 1 (patents and pipeline tables): entered by you, the workbench does not read expiry dates", "required": false}
+      ],
+      "metrics": [
+        {"measure": "", "label": "Sales by key product and their share of revenue", "why": "Concentration: how much revenue sits in products close to losing exclusivity."},
+        {"measure": "kpi.pipeline", "label": "Pipeline milestones", "why": "Trial readouts and approval decisions are the catalysts."},
+        {"measure": "", "label": "R&D as a share of revenue", "why": "The cost of replacing what goes off patent."}
+      ],
+      "valuation": {
+        "primary": "pe",
+        "cross": ["ev_ebitda", "dcf"],
+        "excluded": [],
+        "reference": [
+          {"label": "Risk-adjusted NPV by product (rNPV)", "why": "The standard for a pipeline-heavy company; the workbench does not compute it. The risk-weighted pipeline line in the build carries the same idea into revenue."}
+        ],
+        "why": "Large, profitable drug companies trade on forward P/E; the DCF matters because it shows the patent cliffs a one-year multiple hides."
+      },
+      "misleading": [
+        {"metric": "A multiple of this year's earnings", "why": "It says nothing about sales that disappear when exclusivity ends."},
+        {"metric": "P/E for a company without approved products", "why": "There are no earnings; value is the risk-weighted pipeline and the cash."}
+      ],
+      "limits": [
+        "Patent expiry dates and probabilities of approval are your inputs: nothing is read or assumed.",
+        "Until you enter them, marketed products grow at a fading rate, which overstates a product near its patent expiry."
+      ]
+    },
+    "asset_managers": {
+      "summary": "An asset manager is modelled from assets under management, which move with client flows and markets, times the fee rate, and valued on P/E.",
+      "build": {
+        "label": "AUM roll-forward x fee rate",
+        "patterns": ["aum_flows", "balance_yield"],
+        "lines": [
+          {"line": "Assets under management", "how": "opening AUM x (1 + net flows % + market movement %)"},
+          {"line": "Fee revenue", "how": "average AUM x fee rate (revenue / average AUM), which falls as money moves to cheaper products"},
+          {"line": "Performance fees", "how": "volatile: forecast separately from base fees where they are large"},
+          {"line": "Compensation", "how": "a ratio of revenue"}
+        ]
+      },
+      "needs": [
+        {"kind": "balance", "measure": "kpi.aum", "label": "Assets under management (year end)", "where": "Earnings release and 10-K MD&A (not an XBRL figure): add it on Stage 3's Segments & KPIs tab or upload the release", "required": true},
+        {"kind": "net_flows", "measure": "kpi.net_flows", "label": "Net flows", "where": "Earnings release AUM roll-forward table", "required": true},
+        {"kind": "", "measure": "fin.performance_fees", "label": "Performance fees", "where": "Income statement or revenue note", "required": false}
+      ],
+      "metrics": [
+        {"measure": "kpi.aum", "label": "Assets under management", "why": "The revenue base."},
+        {"measure": "kpi.net_flows", "label": "Net flows (organic growth)", "why": "Growth the manager earns, as opposed to what markets give."},
+        {"measure": "kpi.fee_rate", "label": "Fee rate", "why": "Pricing and mix: the shift to passive lowers it, alternatives raise it."},
+        {"measure": "", "label": "Operating margin and compensation ratio", "why": "Costs are mostly people and flex with revenue."}
+      ],
+      "valuation": {
+        "primary": "pe",
+        "cross": ["p_b"],
+        "excluded": [
+          {"method": "ev_ebitda", "why": "Seed investments and consolidated funds make enterprise value hard to read."},
+          {"method": "dcf", "why": "Revenue follows market levels the forecast cannot know: a DCF adds false precision."}
+        ],
+        "reference": [
+          {"label": "Fee-related earnings multiple (alternatives managers)", "why": "Recurring fees valued apart from carried interest; not computed."},
+          {"label": "Market value as a share of AUM", "why": "A quick cross-check between managers; not computed."}
+        ],
+        "why": "Asset managers are valued on forward P/E: earnings scale with AUM and need little capital."
+      },
+      "misleading": [
+        {"metric": "Revenue growth in a rising market", "why": "Market movement is not organic growth: look at net flows."},
+        {"metric": "Last year's market movement held forward", "why": "The build uses the average of the reported years, and needs at least three."}
+      ],
+      "limits": [
+        "AUM and net flows are not in XBRL: the roll-forward starts only when they are in Stage 3.",
+        "Market movement here is everything that changed AUM other than flows (markets, currency, acquisitions)."
+      ]
+    },
+    "banks": {
+      "template": "bank",
+      "summary": "A bank has its own forecast model here: net interest income from balances and yields, fees by line, the efficiency ratio, credit costs and capital. It is valued on tangible book against ROTCE.",
+      "build": {
+        "label": "Bank model (balances x yields, fees, efficiency, credit, capital)",
+        "patterns": [],
+        "lines": [
+          {"line": "Net interest income", "how": "average earning assets x yield less funding x cost"},
+          {"line": "Fees", "how": "by line, each with its own growth"},
+          {"line": "Costs", "how": "efficiency ratio"},
+          {"line": "Credit", "how": "provisions from net charge-offs and reserve build"},
+          {"line": "Capital", "how": "CET1 from risk-weighted assets, earnings and payouts"}
+        ]
+      },
+      "needs": [],
+      "metrics": [],
+      "valuation": {"primary": "p_tbv", "cross": ["p_b", "residual_income", "pe"], "excluded": [], "reference": [], "why": "Banks trade on tangible book value against the return on it."},
+      "misleading": [{"metric": "EV multiples and unlevered DCF", "why": "Deposits and debt are a bank's raw material, not its financing."}],
+      "limits": []
+    },
+    "software_saas": {
+      "template": "saas",
+      "summary": "A software company has its own forecast model here: revenue from ARR, net retention, billings or remaining performance obligations, costs with operating leverage, and stock-based compensation shown as a cost. The valuation method follows its growth and profitability stage.",
+      "build": {
+        "label": "SaaS model (ARR / retention / billings, operating leverage)",
+        "patterns": [],
+        "lines": [
+          {"line": "Revenue", "how": "from the recurring-revenue measure the company reports"},
+          {"line": "Costs", "how": "each cost line as a share of revenue, falling with scale to a mature level"},
+          {"line": "Cash flow", "how": "deferred revenue and stock-based compensation shown explicitly"}
+        ]
+      },
+      "needs": [],
+      "metrics": [],
+      "valuation": {"primary": "", "cross": [], "excluded": [], "reference": [], "why": "By stage: EV/revenue against growth before profits; EV/FCF, P/E and a DCF once profitable."},
+      "misleading": [{"metric": "P/E before profits, and FCF before stock-based compensation", "why": "Neither shows what shareholders keep."}],
+      "limits": []
+    },
+    "generic": {
+      "summary": "No industry build exists for this company's industry yet: revenue is built from the operating drivers its filings report (units, subscribers, stores, volumes) or, without any, a growth rate; costs are margins on revenue.",
+      "build": {"label": "General build", "patterns": [], "lines": []},
+      "needs": [],
+      "metrics": [],
+      "valuation": {"primary": "", "cross": [], "excluded": [], "reference": [], "why": ""},
+      "misleading": [],
+      "limits": [
+        "This is the general model, not one built for the industry: treat margins, capital spending and the valuation method as a starting point and check them against how the industry is normally modelled."
+      ]
+    }
+  }
+}
