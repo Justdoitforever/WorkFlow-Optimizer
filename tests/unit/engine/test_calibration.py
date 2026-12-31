@@ -377,3 +377,36 @@ def test_no_range_for_a_driver_means_no_hold_and_nothing_invented() -> None:
     assert industry_library.driver_ranges("no_such_module") == {}
     # the general fallback has no industry range: only the company's own history can hold a case
     assert cal.case_range(hist({"FY2024": 0.6, "FY2025": 0.6}), "margin", None) is None
+
+
+def test_general_template_never_applies_a_block_left_from_last_year() -> None:
+    # the first forecast year moved on while the block still holds last year's quarters (a 10-K closed the
+    # year, an earnings update rolled the model): applied, it set the new year to last year's estimate
+    from erw.engine import quarters as qt
+
+    facts = annual() + q3m("revenue", REV_Q)
+    payload, trees = propose(facts)
+    out = accept_all(payload, trees)
+    first = out["schedules"]["base"]["periods"][0]
+    last = f"FY{int(first[2:6]) - 1}"
+
+    def rev(p: dict[str, Any]) -> list[float]:
+        return list(p["statements"]["base"]["income_statement"]["revenue"])
+
+    block = copy.deepcopy(out["schedules"]["current_year"])
+    block["quarters"] = {k: v * 1.5 for k, v in block["quarters"].items()}  # so applying it would show
+    plain = copy.deepcopy(out)
+    del plain["schedules"]["current_year"]
+    plain = fc.recalc(plain)
+    live = copy.deepcopy(out)
+    live["schedules"]["current_year"] = block
+    live = fc.recalc(live)
+    assert rev(live)[1] > rev(plain)[1] * 1.1  # the test has teeth: for its own year the block moves it
+    stale = copy.deepcopy(out)
+    stale["schedules"]["current_year"] = {**block, "fy": last, "period": f"{last}E"}
+    got = fc.recalc(stale)
+    assert "current_year" not in got["schedules"] and "quarters" not in got["schedules"]
+    note = got["schedules"][qt.RETIRED]
+    assert note["fy"] == last and note["first"] == first and "Run the Stage 4 agents again" in note["reason"]
+    assert rev(got) == pytest.approx(rev(plain))
+    assert [a["values"] for a in got["assumptions"]] == [a["values"] for a in plain["assumptions"]]

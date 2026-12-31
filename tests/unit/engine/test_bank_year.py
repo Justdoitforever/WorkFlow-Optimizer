@@ -306,3 +306,35 @@ def test_a_banks_revenue_is_its_two_parts_when_no_total_is_filed() -> None:
         is None
     )
     assert bank_year.LINES["net_interest_income"][1] == quarters.RUN_RATE
+
+
+def test_a_block_for_last_year_is_never_applied_to_the_banks_new_first_year() -> None:
+    # the base year moved on (a 10-K, an earnings update) while the block still holds last year's quarters:
+    # applied, it set the new first forecast year's interest, fees, costs and balances to last year's
+    start = payload(facts())
+    first_year = start["schedules"]["base"]["periods"][0]
+    last = f"FY{int(first_year[2:6]) - 1}"
+    plain = copy.deepcopy(start)
+    del plain["schedules"]["current_year"]
+    plain = fc.recalc(plain)
+    live = fc.recalc(copy.deepcopy(start))
+    # the test has teeth: this block, for its own year, does move the first forecast year
+    assert first(live, "net_interest_income") != pytest.approx(first(plain, "net_interest_income"), rel=1e-3)
+    stale = copy.deepcopy(start)
+    stale["schedules"]["current_year"] = {
+        **stale["schedules"]["current_year"],
+        "fy": last,
+        "period": f"{last}E",
+    }
+    out = fc.recalc(stale)
+    assert "current_year" not in out["schedules"]
+    note = out["schedules"][quarters.RETIRED]
+    assert (
+        note["fy"] == last
+        and note["first"] == first_year
+        and f"not applied to {first_year}" in note["reason"]
+    )
+    for line in ("net_interest_income", "fee_income", "noninterest_expense", "provision", "revenue"):
+        assert first(out, line) == pytest.approx(first(plain, line)), line
+    assert [a["values"] for a in out["assumptions"]] == [a["values"] for a in plain["assumptions"]]
+    assert all(out["model_checks"].values())
