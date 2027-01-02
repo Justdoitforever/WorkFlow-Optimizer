@@ -102,6 +102,7 @@ src/erw/              core package, no UI code
 app/                  Dash UI only: main.py, registry.py, pages/, components/
 tests/                unit tests (pytest)
 docs/stage-contract.md   read this before working on a stage
+docs/target-decoder.md   the Broker targets tab: a price target reverse-engineered
 ```
 
 Personal research for educational purposes only. Not investment advice.

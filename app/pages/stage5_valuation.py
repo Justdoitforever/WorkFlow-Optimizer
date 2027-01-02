@@ -34,6 +34,7 @@ from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html, no_updat
 from app.components import sanity_panel, share_basis_notice, street_chip, terminal_panel, trace_panel
 from app.components import valuation_charts as charts
 from app.components.stage_panel import pid
+from app.pages import broker_targets as targets_page
 from app.services import session_factory, workflow
 from erw.domain.models import StageId
 from erw.domain.stages.stage2_business import has_financials
@@ -1530,6 +1531,7 @@ def broker_targets_view(payload: dict[str, Any]) -> Any:
                         html.Th("Before", className="erw-num"),
                         html.Th("vs this valuation", className="erw-num"),
                         html.Th("Source"),
+                        html.Th(""),
                     ]
                 )
             ),
@@ -1557,6 +1559,12 @@ def broker_targets_view(payload: dict[str, Any]) -> Any:
                                 f"{r.get('doc_title', '')}" + (f", p. {r['page']}" if r.get("page") else ""),
                                 className="erw-muted",
                             ),
+                            # the target taken apart on the Broker targets tab (the run is found there)
+                            html.Td(
+                                targets_page.open_button("", str(r["doc_id"]))
+                                if str(r.get("doc_id") or "").startswith("doc_")
+                                else ""
+                            ),
                         ]
                     )
                     for r in latest
@@ -1570,7 +1578,11 @@ def broker_targets_view(payload: dict[str, Any]) -> Any:
     return html.Div(
         [
             dcc.Graph(figure=fig, config={"displayModeBar": False}),
-            html.Small(f"{src}Targets: your uploaded broker notes.", className="erw-hint d-block mb-1"),
+            html.Small(
+                f"{src}Targets: your uploaded broker notes. Decode target: the arithmetic behind a target "
+                "and the forecast period and growth it needs, beside what today's price needs.",
+                className="erw-hint d-block mb-1",
+            ),
             html.Div(tbl, className="table-responsive"),
         ]
     )

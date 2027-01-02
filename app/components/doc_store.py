@@ -344,11 +344,23 @@ def doc_items(run_id: str | None, stage: Any = 0) -> list[Any]:
                         className="btn btn-link btn-sm py-0",
                         title="Override whether this document's numbers are used for the run's company",
                     ),
+                    *(
+                        [_decode_button(run_id or "", rec["doc_id"])]
+                        if rec.get("doc_type") == "broker_report" and rec.get("ticker")
+                        else []
+                    ),
                     *([html.Div("; ".join(notes), className="erw-hint")] if notes else []),
                 ]
             )
         )
     return items
+
+
+def _decode_button(run_id: str, doc_id: str) -> Any:
+    """Opens the Broker targets tab on this report: its price target reverse-engineered."""
+    from app.pages import broker_targets
+
+    return broker_targets.open_button(run_id, doc_id)
 
 
 def toggle_include(run_id: str, doc_id: str) -> None:

@@ -379,6 +379,14 @@ library: `captive_finance` (`erw.ingest.captive_finance`, `erw.engine.captive`).
   is restated at the base year's shares. Cash is consolidated unless the report tags it by business. The
   arm's depreciation on leased equipment is not taken out of EBITDA.
 
+### Broker targets read backwards (any industry)
+
+The Broker targets tab (`docs/target-decoder.md`) rebuilds a report's stated method and reads the target in
+value drivers and a forecast period. The multiples it recognises are a table in
+`erw.ingest.target_method.METHODS`; add a measure there, not in the logic. The enterprise cash flow reading
+follows Stage 5's method choice: for a bank, insurer or broker it is not run, the page says why, and only the
+analyst's arithmetic (P/E, P/B, P/TBV) is shown. Nothing is specific to a company or a broker.
+
 ### Peer sets
 
 Who is proposed, in order (Stage 2): competitors management names (its filings and calls, and rivals whose

@@ -287,7 +287,7 @@ def _book(values: dict[str, Any]) -> tuple[dict[str, Any], Any]:
 
 
 def test_the_tab_is_registered_and_the_workbook_has_every_sheet() -> None:
-    assert [t.label for t in TABS] == ["Research", "Coverage", "M&A", "Site Lab"]
+    assert [t.label for t in TABS] == ["Research", "Coverage", "M&A", "Broker targets", "Site Lab"]
     assert page.layout() is not None and all(len(o["value"]) >= 4 for o in page.industry_options())
     _res, wb = _book(FULL)
     assert wb.sheetnames == ["Inputs", "Valuation", "DCF", "LBO", "Offer", "Merger", "Grid"]

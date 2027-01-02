@@ -48,6 +48,10 @@ AREAS: list[tuple[str, list[str]]] = [
     (r"stage4|forecast|driver|model3|scenarios|consensus", ["tests/unit/stage4"]),
     (r"stage5|valuation|discount|comps|methods|target|market_data|prices", ["tests/unit/stage5"]),
     (r"stage6|report|exhibit|scorecard|gap_audit", ["tests/unit/stage6", "tests/unit/exhibits"]),
+    (
+        r"target_decoder|target_method|target_xlsx|broker_targets|expectations",
+        ["tests/unit/target_decoder", "tests/unit/engine/test_expectations.py"],
+    ),
     (r"src/erw/engine/", ["tests/unit/engine", "tests/property"]),
     (
         r"src/erw/exhibits/|app/components/(exhibit|charts|valuation_charts)",

@@ -1,7 +1,7 @@
 """A small evaluator for the Excel formulas the model export writes, to check the workbook's numbers
 against the app without Excel or LibreOffice.
 
-Supports: numbers, cell references (``C5``, ``$B$7``, ``IS!C5``, ``'Sheet name'!C5``), + - * / with
+Supports: numbers, cell references (``C5``, ``$B$7``, ``IS!C5``, ``'Sheet name'!C5``), + - * / ^ with
 unary minus, comparison ``>`` / ``<`` / ``>=`` / ``<=`` / ``=`` / ``<>``, parentheses, string literals
 (evaluate to NaN), and MAX, MIN, IF, SUM (of arguments, not ranges), ROUND, ISNUMBER (of one cell) and
 SUMPRODUCT (of two same-sized row ranges). Anything else raises, so the test fails loudly if the export
@@ -21,7 +21,7 @@ TOKEN = re.compile(
     r"|(?P<range>(?:(?:'[^']+'|[A-Za-z_][A-Za-z0-9_]*)!)?\$?[A-Z]{1,3}\$?\d+:\$?[A-Z]{1,3}\$?\d+)"
     r"|(?P<ref>(?:'[^']+'|[A-Za-z_][A-Za-z0-9_]*)!\$?[A-Z]{1,3}\$?\d+|\$?[A-Z]{1,3}\$?\d+)"
     r"|(?P<fn>[A-Z]+)\("
-    r"|(?P<op>>=|<=|<>|[-+*/(),<>=]))"
+    r"|(?P<op>>=|<=|<>|[-+*/^(),<>=]))"
 )
 
 
@@ -104,13 +104,20 @@ class Evaluator:
         return v
 
     def _unary(self) -> float:
+        v = self._signed()
+        if self._peek() == ("op", "^"):  # a power binds tighter than * and /
+            self._take()
+            return float(v ** self._unary())
+        return v
+
+    def _signed(self) -> float:
         t = self._peek()
         if t and t == ("op", "-"):
             self._take()
-            return -self._unary()
+            return -self._signed()
         if t and t == ("op", "+"):
             self._take()
-            return self._unary()
+            return self._signed()
         return self._atom()
 
     def _args(self) -> list[float]:
