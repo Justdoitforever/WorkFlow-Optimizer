@@ -120,7 +120,9 @@ def test_kpi_classification_is_generic():
     assert dt.classify_kpi("Vehicle deliveries") == "units"
     assert dt.classify_kpi("Average loans") == "balance"
     assert dt.classify_kpi("Gross merchandise volume (GMV)") == "gmv"
-    assert dt.classify_kpi("Remaining performance obligations") == ""
+    # a backlog: a build only where the industry's model guide names the order book (capital goods)
+    assert dt.classify_kpi("Remaining performance obligations") == "backlog"
+    assert dt.PATTERN_FOR_KIND["backlog"] in dt.GUIDE_ONLY
     assert dt.classify_text("Units shipped x ASP") == "units_price"
     assert dt.classify_text("Same-store sales") == "stores"
 

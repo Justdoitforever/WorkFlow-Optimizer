@@ -631,9 +631,42 @@ representative, not exhaustive, and belong in the library file, not in code.
 
 ## Industrials & capital goods (`industrials`)
 
-- **What analysts model.** Segment sales as volume, price and currency; orders and backlog as the check on
-  the next year; segment margins. Backlog growth is the leading figure. The app reads backlog but no driver
-  uses it, so the current year's growth fades over the forecast.
+- **What analysts model.** Segment sales as volume, price and currency; orders and backlog for the next
+  year; segment margins; a finance arm apart. The model guide (`industry_model_guides.json`, `industrials`)
+  names the build "Orders and backlog, then the cycle".
+- **Growth is not extrapolated** (`growth_default` in the library, kind `through_cycle`; any module can
+  carry the rule). The default growth path starts from the median of the reported years' growth, kept
+  inside 0% to 6%, fading to 3%. Last year's growth is where the cycle stands: half of its distance from
+  that rate is kept in year 1, a quarter in year 2 (`carry` 0.5). When the first forecast year is set from
+  reported quarters, later years keep the same decaying share of that year's move. Fewer than three
+  reported years of growth: 3% a year, and the method says so. Back-test: `docs/backtest-industrials.md`
+  (revenue error falls in years 2 to 5; year 1 is unchanged where quarters are reported).
+- **Order book** (revenue build `order_book` in `erw.engine.driver_tree`): revenue = (opening backlog +
+  orders) x the share delivered in the year; ending backlog = opening backlog + orders - revenue. Orders
+  are the year's revenue plus the change in backlog. It is offered only where the industry's model guide
+  names it (every company with contracts tags a remaining performance obligation; elsewhere the figure
+  stays a KPI for reference), only with backlog at the base year end and the year before, and only when
+  backlog is at least 25% of the year's revenue (`order_book.min_cover`). When it is not offered, the
+  Stage 4 notes say which of these failed. **It is an alternative in the Revenue build panel, not the
+  default**: in the back-test it did not beat growth at the through-cycle rate. The notes state backlog,
+  its share of revenue and book-to-bill either way. A company with segments keeps its segment builds.
+- **Carried to every later step** (`erw.engine.industrial`; the block is `schedules.base.industrial`, for
+  any industry whose model guide names the order book). Stage 4's base year holds backlog, orders,
+  book-to-bill, the share delivered, backlog against revenue, the share due within twelve months where
+  the annual report tags one, incremental margin by year and restructuring where tagged. Exhibits:
+  "Orders, backlog and book-to-bill" (history, then what our revenue forecast implies at the base year's
+  delivery share) and "Operating margin and incremental margin". Excel: an "Order book" sheet with live
+  formulas, its forecast revenue linked to the income statement sheet. Report: a paragraph in the
+  estimates section, and the finance arm's treatment in the valuation section. What Stage 3 does not hold
+  (orders, restructuring, the due share, backlog itself) is listed in the Stage 4 notes and in the report,
+  never estimated. Price against input cost and dealer inventory are not tagged figures: they are model
+  guide needs the analyst adds as Stage 3 lines, and no exhibit is drawn without them.
+- **Margins stay on the general rule** (cost lines from the latest twelve months and the three-year
+  average). An incremental-margin rule (last year's operating profit plus 30% of the change in revenue)
+  was tested and did not beat it reliably, so it is not a driver.
+- **Which companies.** SIC 351 (engines and turbines) and 3600 (electrical equipment) now map to this
+  module. A truck maker filed under SIC 3711 is in `autos` by its SEC code: pick the industrials pack in
+  Stage 2 to model it as machinery.
 - **Captive finance.** A maker that lends to its customers carries the finance arm's debt. The finance
   arm is read from the annual report's tagged data and valued apart: see "A finance arm beside a product
   business" above. Where the report does not tag the split (the supplemental consolidating data only),
@@ -644,3 +677,55 @@ representative, not exhaustive, and belong in the library file, not in code.
   read from the annual report where it gives one share with one period (`rpo_due_share`, `rpo_due_months`).
 - **Speed.** Wide segment tables made one table pattern backtrack exponentially (over 15 minutes). Every
   pattern in `erw.ingest` and `erw.nlp` is now timed by a test (`tests/unit/perf/test_regex_speed.py`).
+
+### Sub-industries not built yet: what each needs beyond the shared core
+
+Described, not built. Ranked from least to most work. "Core" means what every industrial gets today: the
+cycle rule for growth, orders and backlog where Stage 3 holds a backlog line, the finance-arm split where
+the annual report tags one, and the general model for margins, cash and valuation.
+
+1. **Multi-industry and electrical equipment** (Honeywell, Eaton, Emerson; SIC 3590, 3600, 3724: already in
+   the industrials module). Least work: the core fits, and in the back-test the cycle rule already helps
+   these from the second year on. Missing:
+   - Organic growth by segment (volume, price, currency, acquisitions and disposals). Companies print it in
+     a table in the results discussion, not as tagged data, so it needs a table reader on the 10-K and the
+     earnings release, with "not disclosed" as an outcome.
+   - History restated for portfolio changes. These companies buy, sell and spin off businesses often, and
+     the tagged history mixes perimeters (the back-test read one Emerson year at a fraction of its revenue).
+     Growth rates and margins need the restated comparatives from the latest filing, or the year dropped
+     with a note.
+   - Segment profit on the company's own basis, with its reconciliation to operating income, and
+     amortisation of acquired intangibles shown apart (the existing non-GAAP layer can carry it).
+   - Short-cycle against long-cycle segments: the order book belongs to the long-cycle segments only, so the
+     backlog line has to be matched to a segment, not to the group.
+2. **Building products** (Carrier, Trane, Masco, Owens Corning; SIC 3585 is in the module, 2430, 3290 and
+   3822 are not and fall back to the general model). Medium. Missing:
+   - Demand drivers that are not in any filing: housing starts, repair and remodel spending, non-residential
+     construction. With SEC EDGAR as the only online source these have to be series the analyst enters, with
+     source and date, which Stage 4 then uses; without them the cycle rule is all there is.
+   - Price against input cost (steel, copper, resin, freight) as a margin bridge. Not tagged; needs the
+     analyst's Stage 3 lines or the table reader above.
+   - Residential against commercial and new-build against replacement mix by segment, and seasonality for
+     the year in progress (the second and third quarters carry the year).
+   - The SIC codes above added to the module, after a back-test says the cycle rule helps them.
+3. **Environmental services** (Waste Management, Republic Services; SIC 4953, not in any module today, so
+   they get the general model, which is right for now: they are not cyclical and the cycle rule must not
+   reach them). Medium to large, because it is its own module, not an option of this one:
+   - Revenue from price (core price, yield) and volume by line of business, plus fuel and recycled-commodity
+     surcharges; printed in the earnings release, not tagged.
+   - Landfill accounting: airspace amortisation, closure and post-closure liabilities with their accretion,
+     which belong in the enterprise-value bridge.
+   - Acquisitions as a steady part of growth (the acquired-measures mechanism applies), capital intensity,
+     and valuation on EV/EBITDA and free cash flow yield without a mid-cycle adjustment.
+4. **Aerospace and defence** (Boeing, Lockheed Martin, RTX, General Dynamics; SIC 3721, 3724 and 3760 are in
+   the module, 3730 is not). Most work:
+   - Revenue by programme: deliveries times price for commercial aircraft and engines, flight hours and shop
+     visits for the aftermarket, funded and unfunded backlog and budget authority for defence. The order
+     book build fits best here (backlog is several years of revenue), but it needs the backlog split over
+     more than one year, which the current one-rate build does not have.
+   - Contract accounting: revenue over time, changes in estimated profit on contracts (cumulative catch-up)
+     and forward losses, which move margins in ways no margin rule predicts and must be shown apart.
+   - Pensions: the difference between the accounting cost and the cost recovered under government contracts
+     moves EPS, and the deficit belongs in the bridge.
+   - Working capital driven by contract assets, contract liabilities and customer advances, and a valuation
+     that leans on free cash flow per share as much as on earnings.

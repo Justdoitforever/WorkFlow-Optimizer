@@ -37,10 +37,14 @@ def _f(v: Any) -> float | None:
 
 
 # ------------------------------------------------------------------ 1. calibration: share + glide
-def glide(values: dict[str, float], periods: list[str], delta: float) -> dict[str, float]:
+def glide(
+    values: dict[str, float], periods: list[str], delta: float, carry: float | None = None
+) -> dict[str, float]:
     """``values`` with the years after the first moved by ``delta`` fading in a straight line to nothing by
     the last forecast year (year 2 keeps (n-2)/(n-1) of it). The first year is left as it is: the caller
-    sets it. With one or two forecast years there is nothing to glide over."""
+    sets it. With one or two forecast years there is nothing to glide over. ``carry`` (a cyclical
+    industry's ``growth_default`` rule): each later year keeps that share of the year before's move
+    instead (0.5: a half, a quarter, ...), so a cycle year's growth is not carried as a trend."""
     out = dict(values)
     n = len(periods)
     if n < 3 or abs(delta) < 1e-12:
@@ -48,7 +52,8 @@ def glide(values: dict[str, float], periods: list[str], delta: float) -> dict[st
     for i, p in enumerate(periods[1:], start=1):
         v = _f(out.get(p))
         if v is not None:
-            out[p] = round(v + delta * (n - 1 - i) / (n - 1), 6)
+            keep = carry**i if carry is not None else (n - 1 - i) / (n - 1)
+            out[p] = round(v + delta * keep, 6)
     return out
 
 

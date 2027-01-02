@@ -259,6 +259,51 @@
         "Market movement here is everything that changed AUM other than flows (markets, currency, acquisitions)."
       ]
     },
+    "industrials": {
+      "summary": "A capital-goods company is modelled from orders and backlog in the near term and from the cycle after it, with a finance arm (where it lends to its customers) kept apart, and valued on EV/EBITDA and P/E at mid-cycle earnings.",
+      "build": {
+        "label": "Orders and backlog, then the cycle",
+        "patterns": ["order_book"],
+        "lines": [
+          {"line": "Orders", "how": "reported, or the year's revenue plus the change in backlog; later years grow at the through-cycle rate"},
+          {"line": "Revenue", "how": "(opening backlog + orders) x the share delivered in the year; by segment where the company reports segments"},
+          {"line": "Ending backlog", "how": "opening backlog + orders - revenue; book-to-bill = orders / revenue"},
+          {"line": "Later years", "how": "the median of the reported years' growth, not last year's: a strong or weak year is a step in the level"},
+          {"line": "Margins", "how": "cost lines as shares of revenue from the latest twelve months and the three-year average; incremental margin (change in operating profit / change in revenue) is shown as a check, restructuring apart where it is tagged"},
+          {"line": "Finance arm", "how": "its interest is an operating cost and its debt funds customer loans: interest below operating income and net debt are the rest of the company's"}
+        ]
+      },
+      "needs": [
+        {"kind": "backlog", "measure": "kpi.backlog", "label": "Backlog (remaining performance obligation)", "where": "10-K revenue note (tagged); a company's own order backlog is in the MD&A or the earnings release: add it on Stage 3's Segments & KPIs tab", "required": false},
+        {"kind": "", "measure": "kpi.orders", "label": "Orders", "where": "Earnings release or MD&A where the company reports them (not an XBRL figure)", "required": false},
+        {"kind": "", "measure": "kpi.price_realization", "label": "Price realization", "where": "MD&A sales bridge (volume, price, currency)", "required": false},
+        {"kind": "", "measure": "kpi.dealer_inventory", "label": "Dealer inventory", "where": "Earnings release and call (machinery sold through dealers)", "required": false}
+      ],
+      "metrics": [
+        {"measure": "kpi.book_to_bill", "label": "Book-to-bill and backlog cover", "why": "Orders lead revenue: above 1.0 the backlog builds and next year's revenue is covered."},
+        {"measure": "kpi.organic_sales", "label": "Organic growth (volume, price, currency)", "why": "Separates demand and pricing from deals and exchange rates."},
+        {"measure": "fin.operating_margin", "label": "Segment margin and incremental margin", "why": "Shows operating leverage: how much of each extra dollar of sales reaches profit."},
+        {"measure": "kpi.dealer_inventory", "label": "Dealer inventory", "why": "Sales to dealers run ahead of or behind sales to users; the difference reverses."}
+      ],
+      "valuation": {
+        "primary": "ev_ebitda",
+        "cross": ["pe", "dcf"],
+        "excluded": [],
+        "reference": [{"label": "Sum of the parts", "why": "Multi-industry companies are often valued segment by segment; the workbench values the product business and a finance arm apart, not each segment."}],
+        "why": "Capital-goods companies trade on EV/EBITDA and P/E against where earnings stand in the cycle; a finance arm is valued on book value."
+      },
+      "misleading": [
+        {"metric": "Consolidated net debt and EV/EBITDA", "why": "For a company that lends to its customers, the finance arm's debt funds receivables: the product business is valued without it."},
+        {"metric": "Peak-year P/E", "why": "Low at the top of the cycle and high at the bottom: compare on mid-cycle earnings."},
+        {"metric": "Last year's growth", "why": "Where the cycle stands, not a trend."}
+      ],
+      "limits": [
+        "The tagged remaining performance obligation can leave out contracts of a year or less, so it can be smaller than the company's own order backlog: add the company's figure in Stage 3 to use it.",
+        "Orders are implied from revenue and the change in backlog unless the company's own are added; currency and deals move the implied figure.",
+        "Margins are not built segment by segment and price against input cost is not a driver: both are shown from history where the filings give them.",
+        "A finance arm is read only from tagged data: where the filing gives the split only in untagged consolidating tables, the consolidated treatment stays, with a flag."
+      ]
+    },
     "banks": {
       "template": "bank",
       "summary": "A bank has its own forecast model here: net interest income from balances and yields, fees by line, the efficiency ratio, credit costs and capital. It is valued on tangible book against ROTCE.",

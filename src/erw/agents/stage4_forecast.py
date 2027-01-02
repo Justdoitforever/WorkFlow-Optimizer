@@ -187,6 +187,21 @@ class ForecastAgent:
                 "treatment), which overstates both for a company that lends to its customers."
             )
 
+    @staticmethod
+    def _industrial(ctx: AgentContext, table: HistoryTable, base: dict[str, Any]) -> None:
+        """Orders, backlog and operating leverage (erw.engine.industrial) for a company whose industry's
+        model guide names the order-book build: the block the exhibits, the Excel sheet and the report
+        read. What Stage 3 does not hold is listed in the notes, never estimated."""
+        from erw.engine import industrial
+        from erw.ingest import industry_library
+
+        if not industrial.applies(industry_library.model_guide(_pack_id(ctx))):
+            return
+        block = industrial.block(table, base)
+        base["industrial"] = block
+        if block.get("not_reported"):
+            ctx.notes.append("Orders and backlog: " + "; ".join(block["not_reported"]) + ".")
+
     def _latest(
         self,
         ctx: AgentContext,
@@ -343,6 +358,7 @@ class ForecastAgent:
         if base.get("cost_build_note"):
             ctx.notes.append(str(base["cost_build_note"]))
         self._captive(ctx, table, history, base)
+        self._industrial(ctx, table, base)
         capital = self._template(ctx, table, history, base, rates)
         self._latest(ctx, table, history, base, rates)
         from erw.ingest import industry_library
@@ -350,6 +366,13 @@ class ForecastAgent:
         rule = industry_library.current_year_rule(_pack_id(ctx))
         if rule:
             base["current_year_rule"] = rule  # read when the current year is set from reported quarters
+        grow = industry_library.growth_default(_pack_id(ctx))
+        if grow:
+            base["growth_rule"] = grow  # the default growth path of a cyclical industry (driver_tree)
+            ctx.notes.append(
+                "Growth defaults: " + str(grow.get("why") or "the industry follows a cycle") + ". Later "
+                "years start from the median of the reported years' growth, not from last year's."
+            )
         # growth that includes a deal (erw.ingest.acquisitions): organic growth is the starting point where
         # the filings give it; where they don't, growth stays as reported and the note says a deal is in it
         from erw.engine import history as history_engine

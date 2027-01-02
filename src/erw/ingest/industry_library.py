@@ -129,6 +129,25 @@ def current_year_rule(module_id: str | None) -> dict[str, Any]:
     return {}
 
 
+def growth_default(module_id: str | None) -> dict[str, Any]:
+    """How the default growth path is set for a module whose demand follows a cycle: its
+    ``growth_default`` rule ({kind: "through_cycle", floor, cap, min_years, why}: the median of the
+    reported years' growth, not last year's); {} for every other module (last year's growth fading)."""
+    for m in _raw().get("modules") or []:
+        if module_id and m.get("id") == module_id and isinstance(m.get("growth_default"), dict):
+            return {**m["growth_default"], "module": module_id}
+    return {}
+
+
+def order_book_rule(module_id: str | None) -> dict[str, Any]:
+    """When a module's order-book revenue build may start ({min_cover: backlog / revenue}); {} when the
+    module has no such rule (no minimum)."""
+    for m in _raw().get("modules") or []:
+        if module_id and m.get("id") == module_id and isinstance(m.get("order_book"), dict):
+            return dict(m["order_book"])
+    return {}
+
+
 def peer_groups(module_id: str | None) -> list[dict[str, Any]]:
     """The module's sub-industry peer groups: ``[{id, label, words, tickers}]`` ([] for the generic module
     or an unknown one)."""
@@ -333,6 +352,8 @@ __all__ = [
     "Module",
     "acquired_measures",
     "captive_finance",
+    "growth_default",
+    "order_book_rule",
     "case_shock_measures",
     "case_shocks",
     "esg_material",

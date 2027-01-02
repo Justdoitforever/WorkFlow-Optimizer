@@ -318,6 +318,13 @@ def default_cases(
     g0 = _clip(rates["revenue_growth"]["last"], -0.20, 0.50) if rates.get("revenue_growth") else 0.05
     growth = _growth_path(g0, n)
     seg_g = _segment_growth(base, rates, g0)
+    # a cyclical industry (industry library ``growth_default``): the through-cycle rate, not last year's
+    cycle_rule = base.get("growth_rule")
+    cycle = driver_tree.through_cycle(
+        list((rates.get("revenue_growth") or {}).get("by_year", {}).values()), cycle_rule
+    )
+    if cycle:
+        growth = driver_tree.cycle_path(g0, cycle[0], n, cycle_rule)
     margin_key = "gross_margin" if base.get("gross_profit") is not None else "ebit_margin"
     spread = revenue_spread(rates)
     sv, step = float(spread["value"]), driver_tree.steps_only(base)
@@ -346,6 +353,13 @@ def default_cases(
                     f"Last reported growth {g0:.1%} fading to {TERMINAL_GROWTH:.0%} by {periods[-1]}. "
                     "Replace with guidance and your driver build (units x price, subscribers x ARPU, ...)."
                 )
+                if cycle:
+                    method = f"{cycle[1]}, fading to {TERMINAL_GROWTH:.0%}"
+                    why = (
+                        f"{method}; {driver_tree.cycle_note(cycle_rule, g0)}: "
+                        f"{(cycle_rule or {}).get('why') or 'the industry follows a cycle'}. Replace with "
+                        "guidance, orders and backlog."
+                    )
             elif driver == "buyback_price" and price and (price.get("value") or 0) > 0:
                 p0 = float(price["value"])
                 vals = buyback_prices(p0, [g + s for g, s in zip(growth, g_shift, strict=True)])
@@ -365,6 +379,22 @@ def default_cases(
                     else f"No prior year for this segment: company growth {sg:.1%} fading to "
                     f"{TERMINAL_GROWTH:.0%}"
                 )
+                if cycle:
+                    seg_cycle = driver_tree.through_cycle(
+                        list((hist or {}).get("by_year", {}).values()), cycle_rule
+                    )
+                    own_years = len((hist or {}).get("by_year", {})) >= int(
+                        (cycle_rule or {}).get("min_years", 3)
+                    )
+                    sc = seg_cycle if seg_cycle and own_years else cycle
+                    seg_path = driver_tree.cycle_path(sg, sc[0], n, cycle_rule)
+                    vals = [round(g + s, 4) for g, s in zip(seg_path, g_shift, strict=True)]
+                    method = (
+                        f"{sc[1]}, fading to {TERMINAL_GROWTH:.0%}"
+                        if sc is seg_cycle
+                        else f"Too few reported years for this segment: the company's. {sc[1]}, fading to "
+                        f"{TERMINAL_GROWTH:.0%}"
+                    )
                 why = f"{model3.spec(driver, base).label}: {method}."
             else:
                 v, method = default_value(driver, base, rates)

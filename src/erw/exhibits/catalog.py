@@ -2914,6 +2914,38 @@ def _saas_defs() -> list[ChartDef]:
 
 
 _DEFS += _saas_defs()
+
+
+def _industrial_defs() -> list[ChartDef]:
+    """The orders-and-backlog exhibits (erw.exhibits.industrial): they apply only when Stage 4's base year
+    carries the block (the industry's model guide names the order-book build) and it holds the data."""
+    from erw.exhibits import industrial as ix
+
+    return [
+        ChartDef(
+            "orders_backlog",
+            "Orders, backlog and book-to-bill",
+            "financials",
+            FINANCIALS,
+            "backlog at 3+ year ends in Stage 3 (orders are implied where not reported)",
+            ix._ob_applies,
+            ix._ob_build,
+            order=4,
+        ),
+        ChartDef(
+            "incremental_margin",
+            "Operating margin and incremental margin",
+            "financials",
+            FINANCIALS,
+            "operating income and revenue for 3+ years, with revenue moving 2% or more in two of them",
+            ix._im_applies,
+            ix._im_build,
+            order=5,
+        ),
+    ]
+
+
+_DEFS += _industrial_defs()
 CATALOG: dict[str, ChartDef] = {c.key: c for c in _DEFS}
 
 

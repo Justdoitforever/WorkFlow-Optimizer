@@ -34,6 +34,7 @@ import copy
 import keyword
 import math
 import re
+import statistics
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -283,6 +284,28 @@ PATTERNS: dict[str, Pattern] = {
             needs=("arr",),
             explain="Ending ARR = opening ARR + net new ARR; revenue = average ARR x realization.",
             examples="subscription software (ARR, net new ARR)",
+        ),
+        Pattern(
+            "order_book",
+            "Order book (orders and backlog)",
+            "(prev(backlog) + orders) * conversion",
+            (
+                _ns("orders", "Orders", "usd_m", default="fade", series="orders", lever=True),
+                _ns("conversion", "Revenue / (opening backlog + orders)", "pct", series="conversion"),
+                _ns(
+                    "backlog",
+                    "Ending backlog",
+                    "usd_m",
+                    role="derived",
+                    formula="(prev(backlog) + orders) * (1 - conversion)",
+                    series="backlog",
+                ),
+            ),
+            needs=("backlog",),
+            explain="Revenue = (opening backlog + the year's orders) x the share delivered in the year; "
+            "ending backlog = opening backlog + orders - revenue. Orders are the year's revenue plus the "
+            "change in backlog where the company does not report them.",
+            examples="capital goods: machinery, electrical equipment, aerospace (backlog, book-to-bill)",
         ),
         Pattern(
             "stores",
@@ -548,6 +571,12 @@ KPI_KINDS: tuple[tuple[str, str, bool], ...] = (
         r"assets under (?:management|supervision)|client assets|card (?:loans|balances))\b",
         True,
     ),
+    # orders not yet delivered: the level an order-book build rolls forward (GUIDE_ONLY below)
+    (
+        "backlog",
+        r"\bbacklog\b|remaining performance obligations?|\brpo\b|unfilled orders|\border book\b",
+        True,
+    ),
     (
         "units",
         r"\bunits?\b|shipments|deliveries|vehicles|\btons?\b|tonnes|barrels|\bboe\b|ounces|\bmwh?\b|\bgwh?\b|"
@@ -570,6 +599,7 @@ PATTERN_FOR_KIND = {
     "net_flows": "aum_flows",
     "rate_base": "rate_base",
     "same_store": "property_noi",
+    "backlog": "order_book",
 }
 # kinds that are a rate, not a level or a flow: the one place a ratio line feeds a build
 RATE_KINDS = frozenset({"combined_ratio", "same_store"})
@@ -581,6 +611,14 @@ STATEMENT_KINDS = frozenset({"invested_assets"})
 WHOLE_COMPANY = frozenset({"premiums_float"})
 # builds whose drivers are the analyst's to enter: offered as an alternative, never chosen by default
 ENTER_ONLY = frozenset({"production_decline", "marketed_pipeline"})
+# builds used only where the industry's model guide names them (industry_model_guides.json): every company
+# with contracts reports a remaining performance obligation, and only where orders lead revenue (capital
+# goods) is it how revenue is built. Elsewhere the measure stays a KPI for reference.
+GUIDE_ONLY = frozenset({"order_book"})
+# builds the data supports but that are offered as an alternative, never chosen by default: in the
+# back-test (docs/backtest-industrials.md) the order book, with orders implied from the tagged backlog,
+# did not beat growth at the through-cycle rate
+ALTERNATIVE_ONLY = frozenset({"order_book"})
 # money kinds ($ millions); every other kind is a count
 MONEY_KINDS = frozenset(k for k, _rx, money in KPI_KINDS if money)
 # preference when one segment has several kinds of KPI
@@ -681,6 +719,44 @@ def _clip(v: float, lo: float, hi: float) -> float:
 
 def fade(g0: float, n: int, target: float = TERMINAL_GROWTH) -> list[float]:
     return [round(g0 + (target - g0) * (i + 1) / n, 4) for i in range(n)]
+
+
+def through_cycle(growths: list[float], rule: dict[str, Any] | None) -> tuple[float, str] | None:
+    """(growth a year, how it was set) under an industry's ``growth_default`` rule of kind "through_cycle"
+    (industry library: demand follows a cycle, so last year's growth is where the cycle stands and not a
+    trend): the median of the reported years' growth, kept inside the rule's floor and cap; the long-run
+    rate when fewer than ``min_years`` are reported. None when the rule is absent or of another kind."""
+    if (rule or {}).get("kind") != "through_cycle":
+        return None
+    assert rule is not None
+    lo, hi, need = float(rule.get("floor", 0.0)), float(rule.get("cap", 0.06)), int(rule.get("min_years", 3))
+    if len(growths) < need:
+        g = _clip(TERMINAL_GROWTH, lo, hi)
+        return g, f"{g:.0%} a year (fewer than {need} reported years of growth for a through-cycle rate)"
+    med = statistics.median(growths)
+    g = _clip(med, lo, hi)
+    return g, (
+        f"Through-cycle growth {g:.1%} (median of {len(growths)} reported years {med:.1%}, kept inside "
+        f"{lo:.0%} to {hi:.0%})"
+    )
+
+
+def cycle_path(g_last: float, through: float, n: int, rule: dict[str, Any] | None) -> list[float]:
+    """Growth per forecast year under a through-cycle rule: the through-cycle rate fading to the long-run
+    rate, plus what is left of last year's distance from it (``rule["carry"]`` of it each year: 0.5 keeps
+    a half in year 1 and a quarter in year 2; no carry = none)."""
+    carry = float((rule or {}).get("carry") or 0.0)
+    return [round(g + (g_last - through) * carry ** (i + 1), 4) for i, g in enumerate(fade(through, n))]
+
+
+def cycle_note(rule: dict[str, Any] | None, g_last: float) -> str:
+    carry = float((rule or {}).get("carry") or 0.0)
+    return (
+        f"last year's {g_last:.1%} is where the cycle stands: {carry:.0%} of its distance from that rate "
+        "is kept each year"
+        if carry
+        else f"last year's {g_last:.1%} is where the cycle stands, not a trend"
+    )
 
 
 MEAN_MIN_YEARS = 3  # a "mean" default needs this many reported years
@@ -847,6 +923,50 @@ def _yoy(values: dict[str, float]) -> dict[str, float]:
     return {b: values[b] / values[a] - 1 for a, b in zip(ys, ys[1:], strict=False) if values[a] > 0}
 
 
+def order_book_history(rev: dict[str, float], backlog: dict[str, float]) -> dict[str, dict[str, float]]:
+    """Orders, conversion and book-to-bill implied by revenue and year-end backlog: orders = revenue +
+    change in backlog; conversion = revenue / (opening backlog + orders). A year needs the backlog at both
+    of its ends, so the first backlog year gives none."""
+    ys = _sorted_years(backlog)
+    orders = {
+        b: rev[b] + backlog[b] - backlog[a]
+        for a, b in zip(ys, ys[1:], strict=False)
+        if b in rev and int(fy(b)[2:]) == int(fy(a)[2:]) + 1
+    }
+    return {
+        "backlog": backlog,
+        "orders": orders,
+        "conversion": {y: rev[y] / (rev[y] + backlog[y]) for y in orders if rev[y] + backlog[y] > 0},
+        "book_to_bill": {y: orders[y] / rev[y] for y in orders if rev[y]},
+    }
+
+
+def order_book_gap(tree: dict[str, Any], rule: dict[str, Any] | None) -> str:
+    """Why the order-book build cannot start for this tree ("" when it can): it needs backlog at the base
+    year end and the year before (for the year's orders), and backlog large enough against revenue to say
+    something about next year (``rule["min_cover"]``, industry library)."""
+    base_fy = fy(tree.get("base_label") or "")
+    rev, b = _ser(tree, "revenue"), _ser(tree, "backlog")
+    label = ((tree.get("series") or {}).get("backlog") or {}).get("label") or "Backlog"
+    b0, r0 = _f(b.get(base_fy)), _f(rev.get(base_fy))
+    if b0 is None or not r0:
+        return f"{label} has no {base_fy} figure"
+    h = order_book_history(rev, b)
+    if base_fy not in h["orders"] or base_fy not in h["conversion"]:
+        return (
+            f"{label} is reported at {base_fy} but not a year earlier, so the year's orders (revenue plus "
+            "the change in backlog) cannot be read"
+        )
+    need = float((rule or {}).get("min_cover", 0.0))
+    if b0 / r0 < need:
+        return (
+            f"{label} at {base_fy} is {b0 / r0:.0%} of the year's revenue, under the {need:.0%} at which "
+            "it says something about next year (short-cycle orders, or contracts of a year or less left "
+            "out of the figure)"
+        )
+    return ""
+
+
 def implied_history(pattern: str, tree: dict[str, Any]) -> dict[str, dict[str, float]]:
     """Each node's history from the tree's series; ratio nodes are implied (price = revenue / units)."""
     rev = _ser(tree, "revenue")
@@ -870,6 +990,8 @@ def implied_history(pattern: str, tree: dict[str, Any]) -> dict[str, dict[str, f
             b: arr[b] - arr[a] for a, b in zip(_sorted_years(arr), _sorted_years(arr)[1:], strict=False)
         }
         out |= {"arr": arr, "net_new_arr": {**derived_nn, **nn}, "realization": _ratio(rev, _avg_series(arr))}
+    elif pattern == "order_book":
+        out |= order_book_history(rev, _ser(tree, "backlog"))
     elif pattern == "stores":
         st = _ser(tree, "stores")
         avg = _avg_series(st)
@@ -1108,6 +1230,7 @@ def _default_path(
     level0: float | None = None,
     acquired: float | None = None,
     step: bool = False,
+    rule: dict[str, Any] | None = None,
 ) -> tuple[list[float] | None, str]:
     """(values per forecast year, how they were set) for one input node. ``spread``: the case offset on
     the lever's growth (spread_of); ``level0``: the level a flow lever adds to (opening ARR for net new ARR),
@@ -1132,9 +1255,12 @@ def _default_path(
         if g0 is None:
             return None, "No history: enter a value"
         g0 = _clip(g0, *growth_range)
-        path = fade(g0, n)
+        tc = through_cycle([hist[y] for y in years], rule)
+        path = cycle_path(g0, tc[0], n, rule) if tc else fade(g0, n)
         if spec.lever:
             path = [round(g + case_shift(case, i, n, spread, step), 4) for i, g in enumerate(path)]
+        if tc:
+            return path, f"{tc[1]}, fading to {TERMINAL_GROWTH:.0%}; {cycle_note(rule, g0)}"
         return path, f"Last year {g0:.1%} fading to {TERMINAL_GROWTH:.0%}"
     if v0 is None:
         return None, "No base-year value: enter one"
@@ -1148,6 +1274,19 @@ def _default_path(
             said = f"last year without {acquired:,.0f} acquired; {g:.1%} as reported"
             g = organic
         g0 = _clip(g if g is not None else TERMINAL_GROWTH, -0.3, 0.5)
+        tc = through_cycle(list(_yoy({y: hist[y] for y in years}).values()), rule)
+        if tc:
+            gs = [
+                g + case_shift(case, i, n, spread, step) for i, g in enumerate(cycle_path(g0, tc[0], n, rule))
+            ]
+            out, level = [], v0
+            for g in gs:
+                level *= 1 + g
+                out.append(round(level, 4))
+            return out, (
+                f"{fy(base_fy)} level; {tc[1][0].lower()}{tc[1][1:]}, fading to {TERMINAL_GROWTH:.0%}; "
+                f"{cycle_note(rule, g0)}"
+            )
         gs = [g + case_shift(case, i, n, spread, step) for i, g in enumerate(fade(g0, n))]
         out, level = [], v0
         for g in gs:
@@ -1263,6 +1402,7 @@ def build(
                     level0,
                     deal,
                     step=step,
+                    rule=t.get("growth_rule"),
                 )
                 if vals is not None:
                     node["values"][case] = dict(zip(periods, vals, strict=True))
@@ -2017,6 +2157,7 @@ def compile_into(payload: dict[str, Any]) -> dict[str, Any]:
     base_delta: dict[str, float] = {}
     rule = base.get("current_year_rule") or {}  # industry library: price-set revenue does not trend
     step_only = steps_only(base)
+    carry = _f((base.get("growth_rule") or {}).get("carry"))  # a cyclical industry: the move decays
     for case in sorted(cases, key=lambda c: c != "base"):
         cur = currents.get(case)
         results: dict[str, Result] = {}
@@ -2114,14 +2255,17 @@ def compile_into(payload: dict[str, Any]) -> dict[str, Any]:
                     # recalculation, so it glides every time; a stored row glides once, when it is first
                     # calibrated (after that its later years may be the analyst's, and are left alone).
                     gl = 0.0 if step_only else base_delta.get(d, delta)
-                    later = (
-                        f"Later years keep the build's own path from that level: {rule.get('why')}."
-                        if step_only
-                        else f"Later years glide from that level back to the build's path by {periods[-1]}."
-                    )
+                    if step_only:
+                        later = f"Later years keep the build's own path from that level: {rule.get('why')}."
+                    elif carry:
+                        later = f"Later years keep {carry:.0%} of that move each year (the cycle)."
+                    else:
+                        later = (
+                            f"Later years glide from that level back to the build's path by {periods[-1]}."
+                        )
                     if d in rows:
                         g, method, why = rows[d]
-                        v = calibration.glide(v, periods, gl)
+                        v = calibration.glide(v, periods, gl, carry)
                         rows[d] = (
                             v,
                             f"{method}; {p1} from reported quarters",
@@ -2132,7 +2276,7 @@ def compile_into(payload: dict[str, Any]) -> dict[str, Any]:
                     first_time = not was.startswith((CURRENT_METHOD, CURRENT_RELEASED))
                     if first_time and len(periods) > 2 and abs(gl) > 1e-9:
                         rows[d] = (
-                            calibration.glide(v, periods, gl),
+                            calibration.glide(v, periods, gl, carry),
                             f"{CURRENT_METHOD} ({p1}); later years glide back to the default path by "
                             f"{periods[-1]}",
                             f"{cal_note}. Later years glide from that level back to their default path "

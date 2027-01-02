@@ -668,6 +668,11 @@ def master_model_xlsx(
         model_sheets = ("Inputs", "IS", "BS", "Capital")
         if add_bank_valuation(wb, fc, run.payloads.get(StageId.VALUATION, {})):
             model_sheets = ("Bank valuation", *model_sheets)
+    from erw.export.industrial_sheets import SHEET as ORDER_BOOK
+    from erw.export.industrial_sheets import add_order_book
+
+    if add_order_book(wb, fc):  # orders and backlog, where the base year carries them
+        model_sheets = (*model_sheets, ORDER_BOOK)
     for i, name in enumerate(model_sheets):
         wb.move_sheet(name, offset=wb.sheetnames.index("Valuation") + 1 + i - wb.sheetnames.index(name))
     for sheet in wb.worksheets:

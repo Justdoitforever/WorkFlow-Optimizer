@@ -393,6 +393,8 @@ def kpi_inventory(t: HistoryTable, facts: list[dict[str, Any]], used: dict[str, 
         if not (annual or quarters):
             continue
         kind = dt.classify_kpi(label)
+        if dt.PATTERN_FOR_KIND.get(kind) in dt.GUIDE_ONLY and dt.node_key(label) not in used:
+            kind = ""  # a build of some industries only, and not this run's: a measure for reference
         ratio = bool(q.get("ratio") or ln.get("style") == "ratio" or _is_ratio(label))
         if dt.node_key(label) in used:
             how = used[dt.node_key(label)]
@@ -709,6 +711,8 @@ class DriverTreeAgent:
             pack = str((effective.get(StageId.BUSINESS.key) or {}).get("industry_pack_id") or "")
             rule = industry_library.current_year_rule(pack)
             base = {**base, "current_year_rule": rule} if rule else base
+            grow = industry_library.growth_default(pack)
+            base = {**base, "growth_rule": grow} if grow and not base.get("growth_rule") else base
         if self._bank(base, effective, t):
             ctx.notes.append(
                 "Bank: no segment revenue trees. The bank forecast template is the Stage 2 bank driver tree "
@@ -746,6 +750,17 @@ class DriverTreeAgent:
 
         guide = mg.resolve(effective.get("business") or {}, facts, current)
         guide_patterns = [str(p) for p in (guide.get("build") or {}).get("patterns") or []]
+        # a measure whose build belongs to some industries only (backlog: the order book) drives a build
+        # where the industry's guide names it; elsewhere it stays a KPI for reference
+        kpis = [
+            k
+            for k in kpis
+            if (kind_build := dt.PATTERN_FOR_KIND.get(k["kind"])) not in dt.GUIDE_ONLY
+            or kind_build in guide_patterns
+        ]
+        from erw.ingest import industry_library as library
+
+        book_rule = library.order_book_rule(str(guide.get("module") or ""))
         if said := mg.build_note(guide):
             ctx.notes.append(said)
         hints = _hints(effective)
@@ -880,6 +895,9 @@ class DriverTreeAgent:
             if offer:
                 tree["offer"] = offer
             options = dt.applicable(tree)
+            book_gap = dt.order_book_gap(tree, book_rule) if "order_book" in options else ""
+            if book_gap:
+                options = [p for p in options if p != "order_book"]
             # a build of the whole company's revenue (premiums plus investment income) fits no one segment
             total = not seg and abs(value - rev0) <= 0.02 * abs(rev0)
             options = [p for p in options if p not in dt.WHOLE_COMPANY or total]
@@ -887,7 +905,11 @@ class DriverTreeAgent:
             # industry's own build (its model guide) comes before the general ones
             chosen, why = "growth", ""
             data_patterns = [
-                p for p in options if p not in ("growth", "custom", "components") and p not in dt.ENTER_ONLY
+                p
+                for p in options
+                if p not in ("growth", "custom", "components")
+                and p not in dt.ENTER_ONLY
+                and p not in dt.ALTERNATIVE_ONLY
             ]
             ranked = sorted(
                 data_patterns,
@@ -936,6 +958,28 @@ class DriverTreeAgent:
                     f"The segment reports its revenue in parts ({' + '.join(parts)}) that add up to its "
                     f"{base_fy} revenue, so each part gets its own growth."
                 )
+            if book_gap:
+                ctx.notes.append(f"Order book not offered for {label}: {book_gap}.")
+                if is_group and chosen == "growth":
+                    continue
+            elif "order_book" in options and "backlog" in series:
+                ob = dt.order_book_history(rev, series["backlog"].values)
+                b0 = ob["backlog"].get(base_fy) or 0.0
+                ctx.notes.append(
+                    f"Orders and backlog for {label}: {series['backlog'].label} {b0:,.0f} at {base_fy} "
+                    f"({b0 / value:.0%} of the year's revenue), book-to-bill "
+                    f"{ob['book_to_bill'][base_fy]:.2f} (orders = revenue plus the change in backlog). "
+                    + (
+                        "The order-book build is shown as a check, not used: with segments the build "
+                        "would replace each segment's own."
+                        if is_group
+                        else "The order-book build is offered as an alternative in the Revenue build "
+                        "panel, not the default: in the back-test it did not beat growth at the "
+                        "through-cycle rate."
+                    )
+                )
+                if is_group and chosen == "growth":
+                    continue
             if is_group and chosen == "growth":
                 # a company-wide KPI that cannot anchor a build: no group tree (the members keep theirs)
                 ctx.notes.append(
@@ -980,6 +1024,8 @@ class DriverTreeAgent:
                     )
             if dt.steps_only(base):
                 tree["case_step"] = True
+            if base.get("growth_rule"):
+                tree["growth_rule"] = base["growth_rule"]  # an industry's default growth path (the cycle)
             tree = dt.build(tree, chosen, periods)
             for n in tree["nodes"]:
                 # a driver with no series of its own (net new ARR in an ARR build): brokers' line by its name
@@ -1058,6 +1104,8 @@ class DriverTreeAgent:
                             "pattern": p,
                             "reason": f"Your inputs: {dt.PATTERNS[p].explain}"
                             if p in dt.ENTER_ONLY
+                            else f"Offered, not the default: {dt.PATTERNS[p].explain}"
+                            if p in dt.ALTERNATIVE_ONLY
                             else "The data for it is there too.",
                         }
                     )
