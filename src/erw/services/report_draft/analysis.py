@@ -76,6 +76,8 @@ class Fin:
     # FCF less SBC, Rule of 40 ... only what the company reports or the model calculates ({} otherwise)
     saas: dict[str, list[float | None]] = field(default_factory=dict)
     saas_info: dict[str, Any] = field(default_factory=dict)  # mode label, not reported items
+    # the retail template's lines (erw.engine.retail_model), base case, base year first
+    retail: dict[str, list[float | None]] = field(default_factory=dict)
 
     @property
     def is_bank(self) -> bool:
@@ -214,6 +216,7 @@ def fin(src: Sources) -> Fin:
         bank=_bank_lines(d.statement("base")),
         saas=_saas_lines(d.statement("base")),
         saas_info=_saas_info(d.statement("base")),
+        retail=_retail_lines(d.statement("base")),
     )
 
 
@@ -307,6 +310,12 @@ def _saas_lines(st: dict[str, Any]) -> dict[str, list[float | None]]:
         if isinstance(vals, list) and any(isinstance(v, (int, float)) for v in vals):
             out[key] = [_num(v) for v in vals[: len(periods)]]
     return out
+
+
+def _retail_lines(st: dict[str, Any]) -> dict[str, list[float | None]]:
+    from erw.services.report_draft import retail  # late: it reads this module's formats
+
+    return retail.lines(st)
 
 
 def _saas_info(st: dict[str, Any]) -> dict[str, Any]:

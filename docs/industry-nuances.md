@@ -606,6 +606,26 @@ representative, not exhaustive, and belong in the library file, not in code.
 - **Fiscal quarters are not three months.** Some retailers report 12, 12, 12 and 16 or 17 weeks. Periods
   keep the real dates.
 - **Store counts stated "currently"** are as of the release date, not the quarter end: not read.
+- **The store figures of Stage 3** (`store_data`, read by `erw.services.store_history` from the last four annual
+  reports and five year-end releases; the wordings are in the library's `store_tables`): comparable sales, traffic,
+  ticket, stores, selling space, segment sales, membership, credit and other income, the 53rd week's sales. Whole
+  fiscal years only. Quarters, outlooks, two-year stacks and "open-only" comparisons are not the year's figure.
+  Two figures for one year leave both out.
+- **An average ticket in dollars is not its growth.** "$58.96" was read as 58.96%; a row printed in dollars is
+  no longer read for a measure that is a percentage.
+- **The 53rd week.** Years close on a weekday ("the Saturday nearest January 31"), so every fifth or sixth one is
+  long. The rule is inferred from the reported year ends (`erw.engine.fiscal_calendar`) and never guessed: growth is
+  on 52-week years, and the extra week has its own line. A calendar year end has no long year.
+- **The retail template is used on request**, for no store format by default: the back-test on ten retailers did not
+  favour it for any format (`retail-model.md`). "use the retail template" under Add inputs in Stage 4 turns it on,
+  "use the general model" turns it off. The library's `formats` can switch a format on when the evidence is there.
+- **Warehouse clubs say "comparable club sales"** or "comparable net merchandise sales". The merchandise-only,
+  gasoline and constant-currency figures beside them are not the company's figure.
+- **No comparable sales in years of closed stores.** Several retailers gave none, or an "open-only" figure, for
+  fiscal 2020 and 2021. Those years are empty, not estimated.
+- **Leases: one basis.** Rent is an operating cost inside EBITDA, so operating lease liabilities are not in debt or
+  enterprise value. Leverage with leases is shown beside it as a memo.
+- **Not split:** markdowns, shrink and freight. Filings describe their effect on gross margin in words.
 
 ## Airlines (`airlines`)
 

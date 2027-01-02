@@ -562,6 +562,22 @@ def _saas_rows(d: ReportData, nh: int, nf: int, div: float, unit: str) -> list[t
     return out
 
 
+def _retail_rows(d: ReportData, hist_idx: list[int], nf: int) -> list[tuple[str, list[str]]]:
+    """A retailer's comparable sales and store count: reported years (Stage 3), then the retail template's."""
+    from erw.exhibits import retail as rx
+
+    out: list[tuple[str, list[str]]] = []
+    for label, key in (("Comparable sales", "comp"), ("Stores", "stores")):
+        x, y, n = rx.series(d, key)
+        got = dict(zip(x[:n], y[:n], strict=True))
+        cells: list[float | None] = [got.get(d.hist_labels[i]) for i in hist_idx]
+        cells += [*y[n : n + nf], *[None] * max(nf - len(y[n:]), 0)]
+        if sum(v is not None for v in cells) >= 2:
+            fmt = ".1%" if key == "comp" else ",.0f"
+            out.append((label, [format(v, fmt) if v is not None else "-" for v in cells]))
+    return out
+
+
 def _kfin_applies(d: ReportData) -> str | None:
     return "reported revenue (and forecast when approved)" if d.has("revenue", 2) else None
 
@@ -618,6 +634,7 @@ def _kfin_build(d: ReportData, o: dict[str, Any]) -> Built:
         fcf = fcf_h + (fcf_f or [None] * (len(labels) - nh))
         rows.append((f"Free cash flow ({unit})", [f"{v / div:,.1f}" if v is not None else "-" for v in fcf]))
         rows += _saas_rows(d, nh, len(labels) - nh, div, unit)
+        rows += _retail_rows(d, hist_idx, len(labels) - nh)
     table = [["", *labels], *[[n, *cells] for n, cells in rows]]
     text = f"Key financials, {labels[0]}-{labels[-1]}"
     if growth and growth[nh - 1] is not None:
@@ -2946,6 +2963,15 @@ def _industrial_defs() -> list[ChartDef]:
 
 
 _DEFS += _industrial_defs()
+
+
+def _retail_defs() -> list[ChartDef]:
+    from erw.exhibits import retail as rx
+
+    return rx.defs()
+
+
+_DEFS += _retail_defs()
 CATALOG: dict[str, ChartDef] = {c.key: c for c in _DEFS}
 
 

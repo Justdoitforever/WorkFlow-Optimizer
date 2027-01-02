@@ -221,6 +221,287 @@
       "esg_material": [{"topic": "supply_chain_standards", "why": "sourcing standards and forced-labor rules affect product supply"}, {"topic": "data_privacy_security", "why": "retailers hold card and customer data"}, {"topic": "human_capital", "why": "wages, turnover and labor relations drive store costs"}, {"topic": "energy_management", "why": "store and distribution energy is an operating cost"}, {"topic": "product_footprint", "why": "packaging and product waste face new rules"}],
       "sic": ["52", "53", "54", "55", "56", "57", "58", "59", "5311", "5331", "5399", "5411", "5912", "5940", "5961", "5651", "5700", "5200"],
       "segment_words": ["stores", "store", "retail", "warehouses", "warehouse clubs", "e-commerce", "merchandise", "grocery", "restaurants", "membership", "online stores", "physical stores", "apparel", "home improvement"],
+      "forecast_template": "retail",
+      "store_model": {
+        "about": "Constants of the retail forecast template (erw.engine.retail_model). Assumptions, not reported figures: each is shown as one and can be changed per run.",
+        "comp_persistence": 0.5,
+        "comp_persistence_why": "share of the distance to the long-run rate that is left after a year: strong and weak comparable-sales years fade fast",
+        "comp_long_run": 0.025,
+        "comp_long_run_why": "used when the company has no record of its own: about consumer price inflation plus a little volume; otherwise the median of its own last five years, inside comp_long_run_range",
+        "fixed_cost_share": 0.35,
+        "fixed_cost_why": "rent, depreciation, salaried staff and store systems are roughly a third of a retailer's operating cost",
+        "leverage_point": 0.03,
+        "leverage_why": "wages and other store costs rise about 3% a year, so comparable sales below that raise the cost ratio",
+        "productivity": 0.8,
+        "min_unit_growth": 0.01,
+        "min_comp_share": 0.6,
+        "other_income_max": 0.15,
+        "margin_spread_min": 0.004,
+        "margin_spread_max": 0.03,
+        "comp_long_run_range": [
+          0.01,
+          0.05
+        ],
+        "margin_persistence": 0.7,
+        "margin_persistence_why": "share of the distance between the latest gross margin and cost ratio and their five-year medians that is left after a year",
+        "formats": [
+          {
+            "id": "warehouse_club",
+            "label": "Warehouse club",
+            "membership": true,
+            "template": false,
+            "why": "in the back-test (docs/retail-model.md) the template's forecast was closer for one warehouse club, further off for another and no better for a third"
+          },
+          {
+            "id": "home_improvement",
+            "label": "Home improvement",
+            "sic": [
+              "5200",
+              "5211"
+            ],
+            "template": false,
+            "why": "in the back-test (docs/retail-model.md) the template's profit forecast was closer for one company of this format and further off for the other"
+          },
+          {
+            "id": "small_box",
+            "label": "Small-box discount stores (dollar stores)",
+            "sales_per_store_max": 4.0,
+            "template": false,
+            "why": "in the back-test (docs/retail-model.md) the general model's profit forecast was closer for this format"
+          },
+          {
+            "id": "big_box",
+            "label": "Big-box stores (mass merchants, supercentres)",
+            "sales_per_store_min": 25.0,
+            "template": false,
+            "why": "the back-test (docs/retail-model.md) did not show a better forecast than the general model for this format: margins were closer for one company, revenue was not"
+          },
+          {
+            "id": "mid_box",
+            "label": "Mid-size stores (off-price, department, specialty, grocery)",
+            "sales_per_store_min": 4.0,
+            "sales_per_store_max": 25.0,
+            "template": false,
+            "why": "the back-test (docs/retail-model.md) did not show a better forecast than the general model for this format"
+          }
+        ]
+      },
+      "store_tables": {
+        "about": "Operating tables of a company that sells through stores (erw.ingest.store_data): which printed rows, column heads and sentences are which measure, for whole fiscal years. Patterns match a row label with its footnote marks removed, upper or lower case. Add wording here, not code.",
+        "rows": [
+          {
+            "key": "comp",
+            "unit": "pct",
+            "pattern": "^(?:(?:total )?(?:company )?(?:calendar )?(?:comparable|same|comp)[- ](?:store )?sales(?: change| growth| increase| \\(decrease\\)| increase \\(decrease\\)| \\(% change\\))*|(?:change in )?comparable (?:store )?sales|comparable (?:club|warehouse) sales|(?:consolidated|total) comparable net merchandise sales(?: increase)?)$"
+          },
+          {
+            "key": "comp_us",
+            "unit": "pct",
+            "pattern": "^total u\\.?s\\.? calendar comparable sales(?: increase| change)?$"
+          },
+          {
+            "key": "traffic",
+            "unit": "pct",
+            "pattern": "^(?:number of transactions|(?:comparable )?(?:customer )?(?:transactions|traffic))(?: \\(traffic\\)| \\(% change\\)| change)*$"
+          },
+          {
+            "key": "ticket",
+            "unit": "pct",
+            "pattern": "^(?:comparable )?average (?:transaction amount|transaction|ticket)(?: \\(% change\\)| change)*$"
+          },
+          {
+            "key": "comp_stores_only",
+            "unit": "pct",
+            "pattern": "^stores originated comparable sales(?: change)?$"
+          },
+          {
+            "key": "comp_digital",
+            "unit": "pct",
+            "pattern": "^digitally originated comparable sales(?: change)?$"
+          },
+          {
+            "key": "digital_share",
+            "unit": "pct",
+            "pattern": "^digitally originated$"
+          },
+          {
+            "key": "stores_begin",
+            "unit": "count",
+            "pattern": "^(?:beginning (?:store|unit|warehouse) count|(?:stores|warehouses) (?:open )?(?:at|in operation,?) beginning of (?:year|period)|beginning of (?:year|period))$"
+          },
+          {
+            "key": "opened",
+            "unit": "count",
+            "pattern": "^(?:new )?(?:store |warehouse )?(?:openings|opened)$"
+          },
+          {
+            "key": "closed",
+            "unit": "count",
+            "pattern": "^(?:net )?(?:store |warehouse )?(?:closings|closed|closures)(?: due to relocations?)?$"
+          },
+          {
+            "key": "stores",
+            "unit": "count",
+            "pattern": "^(?:ending (?:store|unit|warehouse) count|(?:retail )?unit counts at period end|(?:stores|warehouses) (?:open )?(?:at|in operation,?) end of (?:year|period)|(?:total )?(?:warehouse )?clubs at (?:end of period|period end)|end of (?:year|period)|number of stores)$"
+          },
+          {
+            "key": "sqft",
+            "unit": "sqft",
+            "pattern": "^(?:retail square feet at period end|total selling square footage(?: \\(000'?s\\))?|selling square feet.*|warehouse club sales floor square feet at period end)$"
+          },
+          {
+            "key": "sales_per_sqft",
+            "unit": "usd",
+            "pattern": "^sales per (?:retail )?(?:selling )?square foot$"
+          },
+          {
+            "key": "seg_sales",
+            "unit": "usd_m",
+            "pattern": "^net sales$"
+          },
+          {
+            "key": "seg_op_income",
+            "unit": "usd_m",
+            "pattern": "^(?:operating income|segment (?:profit|operating income))$"
+          },
+          {
+            "key": "membership",
+            "unit": "usd_m",
+            "pattern": "^membership fees?(?: income| revenue)?$"
+          },
+          {
+            "key": "credit",
+            "unit": "usd_m",
+            "pattern": "^(?:credit card (?:profit sharing|revenues?)|credit card revenues?, net)$"
+          },
+          {
+            "key": "advertising",
+            "unit": "usd_m",
+            "pattern": "^advertising(?: revenues?)?$"
+          },
+          {
+            "key": "other_income",
+            "unit": "usd_m",
+            "pattern": "^(?:membership and other income|credit card and other revenues?|other revenues?)$"
+          }
+        ],
+        "groups": [
+          {
+            "key": "stores",
+            "unit": "count",
+            "pattern": "^(?:number of stores|store locations\\d?(?: FY ?\\d{2,4})?)$"
+          },
+          {
+            "key": "sqft",
+            "unit": "sqft",
+            "pattern": "^retail square feet$"
+          },
+          {
+            "key": "sqft_gross",
+            "unit": "sqft",
+            "pattern": "^gross square feet"
+          }
+        ],
+        "sections": [
+          {
+            "key": "comp",
+            "unit": "pct",
+            "pattern": "^(?:changes|increases) in comparable sales$"
+          },
+          {
+            "key": "comp_core",
+            "unit": "pct",
+            "pattern": "^(?:changes|increases) in comparable sales excluding"
+          },
+          {
+            "key": "stores",
+            "unit": "count",
+            "pattern": "^(?:stores|warehouses) in operation(?: at end of (?:period|year))?$"
+          },
+          {
+            "key": "sqft",
+            "unit": "sqft",
+            "pattern": "^selling square footage at end of (?:period|year)"
+          }
+        ],
+        "sentences": [
+          {
+            "key": "extra_week_sales",
+            "unit": "usd_m",
+            "pattern": "(?:extra|53rd|additional|fifty-third) week\\b[^.;$]{0,120}\\$(?P<v>[\\d,]+(?:\\.\\d+)?) ?(?P<u>million|billion)[^.;]{0,40}\\bsales\\b|\\bsales\\b[^.;$]{0,40}(?:extra|53rd|additional|fifty-third) week\\b[^.;$]{0,60}(?:was|were|of|approximately|by)\\s\\$(?P<v2>[\\d,]+(?:\\.\\d+)?) ?(?P<u2>million|billion)|(?:extra|53rd|additional|fifty-third) week\\b[^.;$]{0,80}\\bsales\\b[^.;$]{0,60}\\$(?P<v3>[\\d,]+(?:\\.\\d+)?) ?(?P<u3>million|billion)"
+          },
+          {
+            "key": "comp",
+            "unit": "pct",
+            "pattern": "^(?!.*\\b(?:quarter|13|14|three[- ]month|thirteen|expect|guidance|outlook)\\b)(?:[-–•● ]*(?:(?:total |consolidated |overall )?(?:company )?))?(?:same-store|comp(?:arable)?(?:[- ]store)?) sales(?: for the company)? (?:increased|rose|grew|were up|(?P<down>decreased|declined|fell|were down))(?: by)? (?P<v>\\d+(?:\\.\\d+)?)(?: ?%| percent) (?:for|in) (?:the full |full |the )?(?:fiscal(?: year)?|year) ?(?P<y>20\\d\\d)?"
+          },
+          {
+            "key": "comp",
+            "unit": "pct",
+            "pattern": "^(?!.*\\b(?:quarter|13|14|three[- ]month|thirteen|expect|guidance|outlook)\\b).{0,200}\\bnet sales (?:increase|decrease) in (?P<y>20\\d\\d) was\\b.{0,120}?\\b(?:increase|(?P<down>decrease)) in same-store sales of (?P<v>\\d+(?:\\.\\d+)?)(?: ?%| percent)"
+          },
+          {
+            "key": "comp",
+            "unit": "pct",
+            "pattern": "^(?!.*\\b(?:quarter|13|14|three[- ]month|thirteen|expect|guidance|outlook|open-only|two-year|stack)\\b)(?:same-store|(?:consolidated |total company )?comp(?:arable)?(?:[- ]store)?) sales (?:increased|rose|grew|(?P<down>decreased|declined|fell)) (?P<v>\\d+(?:\\.\\d+)?)(?: ?%| percent) (?:compared (?:to|with)|over|from) (?:the )?(?:fiscal(?: year)?|year)? ?(?P<prev>20\\d\\d)\\b"
+          },
+          {
+            "key": "comp",
+            "unit": "pct",
+            "pattern": "^(?!.*\\b(?:quarter|13|14|three[- ]month|thirteen|expect|guidance|outlook|open-only|two-year|stack)\\b)(?:consolidated )?(?:same-store|comp(?:arable)?(?:[- ]store)?) sales for (?:the full )?fiscal(?: year)? (?P<y>20\\d\\d) (?:increased|rose|grew|(?P<down>decreased|declined|fell)) (?P<v>\\d+(?:\\.\\d+)?)(?: ?%| percent)"
+          },
+          {
+            "key": "stores",
+            "unit": "count",
+            "pattern": "^as of the end of fiscal (?P<y>20\\d\\d), we (?:operated|had) (?P<v>\\d[\\d,]*) stores\\b"
+          },
+          {
+            "key": "stores",
+            "unit": "count",
+            "pattern": "\\boperated (?P<v>\\d[\\d,]*)(?:, \\d[\\d,]*)*(?:,? and \\d[\\d,]*)? (?:membership )?(?:stores|warehouses|clubs) (?:worldwide|in total|in operation) (?:at|as of)\\b"
+          },
+          {
+            "key": "sqft",
+            "unit": "sqft",
+            "pattern": "\\b(?:stores|warehouses|clubs) (?:contained|had|totaled) (?:about |approximately )?(?P<v>\\d[\\d,]*(?:\\.\\d+)?) (?P<u>million) square feet of (?:operating floor|selling|retail) space"
+          },
+          {
+            "key": "traffic",
+            "unit": "pct",
+            "pattern": "^(?!.*\\b(?:quarter|13|14|three[- ]month|thirteen|expect|guidance|outlook)\\b).*\\bcomparable sales\\b[^.;]{0,80}\\bincreases? of (?:(?:about |approximately )?\\d+(?:\\.\\d+)?(?: ?%| percent) in (?:average (?:ticket|transaction(?: amount)?|basket)) and )?(?:about |approximately )?(?P<v>\\d+(?:\\.\\d+)?)(?: ?%| percent) in (?:shopping frequency|(?:customer |comparable )?traffic|(?:comparable )?transactions)\\b"
+          },
+          {
+            "key": "ticket",
+            "unit": "pct",
+            "pattern": "^(?!.*\\b(?:quarter|13|14|three[- ]month|thirteen|expect|guidance|outlook)\\b).*\\bcomparable sales\\b[^.;]{0,80}\\bincreases? of (?:(?:about |approximately )?\\d+(?:\\.\\d+)?(?: ?%| percent) in (?:shopping frequency|(?:customer |comparable )?traffic|(?:comparable )?transactions) and )?(?:about |approximately )?(?P<v>\\d+(?:\\.\\d+)?)(?: ?%| percent) in (?:average (?:ticket|transaction(?: amount)?|basket))\\b"
+          }
+        ],
+        "capex": [
+          {
+            "key": "capex_new",
+            "unit": "usd_m",
+            "pattern": "^new stores\\b|^new (?:store )?openings"
+          },
+          {
+            "key": "capex_remodel",
+            "unit": "usd_m",
+            "pattern": "remodel|renovation|^improvements to existing|^existing store"
+          },
+          {
+            "key": "capex_tech",
+            "unit": "usd_m",
+            "pattern": "technology|information systems|supply chain|distribution|^office"
+          },
+          {
+            "key": "capex_other",
+            "unit": "usd_m",
+            "pattern": "international$|^other$|^all other"
+          }
+        ],
+        "capex_total": "^(?:total )?capital expenditures$|^capital expenditures, total$",
+        "segment_title": "^(?P<name>[A-Z][\\w.'’& -]{1,40}?) Segment$",
+        "not_segment": "consolidated|results|selected|financial|overview|summary|sales|table|total|company|operations|income|statement|year|quarter|fiscal|highlights|analysis|segment"
+      },
       "measures": [
         {"key": "kpi.comparable_sales", "label": "Comparable sales", "wordings": ["comparable sales", "comparable store sales", "comps", "comp sales", "same-store sales", "same store sales", "sss", "comparable sales growth", "comp growth", "comparable sales ex gas", "comparable sales ex gas and fx", "core comparable sales", "adjusted comparable sales"], "unit": "pct", "kind": "rate"},
         {"key": "kpi.store_count", "label": "Store count", "wordings": ["stores", "store count", "warehouses", "warehouse count", "number of stores", "number of warehouses", "locations", "clubs", "restaurants", "units", "ending stores", "total warehouses", "total stores"], "unit": "count", "kind": "stock"},

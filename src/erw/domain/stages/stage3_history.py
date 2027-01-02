@@ -73,6 +73,10 @@ class HistoryView(BaseModel):
     # {"splits": [...], "unclear": [...], "restated": n, "undated": [...]}. Every share and per-share fact
     # filed before a split is restated to today's basis when the stage is saved (HistoryStage.prepare).
     share_basis: dict[str, Any] = Field(default_factory=dict)
+    # a retailer's operating figures read from its annual reports and year-end releases
+    # (erw.services.store_history): {"rows": [{key, scope, end, value, unit, quote, source}], "fy_ends",
+    # "documents", "left_out", "problems", "leases", "sic"}. Stage 4's retail template reads it.
+    store_data: dict[str, Any] = Field(default_factory=dict)
 
 
 class HistoryStage(StageSpec):

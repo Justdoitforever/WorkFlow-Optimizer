@@ -88,6 +88,18 @@ def status(payload: dict[str, Any]) -> dict[str, Status]:
     need = set(required_drivers(base))
     bank_keys = {s.key for s in disc.SPECS if s.group == "bank"}
     saas_keys = {s.key for s in disc.SPECS if s.group == "saas"}
+    retail_keys = {s.key for s in disc.SPECS if s.group == "retail"}
+    if base.get("template") == "retail":
+        # the retail forecast template (erw.engine.retail_model): its sales build and cost leverage, plus the
+        # general model's other drivers; what the company does not disclose has no slider
+        avail = disc.available(payload)
+        for k in keys:
+            out[k] = (
+                Status("relevant", "Drives the retail forecast")
+                if k in avail or k in need or k in have
+                else Status("na", "Not part of this company's retail forecast")
+            )
+        return out
     if base.get("template") == "saas":
         # the SaaS forecast template (erw.engine.saas_model): its revenue build and cost lines, plus the
         # general model's other drivers; a measure the company does not report has no slider
@@ -150,6 +162,8 @@ def status(payload: dict[str, Any]) -> dict[str, Status]:
     for k in keys:
         if k in bank_keys:
             out[k] = na("Bank forecast template only")
+        elif k in retail_keys:
+            out[k] = na("Retail forecast template only")
         elif k in saas_keys:
             out[k] = na("SaaS forecast template only")
         elif k in GROWTH_KEYS:

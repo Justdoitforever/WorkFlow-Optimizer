@@ -342,6 +342,71 @@
       "misleading": [{"metric": "P/E before profits, and FCF before stock-based compensation", "why": "Neither shows what shareholders keep."}],
       "limits": []
     },
+    "retail": {
+      "template": "retail",
+      "summary": "Retailers with stores have a second forecast model here, used when the analyst asks for it ('use the retail template' under Add inputs): sales at existing stores (comparable sales), then new stores and everything else, with membership, credit or advertising income apart. The general model is the default, because tested on ten retailers' past forecasts this one was not closer often enough; what it adds is the explanation.",
+      "build": {
+        "label": "Retail model (comparable sales, new stores, other income, cost leverage)",
+        "patterns": [],
+        "lines": [
+          {
+            "line": "Sales at existing stores",
+            "how": "last year's sales x (1 + comparable sales), for each segment that reports it, else for the company; online orders are inside comparable sales where the company counts them"
+          },
+          {
+            "line": "New stores",
+            "how": "growth in average stores x what a new store sells against an average one, when the store base grows at least 1% a year; else one growth rate for everything that is not comparable sales"
+          },
+          {
+            "line": "53rd week",
+            "how": "growth is measured on 52-week years; the extra week is its own line in the years that have one"
+          },
+          {
+            "line": "Membership, credit, advertising and other income",
+            "how": "its own growth rate and no cost of goods, so a larger share lifts gross margin"
+          },
+          {
+            "line": "Gross margin",
+            "how": "from the latest level towards the company's five-year median; markdowns, shrink and freight are not split, because filings give no figures for them"
+          },
+          {
+            "line": "Operating costs",
+            "how": "share of revenue, raised when comparable sales are below the rate that covers cost inflation (library assumption: 35% of costs fixed, 3% a year)"
+          },
+          {
+            "line": "Inventory and payables",
+            "how": "days of cost of goods"
+          },
+          {
+            "line": "Cash",
+            "how": "capital spending as a share of revenue, split by purpose where disclosed; buybacks paid from free cash flow"
+          }
+        ]
+      },
+      "needs": [],
+      "metrics": [],
+      "valuation": {
+        "primary": "",
+        "cross": [],
+        "excluded": [],
+        "reference": [],
+        "why": "Forward P/E, EV/EBITDA and a DCF. Operating lease rent stays inside EBITDA, so operating lease liabilities are not counted as debt or in enterprise value."
+      },
+      "misleading": [
+        {
+          "metric": "Revenue growth in and after a 53-week year",
+          "why": "The extra week adds about 2% one year and takes it away the next."
+        },
+        {
+          "metric": "EV/EBITDAR or lease-adjusted debt next to EV/EBITDA",
+          "why": "They treat rent differently, so the multiples cannot be compared."
+        }
+      ],
+      "limits": [
+        "Retailers that sell mostly online report no comparable sales and stay on the general model.",
+        "Markdown, shrink and freight effects on gross margin are not modelled apart: filings describe them in words only."
+      ]
+    },
     "generic": {
       "summary": "No industry build exists for this company's industry yet: revenue is built from the operating drivers its filings report (units, subscribers, stores, volumes) or, without any, a growth rate; costs are margins on revenue.",
       "build": {"label": "General build", "patterns": [], "lines": []},

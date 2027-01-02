@@ -254,6 +254,23 @@ def operating_leverage(module_id: str | None) -> dict[str, Any]:
     return {}
 
 
+def store_tables(module_id: str | None) -> dict[str, Any]:
+    """The module's ``store_tables``: which printed rows, heads and sentences are which operating measure of
+    a company that runs on locations (erw.ingest.store_data), or {} when the industry has none."""
+    for m in _raw().get("modules") or []:
+        if module_id and m.get("id") == module_id and isinstance(m.get("store_tables"), dict):
+            return dict(m["store_tables"])
+    return {}
+
+
+def store_model(module_id: str | None) -> dict[str, Any]:
+    """The constants of the module's retail forecast template (erw.engine.retail_model), or {}."""
+    for m in _raw().get("modules") or []:
+        if module_id and m.get("id") == module_id and isinstance(m.get("store_model"), dict):
+            return dict(m["store_model"])
+    return {}
+
+
 def driver_ranges(module_id: str | None) -> dict[str, dict[str, Any]]:
     """The module's ``driver_ranges``: driver -> {low, high, source}, the range an upside or downside value
     of that driver stays inside (erw.engine.calibration.case_range). {} when the module gives none: a
@@ -369,5 +386,7 @@ __all__ = [
     "modules",
     "operating_leverage",
     "reasonableness",
+    "store_model",
+    "store_tables",
     "valuation_stages",
 ]

@@ -447,6 +447,7 @@ class Row:
     section: str  # the heading the row sits under ("Cost of revenue")
     values: dict[int, float]  # column index -> printed figure
     pct: bool = False
+    usd: bool = False  # a figure of the row is printed with a dollar sign
 
 
 @dataclass
@@ -604,7 +605,8 @@ def fin_table(block: Block, title: str, cal: Calendar | None = None) -> FinTable
             if len(nums) != len(leaves):
                 continue  # figures that cannot be put under a column: the row is not read
             values = {i: num(c.text) or 0.0 for i, c in enumerate(nums)}
-        out.append(Row(label, section, values, pct=any(c.text.endswith("%") for c in nums)))
+        pct, usd = any(c.text.endswith("%") for c in nums), any("$" in c.text for c in nums)
+        out.append(Row(label, section, values, pct, usd))
         if re.match(r"total\b", label, re.I):
             section = ""
     if not out:

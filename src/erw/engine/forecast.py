@@ -25,13 +25,19 @@ from erw.engine import (
     model3,
     non_gaap,
     quarters,
+    retail_model,
     saas_model,
     shocks,
 )
 
 DRIVERS: dict[str, tuple[str, str]] = {
     k: (s.label, s.kind)
-    for k, s in {**model3.BANK_DRIVER_SPECS, **model3.SAAS_DRIVER_SPECS, **model3.DRIVER_SPECS}.items()
+    for k, s in {
+        **model3.BANK_DRIVER_SPECS,
+        **model3.SAAS_DRIVER_SPECS,
+        **model3.RETAIL_DRIVER_SPECS,
+        **model3.DRIVER_SPECS,
+    }.items()
 }
 # outlier tolerance beyond the historical range, per kind (days in days, the rest in fraction points)
 TOLERANCE = {"growth": 0.10, "margin": 0.05, "rate": 0.03, "payout": 0.25, "days": 20.0}
@@ -63,6 +69,8 @@ def required_drivers(base: dict[str, Any]) -> list[str]:
         return bank_model.required_drivers(base, base.get("capital"))
     if saas_model.is_saas(base):
         return saas_model.required_drivers(base)
+    if retail_model.is_retail(base):
+        return retail_model.required_drivers(base)
     has = lambda k: base.get(k) is not None  # noqa: E731
     gross = has("gross_profit")
     out: list[str] = [f"{model3.SEG_PREFIX}{s['line_id']}" for s in model3.base_segments(base)]
@@ -338,6 +346,9 @@ def default_cases(
     if saas_model.is_saas(base):
         general = default_cases(saas_model.general_base(base), rates, price, capital)
         return saas_model.default_cases(base, rates, price, general)
+    if retail_model.is_retail(base):
+        general = default_cases(retail_model.general_base(base), rates, price, capital)
+        return retail_model.default_cases(base, rates, price, general)
     periods: list[str] = base["periods"]
     n = len(periods)
     g0 = _clip(rates["revenue_growth"]["last"], -0.20, 0.50) if rates.get("revenue_growth") else 0.05
@@ -473,6 +484,8 @@ def project(
         return bank_model.project(base, drivers, settings)
     if saas_model.is_saas(base):
         return saas_model.project(base, drivers, settings)
+    if retail_model.is_retail(base):
+        return retail_model.project(base, drivers, settings)
     return model3.project(base, drivers, settings)
 
 
@@ -482,6 +495,8 @@ def can_project(base: dict[str, Any], drivers: dict[str, dict[str, float]]) -> b
         return bank_model.can_project(base, drivers)
     if saas_model.is_saas(base):
         return saas_model.can_project(base, drivers)
+    if retail_model.is_retail(base):
+        return retail_model.can_project(base, drivers)
     revenue = "revenue_growth" in drivers or model3.segments_active(base, drivers)
     margin = ("gross_margin" in drivers) or ("ebit_margin" in drivers)
     return revenue and margin
@@ -493,6 +508,8 @@ def scale_growth(drivers: dict[str, dict[str, float]], k: float) -> dict[str, di
         return bank_model.scale_growth(drivers, k)
     if any(d in model3.SAAS_DRIVER_SPECS for d in drivers):  # the SaaS template: the revenue build's levers
         return saas_model.scale_growth(drivers, k)
+    if retail_model.is_retail_drivers(drivers):  # the retail template: comparable sales and new stores
+        return retail_model.scale_growth(drivers, k)
     d = copy.deepcopy(drivers)
     for key in d:
         if key == "revenue_growth" or key.startswith(model3.SEG_PREFIX):
@@ -533,6 +550,8 @@ def complete(base: dict[str, Any], drivers: dict[str, dict[str, float]]) -> bool
         return bank_model.complete(base, drivers)
     if saas_model.is_saas(base):
         return saas_model.complete(base, drivers)
+    if retail_model.is_retail(base):
+        return retail_model.complete(base, drivers)
     periods = base["periods"]
 
     def full(keys: list[str]) -> bool:
@@ -624,8 +643,10 @@ def recalc(payload: dict[str, Any]) -> dict[str, Any]:
     pre = (payload.get("schedules") or {}).get("base")
     # a bank's forecast runs on loans, deposits and the margin, and a SaaS forecast on its revenue build
     # (ARR, retention, RPO, mix): segment revenue trees do not drive them
-    own_build = bank_model.is_bank(pre) or (
-        saas_model.is_saas(pre) and (pre or {}).get("saas", {}).get("revenue_mode") != "total"
+    own_build = (
+        bank_model.is_bank(pre)
+        or retail_model.is_retail(pre)
+        or (saas_model.is_saas(pre) and (pre or {}).get("saas", {}).get("revenue_mode") != "total")
     )
     out = dict(payload) if own_build else driver_tree.compile_into(dict(payload))
     schedules = out.get("schedules") or {}
@@ -639,6 +660,9 @@ def recalc(payload: dict[str, Any]) -> dict[str, Any]:
     estimates = driver_tree.current_estimates(out, list(by_case))
     if own_build and saas_model.is_saas(base):  # the year to date, as the driver trees set it for the others
         assumptions = saas_model.apply_current_year(base, assumptions, estimates)
+        by_case = _drivers_by_case(assumptions)
+    if retail_model.is_retail(base):
+        assumptions = retail_model.apply_current_year(base, assumptions, estimates)
         by_case = _drivers_by_case(assumptions)
     if bank_model.is_bank(base):  # a bank's own lines: interest, fees, costs, provisions and balances
         from erw.engine import bank_year

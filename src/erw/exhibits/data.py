@@ -54,6 +54,7 @@ class ReportData:
     framing: str = ""
     as_of: str = ""
     hist: HistoryTable = field(default_factory=HistoryTable)
+    store_data: dict[str, Any] = field(default_factory=dict)  # a retailer's store figures (Stage 3)
     business: dict[str, Any] = field(default_factory=dict)
     forecast: dict[str, Any] = field(default_factory=dict)
     valuation: dict[str, Any] = field(default_factory=dict)
@@ -362,6 +363,7 @@ def gather(
         framing=str(brief.get("framing") or ""),
         as_of=str(brief.get("as_of_date") or ""),
         hist=history_table([f for f in hist.get("facts") or [] if isinstance(f, dict)]),
+        store_data=hist.get("store_data") or {},
         business=inherited.get(StageId.BUSINESS.key) or {},
         forecast=inherited.get(StageId.FORECAST.key) or {},
         valuation=inherited.get(StageId.VALUATION.key) or {},

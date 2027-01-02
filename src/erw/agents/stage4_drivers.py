@@ -673,6 +673,20 @@ class DriverTreeAgent:
         ) == bank_model.TEMPLATE and not bank_model.missing_lines(t)
 
     @staticmethod
+    def _retail(ctx: AgentContext, base: dict[str, Any], effective: dict[str, Any], t: Any) -> bool:
+        """Whether the run uses the retail template, or will once its base year is accepted."""
+        from erw.agents.stage4_forecast import retail_block
+        from erw.engine import retail_model
+        from erw.ingest import industry_library
+
+        if retail_model.is_retail(base):
+            return True
+        pack = str((effective.get(StageId.BUSINESS.key) or {}).get("industry_pack_id") or "")
+        if industry_library.forecast_template(pack) != retail_model.TEMPLATE:
+            return False
+        return retail_block(ctx, t, effective.get("history") or {}, base, pack)[0] is not None
+
+    @staticmethod
     def _saas_build(
         base: dict[str, Any], effective: dict[str, Any], t: Any, facts: list[dict[str, Any]]
     ) -> str:
@@ -718,6 +732,12 @@ class DriverTreeAgent:
                 "Bank: no segment revenue trees. The bank forecast template is the Stage 2 bank driver tree "
                 "(interest income from yields on loans and other earning assets, interest expense from "
                 "deposit and funding costs, fees by line, efficiency, credit): see the driver tree panel."
+            )
+            return []
+        if self._retail(ctx, base, effective, t):
+            ctx.notes.append(
+                "Retail: no segment revenue trees. The retail forecast template builds sales from comparable "
+                "sales, new stores and other income: see the Schedules tab."
             )
             return []
         saas_build = self._saas_build(base, effective, t, facts)

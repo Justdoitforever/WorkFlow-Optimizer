@@ -23,6 +23,7 @@ from erw.services.report_consistency import family
 from erw.services.report_draft import build, outlook, watch
 from erw.services.report_draft import business as bz
 from erw.services.report_draft import industrial as industrial_text
+from erw.services.report_draft import retail as retail_text
 from erw.services.report_draft import saas as saas_text
 from erw.services.report_draft import text as tx
 from erw.services.report_draft.analysis import (
@@ -1116,7 +1117,7 @@ def _table(c: Ctx) -> list[list[str]]:
     def bank(item: str) -> list[float | None]:
         """A bank (or SaaS) template line: the reported base year in the last history column, then the
         forecast."""
-        vals = list(f.bank.get(item) or f.saas.get(item) or [])
+        vals = list(f.bank.get(item) or f.saas.get(item) or f.retail.get(item) or [])
         h: list[float | None] = [None] * hist_n
         if hist_n and vals:
             h[-1] = vals[0]
@@ -1136,6 +1137,11 @@ def _table(c: Ctx) -> list[list[str]]:
     if f.is_saas:  # the SaaS template's lines (what the company reports, or the model calculates)
         for label, item, fmt in SAAS_TABLE:
             add(label, bank(item), fmt)
+    for label, item, fmt in retail_text.TABLE:  # the retail template's lines; none for another company
+        if f.retail.get(item):
+            vals, past = bank(item), retail_text.reported(c.d, item)
+            shown = [v if v is not None else past.get(y) for v, y in zip(vals, cols, strict=True)]
+            add(label, shown, fmt)
     if f.non_gaap:
         add("Non-GAAP operating margin", series("op_margin_ng"), "%")
     add("Net income", series("net_income"), "m")
@@ -1193,6 +1199,7 @@ def estimates(c: Ctx, full: bool = False) -> Writer:
         ng = _non_gaap_line(c, i)
         if ng:
             w.say(ng, ASSUMPTION, c.r(4))
+    retail_text.calendar_note(d, w, min(2, len(f.fc_years)), c.r(4))
     w.end()
     # against the Street and guidance
     if f.non_gaap:
@@ -1568,6 +1575,7 @@ def _profitability(c: Ctx, w: Writer) -> None:
         w.say(f"Return on average equity (ROE) was {pct(roe)} in {f.last}", FACT, c.r(3)).cite("roe")
     if f.is_saas:
         _saas_metrics(c, w)
+    retail_text.metrics(c, w)
     w.end()
 
 
@@ -1919,6 +1927,7 @@ def valuation(c: Ctx) -> Writer:
         if c.rating and c.rating.lower() != sug.lower():
             line += f"; the report's rating is {c.rating}, a judgment beyond the bands"
         w.say(line, JUDGMENT, c.r(5))
+    retail_text.lease_note(d, w)
     return w
 
 

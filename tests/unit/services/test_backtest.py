@@ -161,8 +161,8 @@ def test_one_year_of_history_has_no_reference_and_none_is_invented():
         assert "reference_error" not in row.get("revenue", {})
 
 
-def test_eps_is_not_scored_across_a_change_of_share_basis():
-    """A 4-for-1 split in 2023: forecast EPS is on the old shares and reported EPS on the new."""
+def _split_filer() -> dict[str, Any]:
+    """A 4-for-1 split in 2023, confirmed by the restated years of the 2023 annual report."""
     shares = {y: (100.0 if y < 2023 else 400.0) for y in REVENUE}
     cf = filer(shares=shares)
     # the 2023 10-K restates the earlier years on the new basis, which is how a split is confirmed
@@ -173,6 +173,30 @@ def test_eps_is_not_scored_across_a_change_of_share_basis():
         cf["facts"]["us-gaap"][ec]["units"][eu].append(
             _row(y, REVENUE[y] * 0.15 / 400.0, "flow", filed="2024-02-15")
         )
+    return cf
+
+
+def test_eps_after_a_confirmed_split_is_scored_on_the_new_shares():
+    """Forecast EPS is on the old shares and reported EPS on the new: the known factor joins them, so the
+    EPS error is the net income error (the share count itself does not change)."""
+    r = bt.run(_split_filer(), "2022-12-31")
+    plain = bt.run(filer(), "2022-12-31")
+    last, same = r["scored"][-1], plain["scored"][-1]
+    assert last["eps_diluted"]["actual"] == pytest.approx(same["eps_diluted"]["actual"] / 4)
+    assert last["eps_diluted"]["error"] == pytest.approx(same["eps_diluted"]["error"], abs=1e-6)
+    assert any("put on the new shares" in n for n in r["notes"])
+
+
+def test_eps_is_not_scored_when_the_change_of_share_basis_is_not_confirmed():
+    """One restated count with no ratio fact and no restated EPS: no factor is known, so nothing is scored."""
+    cf = _split_filer()
+    sc, _k, su = CONCEPT["diluted_shares"]
+    ec, _k2, eu = CONCEPT["eps_diluted"]
+    gaap = cf["facts"]["us-gaap"]
+    gaap[ec]["units"][eu] = gaap[ec]["units"][eu][: len(REVENUE)]
+    gaap[sc]["units"][su] = [
+        r for r in gaap[sc]["units"][su] if not (r["filed"] == "2024-02-15" and r["fy"] == 2021)
+    ]
     r = bt.run(cf, "2022-12-31")
     assert r["scored"] and all("eps_diluted" not in row for row in r["scored"])
     assert all("net_income" in row for row in r["scored"])
@@ -294,3 +318,12 @@ def test_an_unreadable_industry_is_not_guessed_and_nothing_read_exits_nonzero(tm
     data = json.loads(next(tmp_path.glob("backtest-*.json")).read_text(encoding="utf-8"))
     assert data["results"][0]["industry"] == "" and "not known" in data["results"][0]["industry_from"]
     assert _main(["DOWN", "--as-of", "2022-12-31"], _Client(), tmp_path / "none") == 1
+
+
+def test_the_command_reads_store_figures_as_of_the_cut_off(tmp_path, monkeypatch) -> None:
+    from erw.services import store_history
+
+    asked: list[str] = []
+    monkeypatch.setattr(store_history, "payload", lambda c, cf, m, name, day: asked.append(day) or {})
+    assert _main(["SYN", "--as-of", "2022-12-31"], _Client(), tmp_path) == 0
+    assert asked == ["2022-12-31"]

@@ -372,3 +372,11 @@ def test_every_error_text_reaches_its_own_line_of_the_approval_checklist():
     assert len(errors) >= 11
     for e in errors:
         assert any(p in e.text.lower() for p in CONTRADICTION_PHRASES), e.text
+
+
+def test_growth_with_a_53rd_week_taken_out_is_not_the_growth_of_the_revenue_row():
+    head, rev = ["$ millions", "FY24", "FY25"], ["Revenue", "107,412", "106,566"]
+    plain = check("Text.", exhibits=table(head, rev, ["Net sales growth", "2.0%", "0.8%"]))
+    assert ("table", "error") in rules(plain)  # reported growth was -0.8%
+    row = ["Net sales growth, 52 weeks on 52", "2.0%", "0.8%"]
+    assert check("Text.", exhibits=table(head, rev, row)).items == []

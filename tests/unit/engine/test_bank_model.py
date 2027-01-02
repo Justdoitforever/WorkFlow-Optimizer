@@ -46,7 +46,8 @@ def usb() -> dict[str, Any]:
 
 def test_the_industry_library_picks_the_bank_template_for_banks_only() -> None:
     assert industry_library.forecast_template("banks") == "bank"
-    for other in ("software", "semiconductors", "retail", "insurance", "", None):
+    assert industry_library.forecast_template("retail") == "retail"
+    for other in ("software", "semiconductors", "insurance", "", None):
         assert industry_library.forecast_template(other) == ""
 
 

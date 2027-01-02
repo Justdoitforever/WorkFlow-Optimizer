@@ -59,7 +59,7 @@ VOCAB: tuple[Metric, ...] = (
         r"(?:total |net )?revenues?",
         r"net sales",
         r"top line",
-        r"sales(?!\s+(?:and|&|force|team|cycle|reps?|channel|growth rate of the)\b)",
+        r"sales(?!\s+(?:and|&|force|team|cycle|reps?|channel|growth rate of the|per)\b)",
     ),
     _m("cogs", "Cost of revenue", MONEY, r"cost of (?:revenue|sales|goods sold)", r"COGS"),
     _m("gross_profit", "Gross profit", MONEY, r"gross profit"),
@@ -196,6 +196,24 @@ VOCAB: tuple[Metric, ...] = (
     _m("sales_marketing", "Sales and marketing", MONEY, r"sales (?:and|&) marketing(?: expense)?", r"S&M"),
     _m("general_admin", "G&A", MONEY, r"general (?:and|&) administrative(?: expense)?", r"G&A"),
     _m("subscription_revenue", "Subscription revenue", MONEY, r"subscription revenues?"),
+    # ---- retail (Stage 3's store figures and the retail template, erw.engine.retail_model)
+    _m(
+        "comp",
+        "Comparable sales growth",
+        PCT,
+        r"(?:comparable|same)[- ](?:store )?sales(?: growth)?",
+        strict=False,
+    ),
+    _m(  # not the reported growth: a 53rd week is taken out
+        "growth52",
+        "Net sales growth, 52 weeks on 52",
+        PCT,
+        r"net sales growth, 52 weeks on 52",
+        r"on 52 weeks against 52, net sales(?: grow)?",
+        strict=False,
+    ),
+    _m("traffic", "Traffic growth", PCT, r"(?:customer )?traffic", strict=False),
+    _m("ticket", "Average ticket growth", PCT, r"average ticket", strict=False),
     # ---- valuation (no fiscal period)
     _m(
         "price_target",
@@ -534,6 +552,22 @@ def references(inherited: dict[str, Any], view: dict[str, Any] | None = None) ->
             for i, (y, v) in enumerate(zip(years, svals or [], strict=False)):
                 if y is not None:
                     refs.put(key, "" if i == 0 else case, y, v)
+    # the retail template's comparable sales per case
+    for case, st in (forecast.get("statements") or {}).items():
+        rt = st.get("retail") if isinstance(st, dict) and st.get("template") == "retail" else None
+        if isinstance(rt, dict):
+            years = [_year_of(p) for p in st.get("periods") or []]
+            for key in ("comp", "growth52"):
+                for i, (y, v) in enumerate(zip(years, rt.get(key) or [], strict=False)):
+                    if y is not None:
+                        refs.put(key, "" if i == 0 else str(case).lower(), y, v)
+    retail = ((forecast.get("schedules") or {}).get("base") or {}).get("retail") or {}
+    for label, v in (retail.get("growth52") or {}).items():
+        if (y := _year_of(label)) is not None:
+            refs.put("growth52", "", y, v)
+    for r in (hist_payload.get("store_data") or {}).get("rows") or []:
+        if r.get("key") in ("comp", "traffic", "ticket") and not r.get("scope"):
+            refs.put(str(r["key"]), "", int(str(r["end"])[:4]), r.get("value"))
     # the company's reported SaaS measures (Stage 4 base year: from Stage 3's KPI lines)
     saas_base = ((forecast.get("schedules") or {}).get("base") or {}).get("saas") or {}
     for key, src in (("arr", "arr"), ("nrr", "nrr"), ("grr", "grr"), ("crpo", "crpo")):

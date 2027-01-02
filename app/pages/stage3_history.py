@@ -27,7 +27,7 @@ import dash_bootstrap_components as dbc
 import plotly.graph_objects as go
 from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
-from app.components import share_basis_notice, trace_panel
+from app.components import retail_view, share_basis_notice, trace_panel
 from app.components.charts import GRAPH_CONFIG, SERIES, style
 from app.components.stage_panel import gate_view, pid, proposals_view
 from erw.domain.models import StageId
@@ -412,6 +412,9 @@ def extras_section(payload: dict[str, Any]) -> html.Div | None:
                 f"Derived values and checks ({len(payload['derived'])})", _dict_table(payload["derived"])
             )
         )
+    stores = retail_view.store_table(payload.get("store_data") or {})
+    if stores is not None:
+        parts.append(_details("Store figures (comparable sales, stores, other income)", stores))
     if payload.get("ratios"):
         parts.append(_details("Ratios", _ratios(payload["ratios"])))
     sources = sorted(

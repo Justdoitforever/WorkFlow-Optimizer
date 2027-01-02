@@ -522,7 +522,8 @@ def _simple_table(block: rt.Block, title: str) -> rt.FinTable | None:
         values = {k - len(cells): v for k, v in figures[1:] if v is not None}
         if values:
             pct = any("%" in c.text for c in cells[1:])
-            rows.append(rt.Row(rt.clean_label(cells[0].text), "", values, pct))  # type: ignore[arg-type]
+            usd = any("$" in c.text for c in cells[1:])
+            rows.append(rt.Row(rt.clean_label(cells[0].text), "", values, pct, usd))  # type: ignore[arg-type]
     if not rows:
         return None
     width = max(len(r.values) for r in rows)
@@ -534,7 +535,9 @@ def _simple_table(block: rt.Block, title: str) -> rt.FinTable | None:
         columns=[None] * width,
         headers=[headers.get(c, "") for c in cols],
         rows=[
-            rt.Row(r.label, r.section, {cols.index(k): v for k, v in r.values.items() if k in cols}, r.pct)
+            rt.Row(
+                r.label, r.section, {cols.index(k): v for k, v in r.values.items() if k in cols}, r.pct, r.usd
+            )
             for r in rows
         ],
         unaudited=False,
@@ -582,6 +585,10 @@ def _read_table(t: rt.FinTable, lead: str, tpl: Template, doc: Doc) -> tuple[lis
             left.append(
                 f"{measure.label}: “{r.label}” is in a table of adjusted figures, not read as reported"
             )
+            continue
+        if measure.unit == "pct" and (r.usd or "$" in note):
+            # an average ticket of $58.96 is a level; the measure is its growth
+            left.append(f"{measure.label}: the table row “{r.label}” is in dollars, not a percentage")
             continue
         pct = r.pct or "%" in note or "percent" in note
         for i, p in cols:

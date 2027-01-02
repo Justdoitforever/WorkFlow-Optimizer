@@ -395,6 +395,8 @@ def _ratio_rows(t: Table, refs: rn.Refs) -> list[Contradiction]:
     for row in t.rows:
         label = _UNIT_NOTE.sub("", row[0]).strip("* ")
         gm = re.search(r"\b(?:growth|yoy|y/y|change)\b", label, re.I)
+        if gm and any(m[2] == "growth52" for m in _measures(label, refs)):
+            continue  # a 53rd week is taken out of it, so it is not the growth of the revenue row
         if gm:
             named = _measures(label[: gm.start()], refs)
             src = by_key.get(named[0][2]) if named else prev if gm.start() == 0 else None

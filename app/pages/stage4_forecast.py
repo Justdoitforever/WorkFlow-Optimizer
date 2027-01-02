@@ -33,6 +33,7 @@ from app.components import (
     driver_tree,
     estimate_changes_panel,
     non_gaap_panel,
+    retail_view,
     sanity_panel,
     share_basis_notice,
     street_chip,
@@ -41,7 +42,7 @@ from app.components import (
 from app.components.stage_panel import pid
 from app.services import workflow
 from erw.domain.models import StageId
-from erw.engine import bank_model, case_edits, model3
+from erw.engine import bank_model, case_edits, model3, retail_model
 from erw.engine import consensus as cons
 from erw.engine import discount as disc
 from erw.engine import inputs_catalog as catalog
@@ -538,6 +539,7 @@ def schedules_view(st: dict[str, Any], drivers: dict[str, dict[str, float]]) -> 
     )
     return html.Div(
         saas_view(st)
+        + retail_view.view(st, _table)
         + [
             html.Div([html.H6(t, className="erw-fc-sched-title"), _table(t, periods, r)], className="mb-3")
             for t, r in blocks
@@ -992,6 +994,10 @@ def render(payload: dict[str, Any], case: str, why: str = "") -> tuple[list[Any]
             f"SaaS template (chosen by the industry module). Revenue build: {saas.get('mode_label', '')}. "
             "The revenue build, billings, FCF less SBC and the Rule of 40 are in the Schedules tab. "
             if saas
+            else "Retail template (chosen by the industry module). "
+            f"{retail_model.MODES[st['retail']['mode']]}. "
+            "The sales build, the 53rd week, margins and stores are in the Schedules tab. "
+            if st.get("retail")
             else ""
         )
         + "Every number in these tabs is calculated by the model from the inputs above (read-only). "
@@ -1012,11 +1018,12 @@ SLOT_KEYS = [f"seg_{i + 1}" for i in range(SEG_SLOTS)]
 # so the templates share numbered rows (slot i drives the template's i-th input) rather than each adding
 # its own. Every row is a property of the sync callback, which the browser walks before each action near
 # Stage 4 (tests/unit/perf/test_page_speed.py caps it).
-TEMPLATE_GROUPS = ("bank", "saas")
+TEMPLATE_GROUPS = ("bank", "saas", "retail")
 TEMPLATE_SPECS = {g: [s.key for s in disc.SPECS if s.group == g] for g in TEMPLATE_GROUPS}
+TEMPLATE_SPECS["retail"].append("buyback_fcf_pct")  # shared with the SaaS template
 TPL_SLOTS = max(len(v) for v in TEMPLATE_SPECS.values())
 TPL_KEYS = [f"tpl_{i + 1}" for i in range(TPL_SLOTS)]
-TPL_TITLE = "Industry template: the bank or software / SaaS model's own drivers"
+TPL_TITLE = "Industry template: the bank, software / SaaS or retail model's own drivers"
 TPL_SPEC = disc.InputSpec("tpl", "", TEMPLATE_GROUPS[0], 0, 100, 0.5)
 KEYS = [s.key for s in disc.SPECS if s.group not in TEMPLATE_GROUPS]
 KEYS[KEYS.index("growth_final") + 1 : KEYS.index("growth_final") + 1] = SLOT_KEYS

@@ -23,7 +23,7 @@ from openpyxl.worksheet.worksheet import Worksheet
 
 from erw.engine import model3
 from erw.engine.forecast import _drivers_by_case, settings_of
-from erw.export import saas_sheets
+from erw.export import retail_sheets, saas_sheets
 
 NAVY = "0E1A2B"
 INPUT = Font(color="1D4ED8")
@@ -145,7 +145,9 @@ class Book:
 
 
 def _fmt(kind: str) -> str:
-    return {"days": DAYS, "money": MILLIONS, "price": PER_SHARE}.get(kind, PCT)
+    return {"days": DAYS, "money": MILLIONS, "price": PER_SHARE, "count": "#,##0", "ratio": "0.00"}.get(
+        kind, PCT
+    )
 
 
 def _seg_formula(
@@ -186,12 +188,20 @@ def add_linked_model(wb: Workbook, forecast: dict[str, Any], case: str = "base")
     saas_rev = saas_sheets.revenue_built(base)
     saas_gp = saas_sheets.gross_profit_built(base, drivers)
     saas_opex = saas and ("sm_pct" in drivers or "ga_pct" in drivers)
+    retail = retail_sheets.is_retail(base)
     deferred = model3.deferred_line(base)
 
     # ---------------------------------------------------------------- Inputs
     bk.section("Inputs", "Drivers (one value per forecast year)")
     order = [d for d in model3.SAAS_DRIVER_SPECS if d in drivers] if saas else []
-    order += [d for d in model3.DRIVER_SPECS if d in drivers]
+    if retail:
+        own = (model3.COMP_PREFIX, model3.NONCOMP_PREFIX)
+        order = [d for d in drivers if d.startswith(own) or d in model3.RETAIL_DRIVER_SPECS]
+    order += [
+        d
+        for d in model3.DRIVER_SPECS
+        if d in drivers and d not in order and not (retail and d == "revenue_growth")
+    ]
     segs = model3.base_segments(base)
     seg_active = model3.segments_active(base, drivers)
     seg_keys = [f"{model3.SEG_PREFIX}{s['line_id']}" for s in segs] if seg_active else []
@@ -238,6 +248,10 @@ def add_linked_model(wb: Workbook, forecast: dict[str, Any], case: str = "base")
     # ---------------------------------------------------------------- Income statement
     S = "IS"
     R = lambda k, c: bk.ref(k, c, S)  # noqa: E731
+
+    def lev(c: str) -> str:  # a retailer's fixed costs weigh more when comparable sales are weak
+        return f"*{R('rt_lev', c)}" if retail else ""
+
     if seg_active:
         bk.section(S, "Revenue by segment")
         seg_rows = []
@@ -265,6 +279,15 @@ def add_linked_model(wb: Workbook, forecast: dict[str, Any], case: str = "base")
             lambda c, p: f"={R('seg_other', p)}*(({seg_sum(c)})/({seg_sum(p)}))",
         )
         bk.line(S, "revenue", "Revenue", rev0, lambda c, p: f"={seg_sum(c)}+{R('seg_other', c)}", total=True)
+    elif retail:
+        bk.line(
+            S,
+            "revenue",
+            "Revenue (the Retail sheet's sales build)",
+            rev0,
+            lambda c, p: f"={R('rt_revenue', c)}",
+            total=True,
+        )
     elif saas_rev:
         bk.line(
             S,
@@ -300,6 +323,8 @@ def add_linked_model(wb: Workbook, forecast: dict[str, Any], case: str = "base")
             b0.get("gross_profit"),
             (lambda c, p: f"={R('saas_gross_profit', c)}")
             if saas_gp
+            else (lambda c, p: f"={R('revenue', c)}*{R('rt_gm', c)}")
+            if retail
             else (lambda c, p: f"={R('revenue', c)}*{I('gross_margin', c, S)}"),
             total=True,
         )
@@ -339,7 +364,7 @@ def add_linked_model(wb: Workbook, forecast: dict[str, Any], case: str = "base")
                     "sga",
                     "Selling, general and administrative",
                     b0.get("sga"),
-                    lambda c, p: f"={R('revenue', c)}*{I('sga_pct', c, S)}",
+                    lambda c, p: f"={R('revenue', c)}*{I('sga_pct', c, S)}{lev(c)}",
                 )
             bk.line(
                 S,
@@ -361,7 +386,7 @@ def add_linked_model(wb: Workbook, forecast: dict[str, Any], case: str = "base")
                 "operating_expenses",
                 "Total operating expenses",
                 b0.get("operating_expenses"),
-                lambda c, p: f"={R('revenue', c)}*{I('opex_pct', c, S)}",
+                lambda c, p: f"={R('revenue', c)}*{I('opex_pct', c, S)}{lev(c)}",
             )
         bk.line(
             S,
@@ -998,6 +1023,8 @@ def add_linked_model(wb: Workbook, forecast: dict[str, Any], case: str = "base")
             "so no circular reference.",
             "erw",
         )
+    if retail:
+        retail_sheets.add_retail_sheet(bk, base, drivers, I)
     if saas:
         saas_sheets.add_saas_sheet(bk, base, st, drivers, I)
     _non_gaap_sheet(wb, bk, forecast, st, I, bool(shares))

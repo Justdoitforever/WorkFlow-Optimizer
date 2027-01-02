@@ -7,7 +7,8 @@ answers that without any old forecast on file.
 uv run python scripts/backtest.py PGR XOM MSFT --as-of 2022-12-31 --as-of 2023-12-31
 ```
 
-It reads SEC EDGAR company facts only, creates no run and changes nothing in the database. The report
+It reads SEC EDGAR only (company facts, and for retailers the annual reports and year-end releases filed by
+the date), creates no run and changes nothing in the database. The report
 (Markdown) and the full results (JSON) go to `data/backtests/`, or to `--out`.
 
 ## How it works
@@ -31,13 +32,17 @@ every later figure and asserts the forecast does not move.
 
 - Nothing filed by the date, no base year, or no later year reported: no score, with the reason.
 - A company EDGAR could not be read for: listed as not read, nothing scored.
-- Diluted EPS when a split or other change of share basis falls inside the years compared.
+- Diluted EPS when a split or an unexplained change of share count falls between the base year's report and the
+  cut-off, or an unexplained one inside the years compared. A confirmed split after the cut-off is not a reason:
+  the forecast is put on the new share count (Walmart, 3 for 1 in 2024, used to show no EPS error because of it).
 - The reference when the year before the base year is not in the facts: none is invented.
 
 ## What it does not show
 
 - **The analyst.** Every proposal is accepted unreviewed, so this scores the agent's defaults.
-- **Anything but XBRL.** Uploaded documents, earnings releases, broker estimates, share prices and the
+- **Anything but XBRL, except store figures.** For a retailer, comparable sales, store counts and membership
+  income are read from the annual reports and releases filed by the cut-off; a document filed later stops the
+  run with an error (`LookAhead`). Uploaded documents, other earnings releases, broker estimates, share prices and the
   company's own statement layout are not read: no filing date can be put on them here. A build that needs
   a figure from them (production, rate base, assets under management, an insurer's total investments)
   does not start, so those builds are **not tested** by this back-test yet.
@@ -49,6 +54,9 @@ every later figure and asserts the forecast does not move.
 
 ## What changed since the first run
 
+- 2027-01-02: the retail template was scored against the general model on ten retailers and stays off by default;
+  results by company in `retail-model.md`.
+  EPS is scored through confirmed splits after the cut-off.
 - 2027-01-01: the current year's profit follows the reported quarters. Year 1 operating margin, net income
   and EPS are closer; year 2 is not. Before and after on 40 companies: `year-in-progress.md`.
 

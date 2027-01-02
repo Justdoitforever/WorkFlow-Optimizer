@@ -29,8 +29,9 @@ from typing import Any
 
 LIMITS = (
     "Every proposal was accepted unreviewed: this scores the agent's defaults, not an analyst's model.",
-    "Only SEC XBRL facts filed on or before the cut-off were read. Uploaded documents, earnings releases, "
-    "broker estimates, share prices and the company's own statement layout were not, so a build that needs "
+    "Only SEC XBRL facts filed on or before the cut-off were read and, for a retailer, the store figures in "
+    "annual reports and releases filed by then. Uploaded documents, other earnings-release figures, broker "
+    "estimates, share prices and the company's own statement layout were not, so a build that needs "
     "a figure from them (production, rate base, assets under management) did not start.",
     "The industry library and the forecast rules are today's: they were written knowing later years, which "
     "flatters the result by an amount this test cannot measure.",
@@ -117,7 +118,7 @@ def stage3_facts(view: dict[str, Any], module: str) -> list[dict[str, Any]]:
 
 
 def forecast(
-    rows: list[dict[str, Any]], module: str, view: dict[str, Any]
+    rows: list[dict[str, Any]], module: str, view: dict[str, Any], store_data: dict[str, Any] | None = None
 ) -> tuple[dict[str, Any], list[str]]:
     """(the Stage 4 payload with every proposal accepted, the agents' notes). ``view`` sizes the upside
     and downside from the company's own history as of the cut-off; today's industry ranges are not read."""
@@ -137,7 +138,8 @@ def forecast(
         }
 
     business = {"industry_pack_id": module} if module else {}
-    inp = StageInput(inherited={"history": {"facts": rows}, "business": business})
+    history = {"facts": rows, **({"store_data": store_data} if store_data else {})}
+    inp = StageInput(inherited={"history": history, "business": business})
     notes: list[str] = []
     payload: dict[str, Any] = {}
     for agent in (ForecastAgent(case_sources=sources), DriverTreeAgent()):
@@ -221,6 +223,29 @@ def naive(base: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, dict[st
     return out
 
 
+def _share_basis(
+    report: Any, companyfacts: dict[str, Any], base: dict[str, Any], rows: list[dict[str, Any]], day: str
+) -> tuple[list[Any], str]:
+    """(splits after the cut-off, why EPS cannot be compared). A confirmed split after the
+    cut-off puts EPS reported from then on on more shares than the forecast, by a
+    known factor. One between the base
+    year's report and the cut-off mixes both in the forecast, and a change that was never confirmed has no
+    factor: neither is scored. What was settled before the base year's report is on one basis."""
+    filed = _first_filed(companyfacts, str(base.get("fy_end") or "")) or str(base.get("fy_end") or "")
+    start = min((str(r.get("period") or "")[-10:] for r in rows), default="")
+    later = []
+    for s in report.splits:
+        if s.switch > day:
+            later.append(s)
+        elif s.switch > filed:
+            return [], f"{s.label} from {s.switch}"
+    dated = list(zip(report.unclear, report.open, strict=False)) if report.open else []
+    if len(dated) < len(report.unclear):
+        dated = [(u, "9999") for u in report.unclear]  # no date: it may be inside the years compared
+    odd = [u for u, when in dated if when > start]
+    return later, "; ".join(odd)[:200]
+
+
 def _err(forecast_value: float | None, actual: float | None, how: str) -> float | None:
     if forecast_value is None or actual is None:
         return None
@@ -261,7 +286,12 @@ def _build(payload: dict[str, Any]) -> str:
 
 
 def run(
-    companyfacts: dict[str, Any], cutoff: str, sic: str = "", name: str = "", ticker: str = ""
+    companyfacts: dict[str, Any],
+    cutoff: str,
+    sic: str = "",
+    name: str = "",
+    ticker: str = "",
+    store_reader: Any = None,
 ) -> dict[str, Any]:
     """One company at one cut-off date: the forecast as of the date and its errors. ``sic``: "6331" or
     "6331 Fire, marine & casualty insurance" ("" when it could not be read: the general build is used and
@@ -292,7 +322,11 @@ def run(
     late = [d for d in _filed_dates(rows) if d > day]
     if late:
         raise LookAhead(f"a figure filed {max(late)} reached a forecast as of {day}")
-    payload, notes = forecast(rows, module, view)
+    store_data = store_reader(view, module, day) if store_reader else None
+    late = [str(r["filed"]) for r in (store_data or {}).get("documents") or [] if str(r["filed"]) > day]
+    if late:
+        raise LookAhead(f"a document filed {max(late)} reached a forecast as of {day}")
+    payload, notes = forecast(rows, module, view, store_data)
     out["notes"] = notes
     base = (payload.get("schedules") or {}).get("base") or {}
     if not base:
@@ -310,19 +344,18 @@ def run(
             f"No fiscal year after {out['base_year']} has been reported yet: nothing to score against."
         )
         return out
-    report = ss.detect(companyfacts)
+    splits, moved = _share_basis(ss.detect(companyfacts), companyfacts, base, rows, day)
     first = min((r["fy_end"] for r in actual.values()), default="")
-    history_start = min((str(r.get("period") or "")[-10:] for r in rows), default="")
-    moved = [s for s in report.splits if s.switch > history_start] or report.unclear
     if moved:
         out["notes"].append(
             "Diluted EPS is not scored: the share basis changed or may have changed inside the years "
-            "compared ("
-            + (
-                "; ".join(f"{s.label} from {s.switch}" for s in report.splits if s.switch > history_start)
-                or "; ".join(str(u) for u in report.unclear)[:200]
-            )
-            + "), so forecast and reported EPS may not be on the same shares."
+            f"compared ({moved}), so forecast and reported EPS may not be on the same shares."
+        )
+    elif splits:
+        out["notes"].append(
+            "Forecast EPS is put on the new shares for the years reported after a split: "
+            + "; ".join(f"{s.label} from {s.switch}" for s in splits)
+            + "."
         )
     cases = {c: _case(payload, c) for c in ("base", "upside", "downside")}
     ref = naive(base, rows)
@@ -336,18 +369,24 @@ def run(
             if metric == "eps_diluted" and moved:
                 continue
             f, act = cases["base"][metric].get(label), a.get(metric)
+            scale = 1.0
+            if metric == "eps_diluted" and f is not None:
+                for s in splits:
+                    scale *= s.factor if s.switch <= str(a["filed"]) else 1.0
+                f = f / scale
             e = _err(f, act, kind)
             if e is None:
                 continue
             row[metric] = {"forecast": f, "actual": act, "error": e}
             lo, hi = cases["downside"][metric].get(label), cases["upside"][metric].get(label)
             if lo is not None and hi is not None and metric in RANGED:
+                lo, hi = lo / scale, hi / scale
                 row[metric].update(downside=min(lo, hi), upside=max(lo, hi))
                 row[metric]["in_range"] = min(lo, hi) <= act <= max(lo, hi)  # type: ignore[operator]
             n = (ref.get(label) or {}).get(metric)
             if metric == "operating_margin" and ref.get(label, {}).get("operating_income") is not None:
                 n = ref[label]["operating_income"] / ref[label]["revenue"]
-            ne = _err(n, act, kind)
+            ne = _err(n / scale if n is not None else None, act, kind)
             if ne is not None:
                 row[metric]["reference_error"] = ne
         if len(row) > 4:

@@ -130,6 +130,19 @@ SAAS_DRIVER_SPECS: dict[str, DriverSpec] = {
     "cap_software_pct": DriverSpec("Capitalised software % revenue", "rate", "capital_assets"),
     "cost_per_head_growth": DriverSpec("Operating cost per employee growth", "growth", "costs"),
 }
+# the retail template's drivers (erw.engine.retail_model); a segment's are "comp:<id>" and "nonc:<id>"
+COMP_PREFIX, NONCOMP_PREFIX = "comp:", "nonc:"
+RETAIL_DRIVER_SPECS: dict[str, DriverSpec] = {
+    "comp_sales": DriverSpec("Comparable sales growth", "growth", "retail_revenue"),
+    "net_new_stores": DriverSpec("Net new stores", "count", "retail_revenue"),
+    "new_store_productivity": DriverSpec("New-store sales / average store", "ratio", "retail_revenue"),
+    "noncomp_growth": DriverSpec("Growth from new stores and other", "growth", "retail_revenue"),
+    "other_income_growth": DriverSpec(
+        "Membership, credit and other income growth", "growth", "retail_revenue"
+    ),
+    "fixed_cost_share": DriverSpec("Fixed share of operating costs", "rate", "costs"),
+    "leverage_point": DriverSpec("Comparable sales that hold the cost ratio", "rate", "costs"),
+}
 GROUP_LABELS = {
     "revenue": "Revenue",
     "costs": "Costs, SBC and tax",
@@ -141,6 +154,7 @@ GROUP_LABELS = {
     "credit": "Credit losses",
     "capital": "Capital, payout and shares",
     "saas_revenue": "Revenue build (ARR, retention, RPO, customers)",
+    "retail_revenue": "Sales build (comparable sales, stores, other income)",
 }
 DEFAULT_SETTINGS: dict[str, Any] = {
     "years": 5,
@@ -159,6 +173,19 @@ def spec(driver: str, base: dict[str, Any] | None = None) -> DriverSpec:
         fees = ((base or {}).get("bank") or {}).get("fee_lines") or []
         label = next((str(f.get("label") or line_id) for f in fees if f.get("line_id") == line_id), line_id)
         return DriverSpec(f"Growth: {label}", "growth", "income")
+    if driver.startswith((COMP_PREFIX, NONCOMP_PREFIX)):
+        sid = driver.split(":", 1)[1]
+        segs = ((base or {}).get("retail") or {}).get("segments") or []
+        seg: dict[str, Any] = next((s for s in segs if s.get("id") == sid), {})
+        name = str(seg.get("label") or sid)
+        what = (
+            "comparable sales"
+            if driver.startswith(COMP_PREFIX)
+            else ("new stores and other growth" if seg.get("comp") else "sales growth")
+        )
+        return DriverSpec(f"{name}: {what}", "growth", "retail_revenue")
+    if driver in RETAIL_DRIVER_SPECS:
+        return RETAIL_DRIVER_SPECS[driver]
     if driver in DRIVER_SPECS:
         return DRIVER_SPECS[driver]
     if driver in SAAS_DRIVER_SPECS:

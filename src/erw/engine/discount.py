@@ -23,7 +23,7 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
-from erw.engine import driver_tree
+from erw.engine import driver_tree, model3
 from erw.engine import valuation as val
 from erw.engine.forecast import CASES, default_value, required_drivers
 
@@ -52,6 +52,7 @@ GROUPS = {
     "financing": "Debt schedule and share count",
     "bank": "Bank: balance sheet, margin, costs and credit",
     "saas": "Software / SaaS: ARR, retention, mix, costs and billings",
+    "retail": "Retail: comparable sales, stores, other income and cost leverage",
     "weights": "Case weights",
 }
 
@@ -383,6 +384,38 @@ SPECS: list[InputSpec] = [
         1,
         help="Share repurchases as a share of the year's free cash flow; none in a year FCF is negative.",
     ),
+    # the retail template (erw.engine.retail_model)
+    InputSpec(
+        "retail_comp",
+        "Comparable sales growth, first forecast year",
+        "retail",
+        -20,
+        25,
+        0.25,
+        help="With segments: their average; moving it moves every segment by the same points. Single "
+        "segments are in the year-by-year grid.",
+    ),
+    InputSpec("noncomp_growth", "Growth from new stores and other, first year", "retail", -15, 25, 0.25),
+    InputSpec("net_new_stores", "Net new stores a year", "retail", -500, 1500, 5, scale=1.0, unit="stores"),
+    InputSpec("new_store_productivity", "New-store sales % of an average store", "retail", 0, 150, 5),
+    InputSpec(
+        "other_income_growth",
+        "Membership, credit and other income growth, first year",
+        "retail",
+        -20,
+        30,
+        0.5,
+    ),
+    InputSpec(
+        "fixed_cost_share",
+        "Fixed share of operating costs",
+        "retail",
+        0,
+        80,
+        1,
+        help="Costs that do not move with sales: they take a larger share when comparable sales are weak.",
+    ),
+    InputSpec("leverage_point", "Comparable sales that hold the cost ratio", "retail", 0, 8, 0.25),
     InputSpec("weight_base", "Base case weight", "weights", 0, 100, 5, per_case=False),
     InputSpec("weight_upside", "Upside case weight", "weights", 0, 100, 5, per_case=False),
     InputSpec("weight_downside", "Downside case weight", "weights", 0, 100, 5, per_case=False),
@@ -475,6 +508,10 @@ DRIVER_KEYS = (
     "deferred_pct",
     "buyback_fcf_pct",
     "cost_per_head_growth",
+    "net_new_stores",
+    "new_store_productivity",
+    "fixed_cost_share",
+    "leverage_point",
 )
 # bank and SaaS growth drivers: the slider sets the first forecast year, fading to the row's final-year rate
 FADE_KEYS = (
@@ -491,6 +528,9 @@ FADE_KEYS = (
     "arpu_growth",
     "subscription_growth",
     "services_growth",
+    "comp_sales",
+    "noncomp_growth",
+    "other_income_growth",
 )
 TREE_METHOD = driver_tree.TREE_METHOD  # rows a driver tree compiles; sliders leave them
 
@@ -667,6 +707,8 @@ def available(payload: dict[str, Any]) -> set[str]:
         need = set(required_drivers(base))
         if base.get("template") == "bank":
             return keys | (need & {*DRIVER_KEYS, *FADE_KEYS})
+        if base.get("template") == "retail":
+            return keys | {"retail_comp"} | (need & {*DRIVER_KEYS, *FADE_KEYS} & set(SPEC))
         if base.get("template") == "saas":
             # the SaaS build's own drivers; one revenue-growth slider only when revenue is the general line
             # (S&M and G&A replace SG&A, so no opex total; buybacks follow free cash flow, so no payout total)
@@ -706,10 +748,17 @@ def read(payload: dict[str, Any], case: str) -> dict[str, float | None]:
     for k in SAAS_ALIAS:
         d = alias_driver(vals, k)
         out[k] = out.get(d) if d else None
+    comps = _comps(vals)
+    out["retail_comp"] = _blend(vals, comps, periods[0]) if periods and comps else None
     weights = payload.get("case_weights") or DEFAULT_WEIGHTS
     for c in CASES:
         out[f"weight_{c}"] = weights.get(c, 0.0)
     return out
+
+
+def _comps(vals: dict[str, Any]) -> list[str]:
+    """The comparable-sales drivers of a retail case: the company's, or one per segment."""
+    return [k for k in vals if k == "comp_sales" or k.startswith(model3.COMP_PREFIX)]
 
 
 def _blend(vals: dict[str, dict[str, float]], keys: list[str], period: str) -> float | None:
@@ -728,6 +777,26 @@ def write(payload: dict[str, Any], case: str, key: str, value: float | None) -> 
         key = d
     out = copy.deepcopy(payload)
     periods = ((out.get("schedules") or {}).get("base") or {}).get("periods") or []
+    if key == "retail_comp":
+        comp = read(out, case)["retail_comp"]
+        if value is None or comp is None or not periods:
+            return out
+        n = len(periods)
+        for d in _comps(_case_values(out, case)):
+            path = _case_values(out, case)[d]
+            # the move fades to nothing by the last year, so each segment keeps its own long-run rate
+            out = _set_driver(
+                out,
+                case,
+                d,
+                {
+                    p: round(
+                        float(path.get(p) or 0.0) + (value - comp) * (1 - i / (n - 1) if n > 1 else 1.0), 6
+                    )
+                    for i, p in enumerate(periods)
+                },
+            )
+        return out
     owned = tree_owned(out, case)
     if key in ("growth_y1", "growth_final") and value is not None:
         cur = read(out, case)

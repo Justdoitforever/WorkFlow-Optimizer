@@ -89,6 +89,24 @@ def _saas(forecast: dict[str, Any], base: dict[str, Any]) -> str | None:
     return None  # "total": the general build below
 
 
+def _retail(forecast: dict[str, Any], base: dict[str, Any]) -> str:
+    from erw.engine import retail_model as rm
+
+    r = base["retail"]
+    if r["mode"] == "segments":
+        names = join_names([str(s["label"]) for s in r["segments"]][:5])
+        build = f"comparable sales and other growth for each of {names}"
+    else:
+        build = _with(forecast, "comp_sales", "comparable sales growth")
+        if r["mode"] == "stores":
+            build += " plus net new stores at a share of an average store's sales"
+        else:
+            build += " plus growth from new stores and other sales"
+    if r["streams"]:
+        build += f", with {join_names([rm.STREAMS[k].lower() for k in r['streams']])} on its own growth rate"
+    return build
+
+
 def _bank(forecast: dict[str, Any], base: dict[str, Any]) -> str:
     from erw.engine import bank_model as bm
 
@@ -167,7 +185,7 @@ def _segments(forecast: dict[str, Any], base: dict[str, Any]) -> str | None:
 def revenue_build(forecast: dict[str, Any] | None) -> str | None:
     """How the approved model builds revenue ("net revenue retention on last year's revenue (123% in
     FY27E) plus ..."), or None without an approved forecast. Completes "We model revenue from ..."."""
-    from erw.engine import bank_model, saas_model
+    from erw.engine import bank_model, retail_model, saas_model
 
     forecast = forecast or {}
     base = (forecast.get("schedules") or {}).get("base") or {}
@@ -175,6 +193,8 @@ def revenue_build(forecast: dict[str, Any] | None) -> str | None:
         return None
     if bank_model.is_bank(base):
         return _bank(forecast, base)
+    if retail_model.is_retail(base):
+        return _retail(forecast, base)
     if saas_model.is_saas(base) and (got := _saas(forecast, base)):
         return got
     if got := _trees(forecast):

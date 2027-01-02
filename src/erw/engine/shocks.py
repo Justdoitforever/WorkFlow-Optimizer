@@ -294,8 +294,10 @@ def size(
 # ------------------------------------------------------------------ which drivers a shock acts on
 def _growth_parts(base: dict[str, Any], have: set[str]) -> list[tuple[str, float]]:
     """The revenue build's growth drivers with the value at which each adds no growth."""
-    from erw.engine import bank_model, saas_model
+    from erw.engine import bank_model, retail_model, saas_model
 
+    if retail_model.is_retail(base):
+        return [(d, 0.0) for d in retail_model.comp_drivers(base) if d in have]
     if bank_model.is_bank(base):
         names = ("loan_growth", "deposit_growth", "other_growth", "lt_debt_growth")
         return [(d, 0.0) for d in names if d in have]

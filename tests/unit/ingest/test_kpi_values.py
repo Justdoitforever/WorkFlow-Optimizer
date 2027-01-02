@@ -128,6 +128,19 @@ def test_a_table_titled_with_the_measure_gives_its_total_row_and_skips_the_adjus
     ]
 
 
+def test_a_row_in_dollars_is_not_a_growth_rate():
+    """An average ticket of $58.96 is not growth of 58.96%; the row that prints growth is still read."""
+    for rows in (
+        [["", "13 Weeks"], ["Average ticket", "$58.96"]],
+        [["", "Three Months Ended"], ["", "September 30, 2025"], ["Average ticket", "$58.96"]],
+    ):
+        got = kv.read(page(fx.table(rows)), template_by_id("retail"), QUARTER)
+        assert got.values == [] and any("in dollars" in x for x in got.left_out)
+    rows = [["", "Three Months Ended"], ["", "September 30, 2025"], ["Average ticket", "2.0%"]]
+    got = kv.read(page(fx.table(rows)), template_by_id("retail"), QUARTER)
+    assert [v.value for v in got.values] == [0.02]
+
+
 def test_a_total_under_a_heading_that_is_the_measure_with_its_unit():
     html = page(
         fx.table(

@@ -1,6 +1,7 @@
 """Back-test the forecast: what the workbench would have forecast on a past date, against what was then
-reported (erw.services.backtest). Reads SEC EDGAR company facts only; creates no run and changes nothing
-in the database.
+reported (erw.services.backtest). Reads SEC EDGAR only: company facts, and for an industry with store figures
+(retail) the annual reports and releases filed by the date. Creates no run and changes nothing in the
+database.
 
     uv run python scripts/backtest.py PGR XOM MSFT --as-of 2022-12-31 --as-of 2023-12-31
 
@@ -37,6 +38,7 @@ def main(argv: list[str] | None = None, client: object = None) -> int:
     from erw.config import settings
     from erw.ingest.sec import default_client
     from erw.services import backtest as bt
+    from erw.services import store_history
 
     sec = client or default_client()
     results: list[dict] = []
@@ -57,9 +59,20 @@ def main(argv: list[str] | None = None, client: object = None) -> int:
             sic = f"{sub.get('sic') or ''} {sub.get('sicDescription') or ''}".strip()
         except Exception:  # noqa: BLE001 - the industry is then "not known": the general build, said so
             sic = ""
+
+        def stores(view: dict, module: str, day: str, name: str = str(match.name)) -> dict:
+            return store_history.payload(sec, view, module, name, day)  # type: ignore[arg-type]
+
         for day in args.as_of:
             try:
-                r = bt.run(facts, day, sic=sic, name=match.name, ticker=str(match.ticker or ticker).upper())
+                r = bt.run(
+                    facts,
+                    day,
+                    sic=sic,
+                    name=match.name,
+                    ticker=str(match.ticker or ticker).upper(),
+                    store_reader=stores,
+                )
             except Exception as exc:  # noqa: BLE001 - one company's failure is reported, the rest still run
                 failed.append(
                     {"ticker": f"{ticker} as of {day}", "why": f"{type(exc).__name__}: {exc}"[:200]}

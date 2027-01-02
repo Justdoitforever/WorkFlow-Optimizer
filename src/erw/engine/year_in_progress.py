@@ -105,7 +105,11 @@ def lines(
     """``block["profit"]`` for a ``schedules.current_year`` block: each line's quarters for this year, last
     year and the year before, and ``missing`` (line and reason). ``{}`` when no quarter of the year is used
     for revenue either, or for a template that sets its own year."""
-    if not block.get("apply") or not block.get("quarters") or base.get("template"):
+    if (
+        not block.get("apply")
+        or not block.get("quarters")
+        or base.get("template") not in (None, "", "retail")
+    ):
         return {}
     fy = int(str(block["fy"])[2:6])
     done = sorted(block["quarters"], key=quarters.qkey)
@@ -539,7 +543,12 @@ def apply(
         for key, driver in ((GROSS, "gross_margin"), ("rd", "rd_pct"), ("sga", "sga_pct")):
             if driver not in plain["base"]:
                 est["lines"].pop(key, None)  # this build has no such driver: the line sets nothing
-        goal = targets(base, plain["base"], est, float(year["total"]), settings)
+        own = plain["base"]
+        if base.get("template") == "retail":  # its sales build, as the growth rate the statements read
+            from erw.engine import retail_model
+
+            own = retail_model.to_general(base, own)[0]
+        goal = targets(base, own, est, float(year["total"]), settings)
     left = 0.0  # the share of the year still to come
     if goal and year:
         left = sum(float(v) for v in year["remaining"].values()) / float(year["total"])

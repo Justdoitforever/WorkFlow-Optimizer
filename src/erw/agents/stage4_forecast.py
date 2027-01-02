@@ -17,11 +17,12 @@ It never writes statements: the engine recomputes those from whatever assumption
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from erw.agents.base import AgentContext, register
 from erw.domain.models import ClaimType, Evidence, Proposal, StageId
-from erw.engine import bank_model, latest, model3, quarters, saas_model, shocks
+from erw.engine import bank_model, latest, model3, quarters, retail_model, saas_model, shocks
 from erw.engine.forecast import CASES, DRIVERS, LATEST_DRIVERS, default_cases, required_drivers
 from erw.engine.history import HistoryTable, base_gap, base_rates, base_year, history_table
 from erw.ingest import share_splits
@@ -81,6 +82,9 @@ class ForecastAgent:
         template = industry_library.forecast_template(pack)
         if template == saas_model.TEMPLATE:
             self._saas(ctx, table, history, base, rates, pack)
+            return None
+        if template == retail_model.TEMPLATE:
+            self._retail(ctx, table, history, base, rates, pack)
             return None
         if template != bank_model.TEMPLATE:
             return None
@@ -201,6 +205,48 @@ class ForecastAgent:
         base["industrial"] = block
         if block.get("not_reported"):
             ctx.notes.append("Orders and backlog: " + "; ".join(block["not_reported"]) + ".")
+
+    @staticmethod
+    def _retail(
+        ctx: AgentContext,
+        table: HistoryTable,
+        history: dict[str, Any],
+        base: dict[str, Any],
+        rates: dict[str, Any],
+        pack: str,
+    ) -> None:
+        """The retail template (erw.engine.retail_model), when the store figures of Stage 3 hold what it
+        needs; otherwise the general model stays, and the note says what is missing."""
+        block, why = retail_block(ctx, table, history, base, pack)
+        if block is None and not why:
+            ctx.notes.append(
+                "The general model is used, as asked under Add inputs (not the retail template)."
+            )
+            return
+        if block is None:
+            ctx.notes.append(
+                f"The {pack} industry module asks for the retail forecast template, but {why}: the general "
+                "three-statement model is used instead. Retailers that sell mostly online report no "
+                "comparable sales and stay on it."
+                + (
+                    " To use the retail template all the same, type 'use the retail template' "
+                    "under Add inputs "
+                    "and run the agent again."
+                    if "its format is" in why
+                    else ""
+                )
+            )
+            return
+        base["template"] = retail_model.TEMPLATE
+        base["template_from"] = pack
+        base["retail"] = block
+        rates.update(retail_model.retail_rates(block, rates))
+        left = "; ".join(f"{x['what']} ({x['why']})" for x in block["excluded"])
+        ctx.notes.append(
+            f"Retail template. {retail_model.MODES[block['mode']]}. Comparable sales {block['comp_from']}."
+            + (f" Left out: {left}." if left else "")
+            + f" {block['leases']['text']}"
+        )
 
     def _latest(
         self,
@@ -361,6 +407,8 @@ class ForecastAgent:
         self._industrial(ctx, table, base)
         capital = self._template(ctx, table, history, base, rates)
         self._latest(ctx, table, history, base, rates)
+        if retail_model.is_retail(base):
+            base["retail"]["first_year_reported"] = any("latest" in r for r in rates.values())
         from erw.ingest import industry_library
 
         rule = industry_library.current_year_rule(_pack_id(ctx))
@@ -407,6 +455,16 @@ class ForecastAgent:
                 f"{base['cash']:,.0f}, debt {base['debt']:,.0f} ($ millions). Revenue: {s['mode_label']}. "
                 + " ".join(s.get("uses") or [])
                 + f" Forecast years {base['periods'][0]} to {base['periods'][-1]}."
+            )
+        elif retail_model.is_retail(base):
+            r = base["retail"]
+            base_text = (
+                f"Retail template (industry module {base.get('template_from')}). Base year {base['label']} "
+                f"(ended {base['fy_end']}, "
+                f"{r['calendar']['weeks'].get('FY' + base['fy_end'][:4], 52)} weeks) from "
+                f"approved Stage 3 facts: revenue {base['revenue']:,.0f}, cash {base['cash']:,.0f}, debt "
+                f"{base['debt']:,.0f} ($ millions). {retail_model.MODES[r['mode']]}; comparable sales "
+                f"{r['comp_from']}. Forecast years {base['periods'][0]} to {base['periods'][-1]}."
             )
         else:
             base_text = (
@@ -468,12 +526,18 @@ class ForecastAgent:
             if not rows:
                 continue
             lever = saas_model.lever(base) if saas_model.is_saas(base) else ""
+            if retail_model.is_retail(base):
+                lever = retail_model.comp_drivers(base)[0]
             growth = next((a for a in rows if a["driver"] in ("revenue_growth", "loan_growth", lever)), None)
             path = ", ".join(f"{v:.1%}" for v in growth["values"].values()) if growth else ""
             what = (
                 "Loan growth"
                 if growth and growth["driver"] == "loan_growth"
-                else (model3.spec(lever).label if growth and growth["driver"] == lever else "Revenue growth")
+                else (
+                    model3.spec(lever, base).label
+                    if growth and growth["driver"] == lever
+                    else "Revenue growth"
+                )
             )
             proposals.append(
                 Proposal(
@@ -518,6 +582,39 @@ def _shock_text(blk: dict[str, Any], case: str) -> str:
 def _pack_id(ctx: AgentContext) -> str:
     business = ctx.input.effective().get(StageId.BUSINESS.key) or {}
     return str(business.get("industry_pack_id") or "")
+
+
+def retail_block(
+    ctx: AgentContext, table: HistoryTable, history: dict[str, Any], base: dict[str, Any], pack: str
+) -> tuple[dict[str, Any] | None, str]:
+    """(``schedules.base.retail``, "") when the run's forecast is the retail template, else (None, why not);
+    why is "" when the analyst asked for the general model."""
+    data = history.get("store_data") or {}
+    choice = _template_choice(ctx)
+    if choice is False:
+        return None, ""
+    if choice:
+        data = {**data, "use_template": True}
+    if not model3.is_detailed(base):
+        return None, "the base year has no balance-sheet detail"
+    if not data.get("rows"):
+        problems = data.get("problems") or []
+        return None, (
+            "its filings could not be read: " + "; ".join(str(p) for p in problems)
+            if problems
+            else "no store figures (comparable sales, store counts) were read or accepted in Stage 3"
+        )
+    return retail_model.retail_base(table, data, base, pack)
+
+
+def _template_choice(ctx: AgentContext) -> bool | None:
+    """The analyst's own choice under Add inputs: True for the retail template, False for the general model,
+    None when nothing was typed. The newest entry wins."""
+    for u in reversed(ctx.input.user_inputs):
+        m = re.search(r"\buse the (retail|general) (?:forecast )?(?:template|model)\b", str(u.content), re.I)
+        if m:
+            return m.group(1).lower() == "retail"
+    return None
 
 
 def _capital_input(ctx: AgentContext) -> dict[str, Any] | None:
