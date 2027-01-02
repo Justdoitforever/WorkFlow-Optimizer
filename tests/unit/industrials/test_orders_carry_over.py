@@ -129,6 +129,16 @@ def test_the_forecast_implies_orders_at_the_base_years_delivery_share() -> None:
     assert ind.forward({"backlog": {"FY2025": 900.0}}, periods, revenue) == {}
 
 
+def test_the_build_note_names_what_stage_3_lacks_and_does_not_say_it_has_everything() -> None:
+    from erw.engine import model_guide as mg
+
+    bare = mg.build_note(mg.for_module("industrials", "by industry", company(REV)))
+    assert "has what it needs" not in bare
+    assert "not in Stage 3: Backlog (remaining performance obligation); Orders" in bare
+    held = mg.build_note(mg.for_module("industrials", "by industry", company(REV) + backlog(BACKLOG)))
+    assert "Backlog (remaining performance obligation)" not in held and "Orders" in held
+
+
 # ------------------------------------------------------------------ exhibits
 def test_the_exhibits_draw_history_and_the_implied_forecast() -> None:
     facts = company(REV) + backlog(BACKLOG) + due_rows(0.6, 12)

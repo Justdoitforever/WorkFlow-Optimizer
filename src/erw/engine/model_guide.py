@@ -192,6 +192,14 @@ def build_note(guide: dict[str, Any]) -> str:
             + "; no ".join(f"{n['label']} ({n['where']})" for n in missing)
             + ". Until then the general build is used."
         )
+    optional = [
+        str(n.get("label"))
+        for n in guide.get("needs") or []
+        if guide.get("stage3") and not n.get("required") and not n.get("have")
+    ]
+    if optional and not [n for n in guide.get("needs") or [] if n.get("required")]:
+        # a build with no required line still starts; what it would use and Stage 3 lacks is named
+        return f"{head} It runs on what Stage 3 holds; not in Stage 3: " + "; ".join(optional) + "."
     return f"{head} Stage 3 has what it needs."
 
 

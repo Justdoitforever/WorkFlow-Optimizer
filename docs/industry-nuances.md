@@ -378,6 +378,13 @@ library: `captive_finance` (`erw.ingest.captive_finance`, `erw.engine.captive`).
   profit its base-year share of revenue. The split is read from the latest two annual reports, so history
   is restated at the base year's shares. Cash is consolidated unless the report tags it by business. The
   arm's depreciation on leased equipment is not taken out of EBITDA.
+- **Cost of debt and the bridge follow the same split.** A company with a finance arm often prints no
+  interest line of its own, so Stage 5 reads the cost of debt on the rest of the company: its interest
+  over its debt, both from the annual report's split (interest cover, then the rating's spread). The
+  check "cost of debt within 3% of the forecast's interest rate" compares with that same rate, not with
+  Stage 4's rate on all debt. In the bridge, the debt that is split is the latest filing's where it
+  gives one, else the Stage 4 base year's; with no debt figure at all nothing is split and no debt is
+  written (a 10-Q that tags cash but no debt total is not "no debt").
 
 ### Broker targets read backwards (any industry)
 

@@ -1201,12 +1201,21 @@ def consistency_checks(
     debt_rate = forecast_driver(forecast, "debt_rate")
     kd = _num(inp.get("cost_of_debt"))
     if debt_rate and kd is not None and dcf_applies:
-        gap = abs(kd - debt_rate[0])
+        rate, what = debt_rate[0], "Stage 4 interest rate"
+        # with a finance arm apart, Stage 4's rate spreads the product business's interest over all debt
+        # (erw.engine.captive): the borrowing cost to compare is that interest over the debt it is paid on
+        split = ((forecast.get("schedules") or {}).get("base") or {}).get("captive") or {}
+        own = split.get("product") or {} if split.get("available") else {}
+        own_interest, own_debt = _num(own.get("interest")), _num(own.get("debt"))
+        if own_interest and own_debt and own_debt > 0:
+            rate = abs(own_interest) / own_debt
+            what = f"interest on the debt outside {split.get('label') or 'the finance arm'}"
+        gap = abs(kd - rate)
         out.append(
             _check(
                 f"Cost of debt within {COST_OF_DEBT_GAP:.0%} of the forecast's interest rate on debt",
                 gap <= COST_OF_DEBT_GAP + 1e-9,
-                f"WACC pre-tax cost of debt {kd:.1%} vs Stage 4 interest rate {debt_rate[0]:.1%} "
+                f"WACC pre-tax cost of debt {kd:.1%} vs {what} {rate:.1%} "
                 "(marginal vs current borrowing cost).",
                 ov,
             )

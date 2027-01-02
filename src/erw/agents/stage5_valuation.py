@@ -469,7 +469,14 @@ def wacc_proposals(
     ):
         rf = val._num(inputs.get("risk_free")) or 0.045
         interest, ebit = val._num(base.get("interest_expense")), val._num(base.get("operating_income"))
-        filed = (abs(interest) / debt) if interest and debt else None
+        kd_debt = debt
+        if not interest:
+            # a company with a finance arm often prints no interest line of its own: the annual report's
+            # split gives the product business's interest and debt (the arm's interest is an operating cost)
+            interest, kd_debt, said = _product_interest(base, debt)
+            if said:
+                ctx.notes.append(said)
+        filed = (abs(interest) / kd_debt) if interest and kd_debt else None
         cover = ebit / abs(interest) if interest and ebit is not None else None
         # interest cover says something about credit only for a company that borrows on its earnings: not
         # for one with net cash (cover measures a token debt) or with no operating profit to cover with
@@ -752,6 +759,29 @@ def bridge_proposals(
     ]
 
 
+def _product_interest(base: dict[str, Any], debt: float) -> tuple[float | None, float, str]:
+    """(interest, debt, note) of the business without its finance arm, from Stage 4's split
+    (erw.engine.captive), for the cost of debt of a company whose history has no interest line. Without a
+    split on file, or without both figures in it: (None, the debt given, "") and nothing is read."""
+    from erw.engine import captive
+
+    if not captive.available(base):
+        return None, debt, ""
+    c = captive.block(base)
+    product = c.get("product") or {}
+    interest, own = val._num(product.get("interest")), val._num(product.get("debt"))
+    if not interest or not own or own <= 0:
+        return None, debt, ""
+    label = c.get("label") or "the finance arm"
+    return (
+        interest,
+        own,
+        f"Cost of debt is read on the company without {label}: interest ${abs(interest):,.0f}m on debt "
+        f"${own:,.0f}m at {c.get('end') or 'the base year end'} (the annual report's split; {label}'s own "
+        "interest is an operating cost and its debt funds its receivables).",
+    )
+
+
 def _captive_bridge(forecast: dict[str, Any], inputs: dict[str, Any], proposed: dict[str, Any]) -> list[str]:
     """A captive finance arm in the bridge (erw.engine.captive): debt becomes the rest of the company's
     debt and the arm's debt is listed beside it, not subtracted. Returns the sentences for the rationale.
@@ -769,7 +799,13 @@ def _captive_bridge(forecast: dict[str, Any], inputs: dict[str, Any], proposed: 
         proposed["captive"] = {"treatment": how, "why": why}
         return [f"finance arm not separated ({why}): all debt is subtracted"]
     share = captive.debt_share(base)
-    whole = val._num(proposed.get("debt")) or 0.0
+    # the latest filing's debt where the bridge holds one, else the Stage 4 base year's (a 10-Q that
+    # tags cash but no debt total leaves the bridge without a debt figure: that is not "no debt")
+    whole = val._num(proposed.get("debt"))
+    if whole is None:
+        whole = val._num(base.get("debt"))
+    if whole is None:
+        return [f"{c.get('label') or 'the finance arm'}: no debt figure to split, so the bridge is unchanged"]
     arm = round(whole * share, 3)
     proposed["debt"] = round(whole - arm, 3)
     label = c.get("label") or "the finance arm"

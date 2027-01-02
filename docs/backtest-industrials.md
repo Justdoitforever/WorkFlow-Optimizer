@@ -133,3 +133,9 @@ company facts, not a forecast error). With it the medians are the same to within
   the quarterly and annual revenue tags differ and no full year of quarters proves they are the same
   measure (ETN 2020 and 2021, HON 2019, CMI 2020: year-1 revenue errors of 16% to 21%). This is the general
   model's guard, unchanged here.
+
+## Regression
+
+Adobe, JPMorgan, Costco, Exxon and Microsoft at the same six cut-off dates (30 forecasts): every score,
+note and revenue build is identical before the industrials work and after all of it, the carry-over and
+the rehearsal fixes included (checked 2027-01-02 on the commit that added this section).

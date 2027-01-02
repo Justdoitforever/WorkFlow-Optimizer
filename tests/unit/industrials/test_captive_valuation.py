@@ -130,6 +130,55 @@ def test_a_finance_arm_the_filing_does_not_split_stays_consolidated_and_says_so(
     assert captive.adjust(partial, [1000.0], [600.0])["value"] == 0.0
 
 
+def test_the_bridge_splits_the_debt_it_holds_and_never_invents_a_zero() -> None:
+    from erw.agents.stage5_valuation import _captive_bridge
+
+    f = forecast()
+    share = captive.debt_share(f["schedules"]["base"])
+    # the latest filing gave a newer debt figure: that one is split
+    newer: dict = {"debt": 720.0, "cash": 50.0}
+    lines = _captive_bridge(f, {}, newer)
+    assert newer["debt"] == pytest.approx(720.0 * (1 - share), abs=0.01)
+    assert newer["captive"]["finance_debt"] == pytest.approx(720.0 * share, abs=0.01)
+    assert "debt without Financial Products" in lines[0]
+    # the latest filing gave cash only: the Stage 4 base year's debt is split, not zero
+    cash_only: dict = {"cash": 50.0}
+    _captive_bridge(f, {}, cash_only)
+    base_debt = f["schedules"]["base"]["debt"]
+    assert base_debt > 0 and cash_only["debt"] == pytest.approx(base_debt * (1 - share), abs=0.01)
+    assert cash_only["captive"]["finance_debt"] == pytest.approx(base_debt * share, abs=0.01)
+    # no debt figure anywhere: nothing is split and no debt is written
+    bare = {"schedules": {"base": {**f["schedules"]["base"], "debt": None}}, "statements": f["statements"]}
+    nothing: dict = {"cash": 50.0}
+    said = _captive_bridge(bare, {}, nothing)
+    assert "debt" not in nothing and "captive" not in nothing and "no debt figure to split" in said[0]
+
+
+def test_cost_of_debt_reads_the_product_business_only_when_the_split_holds_it() -> None:
+    from erw.agents.stage5_valuation import _product_interest
+
+    base = forecast()["schedules"]["base"]
+    interest, debt, said = _product_interest(base, 600.0)
+    assert (interest, debt) == (6.0, 100.0)
+    assert "without Financial Products: interest $6m on debt $100m" in said
+    # no split on file, or a split without the product business's interest: nothing is read
+    assert _product_interest(forecast(split=False)["schedules"]["base"], 600.0) == (None, 600.0, "")
+    partial = {"captive": {"available": True, "finance": {"debt": 500.0}, "product": {"debt": 100.0}}}
+    assert _product_interest(partial, 600.0) == (None, 600.0, "")
+
+
+def test_the_cost_of_debt_check_compares_with_the_debt_the_interest_is_paid_on() -> None:
+    from erw.engine import valuation as v
+
+    name = "Cost of debt within"
+    f = forecast()  # product business: interest 6 on debt 100 = 6.0%; Stage 4's rate is 6 / 600 = 1.0%
+    got = next(c for c in v.consistency_checks({"cost_of_debt": 0.055}, f, {}) if name in c["name"])
+    assert got["status"] == "pass" and "outside Financial Products 6.0%" in got["detail"]
+    plain = forecast(split=False)
+    got = next(c for c in v.consistency_checks({"cost_of_debt": 0.055}, plain, {}) if name in c["name"])
+    assert "Stage 4 interest rate" in got["detail"] and "outside" not in got["detail"]
+
+
 def test_history_is_restated_to_the_same_basis() -> None:
     f = forecast()
     rows = [{"end": "2025-12-31", "revenue": 1100.0, "ebitda": 253.0, "ebit": 220.0, "debt": 600.0}]
