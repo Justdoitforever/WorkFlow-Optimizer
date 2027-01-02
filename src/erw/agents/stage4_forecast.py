@@ -300,6 +300,8 @@ class ForecastAgent:
             splits = share_splits.splits_of(history.get("share_basis"))
             base["share_basis"] = {"splits": [s.as_dict() for s in splits]}
             ctx.notes.append(split_note)
+        if base.get("cost_build_note"):
+            ctx.notes.append(str(base["cost_build_note"]))
         capital = self._template(ctx, table, history, base, rates)
         self._latest(ctx, table, history, base, rates)
         from erw.ingest import industry_library

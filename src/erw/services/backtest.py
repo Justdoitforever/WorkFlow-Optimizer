@@ -48,6 +48,8 @@ METRICS = {
     "eps_diluted": ("Diluted EPS", "pct"),
 }
 HORIZONS = 5
+# the figures whose downside..upside range is checked against the reported figure
+RANGED = ("revenue", "operating_income", "operating_margin", "net_income")
 
 
 class LookAhead(RuntimeError):
@@ -339,7 +341,8 @@ def run(
                 continue
             row[metric] = {"forecast": f, "actual": act, "error": e}
             lo, hi = cases["downside"][metric].get(label), cases["upside"][metric].get(label)
-            if lo is not None and hi is not None and metric in ("revenue", "operating_income"):
+            if lo is not None and hi is not None and metric in RANGED:
+                row[metric].update(downside=min(lo, hi), upside=max(lo, hi))
                 row[metric]["in_range"] = min(lo, hi) <= act <= max(lo, hi)  # type: ignore[operator]
             n = (ref.get(label) or {}).get(metric)
             if metric == "operating_margin" and ref.get(label, {}).get("operating_income") is not None:

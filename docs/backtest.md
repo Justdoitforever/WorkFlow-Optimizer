@@ -81,3 +81,15 @@ What it shows, and what to make of it:
   figures that are not XBRL facts, so the banks ran on the general model's balance build (revenue 22% off
   one year ahead, worse than the reference) and the insurers on a general build, not premiums and float.
 - Diluted EPS was left unscored for 7 companies whose share basis changed or may have changed.
+
+## Found by a wider run (50 companies, six year-end dates, 2027-01-01)
+
+- **Gross profit without operating income.** A company that files gross profit and no operating income
+  (integrated oil companies file cost of purchases, and no total of production, exploration and other
+  operating costs) was modelled as gross margin less the few cost lines it does file, which left most
+  operating costs out: net income came out at two to five times what was reported, in every year. Such a
+  company is now built from one margin on revenue (the pre-tax margin where no operating margin exists),
+  with no interest added on top, and the forecast agent says so (`history.NO_OPERATING_INCOME`). Median
+  net income error two years ahead fell from 33.4% to 30.1% on the 300 forecasts.
+- Result cells now keep the downside and upside beside the forecast, and the operating margin and net
+  income also say whether the reported figure fell inside them.

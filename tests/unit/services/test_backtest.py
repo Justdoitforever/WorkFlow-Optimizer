@@ -129,6 +129,12 @@ def test_the_forecast_is_scored_against_each_later_year_as_first_filed():
         first["operating_income"]["forecast"] / rev["forecast"] - 0.2
     )
     assert isinstance(rev["in_range"], bool) and "eps_diluted" in first
+    # the cases are kept with the figure, so a report can show how wide they were
+    assert rev["downside"] <= rev["forecast"] <= rev["upside"]
+    assert rev["in_range"] == (rev["downside"] <= rev["actual"] <= rev["upside"])
+    assert {"downside", "upside", "in_range"} <= set(first["operating_margin"]) and "in_range" in first[
+        "net_income"
+    ]
     assert first["eps_diluted"]["actual"] == pytest.approx(1150.0 * 0.15 / 100.0)
     assert r["limits"] == list(bt.LIMITS) and r["facts"]["latest_filing"] == "2022-02-15"
 

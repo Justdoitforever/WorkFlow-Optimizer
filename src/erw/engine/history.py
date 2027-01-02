@@ -662,6 +662,15 @@ DETAIL_FLOWS = (
 )
 
 
+NO_OPERATING_INCOME = (
+    "Gross profit is reported but operating income is not, and it could not be derived (pre-tax income "
+    "plus interest expense needs both figures). The costs between gross profit and profit are therefore "
+    "not known line by line, so costs are one margin on revenue (the pre-tax margin where no operating "
+    "margin exists), not gross margin less operating costs. Add operating income in Stage 3 to build "
+    "costs by line."
+)
+
+
 def base_year(t: HistoryTable, years: int = 5) -> dict[str, Any] | None:
     """Latest fiscal year: income statement, opening balance sheet (every line the linked model uses) and
     forecast period labels."""
@@ -713,6 +722,14 @@ def base_year(t: HistoryTable, years: int = 5) -> dict[str, Any] | None:
         and ie
         and ie > FINANCIAL_INTEREST * base["revenue"]
     )
+    if base["gross_profit"] is not None and base["operating_income"] is None:
+        # gross profit without operating income: the costs between the two are not known (an oil major
+        # files cost of purchases, and no total of its production, exploration and other operating costs).
+        # Gross margin less the few cost lines that are filed would leave the rest out and overstate
+        # profit several times over, so the model is built from one margin on revenue instead.
+        base["gross_profit_reported"] = base["gross_profit"]
+        base["gross_profit"] = None
+        base["cost_build_note"] = NO_OPERATING_INCOME
     segs = segment_lines(t, end)
     if segs:
         base["segments"] = segs

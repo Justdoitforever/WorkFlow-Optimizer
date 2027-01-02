@@ -170,6 +170,13 @@ DEFAULT_NOTES = {
 }
 
 
+def pretax_stands_in(base: dict[str, Any], rates: dict[str, Any]) -> bool:
+    """The model's one margin is the pre-tax margin: no gross profit build, no operating margin history."""
+    return (
+        base.get("gross_profit") is None and not rates.get("ebit_margin") and bool(rates.get("pretax_margin"))
+    )
+
+
 def default_value(driver: str, base: dict[str, Any], rates: dict[str, Any]) -> tuple[float, str]:
     """(default value, how it was set) for a flat driver."""
     if driver in ("debt_issuance", "debt_repayment"):
@@ -195,6 +202,9 @@ def default_value(driver: str, base: dict[str, Any], rates: dict[str, Any]) -> t
         return 0.01, "Default 1%"
     if driver in ("debt_rate", "cash_yield") and base.get("interest_in_operations"):
         return 0.0, "Financial company: interest is in revenue and operating costs, not financing"
+    if driver in ("debt_rate", "cash_yield") and pretax_stands_in(base, rates):
+        # the margin is the pre-tax margin, which is after interest: a default rate would take it twice
+        return 0.0, "The margin is the pre-tax margin, which is already after interest: none added"
     fallback, lo, hi, key = DEFAULTS.get(driver, (0.0, -1e9, 1e9, "avg3"))
     hist = rates.get(driver)
     if driver == "buyback_pct" and hist and rates.get("dividend_pct"):
