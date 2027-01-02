@@ -337,6 +337,40 @@ check failed is shown as "Could not be checked", never as "no news".
   the capital-structure line reads "Not used", and no cost of debt or target structure is proposed.
 - **Found on:** JPM, whose WACC line read "No debt on the balance sheet".
 
+### A finance arm beside a product business (captive finance)
+
+Any company that lends to its own customers (machinery, trucks, cars), not one industry. Rules in the
+library: `captive_finance` (`erw.ingest.captive_finance`, `erw.engine.captive`).
+
+- **Read, never estimated (Stage 3).** The split comes from the annual report's own tagged data: the
+  figures reported for a member that names the finance arm ("Financial Products", "Financial Services",
+  "… Credit") on the product, segment, consolidation or legal-entity axis. The arm's debt is the sum of
+  its debt lines; the rest is the other businesses' lines or consolidated debt less the arm's. Rows go on
+  Segments & KPIs with model keys `captive.finance.*`, `captive.product.*` and `captive.consolidated.debt`.
+- **When it is not used.** The parts must fit the consolidated lines (2%); debt tagged to the arm must
+  include long-term debt (commercial paper alone is part of its debt); interest reported outside the arm
+  with no debt outside it means the split is incomplete. A report that names a finance arm but does not
+  tag its debt (its split is only in the untagged supplemental consolidating data) gets a Stage 3 flag,
+  and Stages 4 and 5 keep the consolidated treatment and say so. An unreadable filing proposes nothing.
+  A company where the "arm" is more than half of revenue is a lender, not a captive.
+- **Interest (Stage 4).** The arm's interest is already an operating cost. The rate charged below
+  operating income is the rest of the company's interest over all debt, so interest is not counted twice.
+- **Valuation (Stage 5).** Three treatments, chosen in this order; `inputs.industry.captive_treatment`
+  overrides:
+  - `separate`: the product business on EBITDA without the arm's profit and on net debt without the arm's
+    debt; the arm added at 1.0x book equity where the report tags its assets and liabilities, else at 10x
+    its profit after tax. Both multiples are library defaults the analyst can change.
+  - `funding`: the arm's debt left out of net debt, its profit (after its own interest) kept in EBITDA.
+    Used when the report gives the arm's debt but no profit or value.
+  - `consolidated`: nothing separated (no split on file, or the analyst's choice).
+  The DCF and P/E run on consolidated cash flow and earnings: they take the funding view of debt and never
+  add the arm's value a second time. The bridge lists the arm's debt beside the debt line, not subtracted.
+  The company's own historical multiples are restated to the same basis.
+- **Limits.** The arm is not forecast on its own: its debt keeps its base-year share of debt and its
+  profit its base-year share of revenue. The split is read from the latest two annual reports, so history
+  is restated at the base year's shares. Cash is consolidated unless the report tags it by business. The
+  arm's depreciation on leased equipment is not taken out of EBITDA.
+
 ### Peer sets
 
 Who is proposed, in order (Stage 2): competitors management names (its filings and calls, and rivals whose
@@ -354,6 +388,9 @@ own additions:
 - common stock of an operating company: no fifth-letter Q (bankruptcy), W, R or U tickers, no blank-check
   company by name or SIC 6770;
 - listed on a US exchange (the SEC record's exchanges; over-the-counter only fails);
+- not a lender when the company is not a financial company: a bank named as a competitor competes with
+  the company's customer financing, and is valued on book value and earnings, not on enterprise value
+  (`captive_finance.lender_modules` in the library; checked on the peers Stage 2 proposes);
 - revenue within 20x of the company's, either way (checked in Stage 5 against the forecast's base year,
   and on the Stage 2 page once both companies' figures are loaded).
 
@@ -597,12 +634,13 @@ representative, not exhaustive, and belong in the library file, not in code.
 - **What analysts model.** Segment sales as volume, price and currency; orders and backlog as the check on
   the next year; segment margins. Backlog growth is the leading figure. The app reads backlog but no driver
   uses it, so the current year's growth fades over the forecast.
-- **Captive finance.** A maker that lends to its customers carries the finance arm's debt. Analysts value
-  the industrial business on its own debt and the finance arm on its book value. The app takes total debt
-  against consolidated EBITDA, which overstates leverage and understates the equity value.
-- **Interest is split.** The finance arm's interest is an operating cost and the rest is tagged separately,
-  often by segment only, so total interest expense may not be found.
+- **Captive finance.** A maker that lends to its customers carries the finance arm's debt. The finance
+  arm is read from the annual report's tagged data and valued apart: see "A finance arm beside a product
+  business" above. Where the report does not tag the split (the supplemental consolidating data only),
+  the consolidated treatment stays with a flag.
 - **Peers.** A bank that lends to the same customers can appear as a competitor (of the finance arm). It is
-  not a valuation peer.
+  kept as context and left out of the multiples (see "Peer sets").
+- **Backlog timing.** The share of the remaining performance obligation due within the stated months is
+  read from the annual report where it gives one share with one period (`rpo_due_share`, `rpo_due_months`).
 - **Speed.** Wide segment tables made one table pattern backtrack exponentially (over 15 minutes). Every
   pattern in `erw.ingest` and `erw.nlp` is now timed by a test (`tests/unit/perf/test_regex_speed.py`).

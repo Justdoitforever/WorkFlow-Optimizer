@@ -316,6 +316,12 @@ def case_shock_measures() -> dict[str, dict[str, Any]]:
     return {str(k): dict(v) for k, v in got.items() if isinstance(v, dict)}
 
 
+def captive_finance() -> dict[str, Any]:
+    """How a maker's own finance arm is recognised and valued (``captive_finance``): member_words /
+    not_words (regexes on a member's name), max_revenue_share, valuation, lender_words."""
+    return dict(_raw().get("captive_finance") or {})
+
+
 def higher_is_worse() -> frozenset[str]:
     """Model drivers where a higher value hurts (cost and loss ratios)."""
     return frozenset(str(d) for d in _raw().get("cost_drivers") or ())
@@ -326,6 +332,7 @@ __all__ = [
     "GENERIC_ID",
     "Module",
     "acquired_measures",
+    "captive_finance",
     "case_shock_measures",
     "case_shocks",
     "esg_material",

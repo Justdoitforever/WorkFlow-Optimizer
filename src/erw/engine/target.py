@@ -205,7 +205,23 @@ def series(
     gains = _n((industry or {}).get("gains_on_sale")) or 0.0
     ffo = [x + (d or 0.0) - gains if x is not None else None for x, d in zip(ni, da, strict=True)]
     ffops = [x / s if x is not None and s else None for x, s in zip(ffo, sh, strict=True)]
+    # a captive finance arm (erw.engine.captive): its debt is left out of net debt and, when it is valued
+    # apart, its profit out of EBITDA. EBIT, earnings and cash flow stay consolidated.
+    from erw.engine import captive
+
+    tax = captive.tax_of(forecast, case)
+    cap = captive.adjust(base, rev, debt, str((industry or {}).get("captive_treatment") or ""), tax)
+    if cap:
+        debt = [
+            d - f if d is not None and f is not None else d
+            for d, f in zip(debt, cap["finance_debt"], strict=True)
+        ]
+        ebitda = [
+            e - x if e is not None and x is not None else e
+            for e, x in zip(ebitda, cap["profit"], strict=True)
+        ]
     return {
+        "captive": cap,
         "periods": periods,
         "dated": dated,
         "ends": [e.isoformat() if e else None for e in ends],
@@ -381,8 +397,12 @@ def price_target(
         if nd is None:
             nd = bridge_net_debt(inputs)
         other = other_bridge(inputs)
-        eq = ev - nd + other
+        cap = s.get("captive") or {}
+        eq = ev - nd + other + (cap.get("value") or 0.0)
         out.update(ev=ev, net_debt_at_target=nd, other_bridge=other, equity_value=eq, shares=shares)
+        if cap:
+            # the finance arm apart: its debt is not in ``nd``; valued apart, its value is added here
+            out["captive"] = {k: cap.get(k) for k in ("treatment", "label", "value", "debt_share", "text")}
         if not shares:
             out["note"] = "Diluted shares missing."
             return out

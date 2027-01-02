@@ -147,6 +147,46 @@ class ForecastAgent:
             + (f" Not reported, so not modelled or estimated: {missing}." if missing else "")
         )
 
+    @staticmethod
+    def _captive(
+        ctx: AgentContext, table: HistoryTable, history: dict[str, Any], base: dict[str, Any]
+    ) -> None:
+        """A captive finance arm (erw.engine.captive), for any company whose Stage 3 holds the split: the
+        base year carries it, so interest is charged on the rest of the company's debt only and Stage 5
+        values the two apart. A finance arm the filing does not split is carried as "not separated", with
+        the reason, and the consolidated treatment stays."""
+        from erw.engine import captive
+
+        flags = [
+            str(f.get("title") or "")
+            for f in history.get("flags") or []
+            if isinstance(f, dict) and f.get("status", "open") != "dismissed"
+        ]
+        split = captive.from_history(table, str(base["fy_end"]), flags)
+        if not split:
+            return
+        base["captive"] = split
+        if split.get("available"):
+            fin, prod = split["finance"], split["product"]
+            ctx.notes.append(
+                f"Finance arm ({split['label']}): its debt ${fin['debt']:,.0f}m is apart from the rest of "
+                f"the company's ${prod['debt']:,.0f}m at {split['end']}. Interest below operating income "
+                "is charged on the rest only"
+                + (
+                    f" (${prod['interest']:,.0f}m; the arm's ${fin['interest']:,.0f}m is an operating cost)"
+                    if "interest" in prod and "interest" in fin
+                    else " where the filing gives that interest"
+                )
+                + ", and Stage 5 leaves the arm's debt out of net debt."
+            )
+        else:
+            ctx.notes.append(
+                "Finance arm not separated: "
+                + str(split.get("why") or "the split is not on file")
+                + ". Interest is charged on all debt and Stage 5 subtracts all of it (the consolidated "
+                "treatment), which overstates both for a company that lends to its customers."
+            )
+
     def _latest(
         self,
         ctx: AgentContext,
@@ -302,6 +342,7 @@ class ForecastAgent:
             ctx.notes.append(split_note)
         if base.get("cost_build_note"):
             ctx.notes.append(str(base["cost_build_note"]))
+        self._captive(ctx, table, history, base)
         capital = self._template(ctx, table, history, base, rates)
         self._latest(ctx, table, history, base, rates)
         from erw.ingest import industry_library

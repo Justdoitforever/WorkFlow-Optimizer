@@ -726,6 +726,7 @@ def bridge_proposals(
             ", ".join(f"{k} {v['value']:,.0f}M" for k, v in bal.items())
             + f" at {when['period']} ({when.get('form', '')}), replacing the {base_end} year-end balances",
         )
+    lines += _captive_bridge(forecast, inputs, proposed)
     if dil.get("diluted"):
         lines.append(f"diluted shares {dil['diluted']:,.1f}M by the treasury-stock method")
     return [
@@ -749,6 +750,60 @@ def bridge_proposals(
             ],
         )
     ]
+
+
+def _captive_bridge(forecast: dict[str, Any], inputs: dict[str, Any], proposed: dict[str, Any]) -> list[str]:
+    """A captive finance arm in the bridge (erw.engine.captive): debt becomes the rest of the company's
+    debt and the arm's debt is listed beside it, not subtracted. Returns the sentences for the rationale.
+    A finance arm the filing does not split leaves the bridge as it is and says so."""
+    from erw.engine import captive
+
+    base = (forecast.get("schedules") or {}).get("base") or {}
+    c = captive.block(base)
+    if not c:
+        return []
+    chosen = str((inputs.get("industry") or {}).get("captive_treatment") or "")
+    how = captive.treatment(base, chosen, captive.tax_of(forecast))
+    if how == captive.CONSOLIDATED:
+        why = str(c.get("why") or "the analyst chose the consolidated treatment")
+        proposed["captive"] = {"treatment": how, "why": why}
+        return [f"finance arm not separated ({why}): all debt is subtracted"]
+    share = captive.debt_share(base)
+    whole = val._num(proposed.get("debt")) or 0.0
+    arm = round(whole * share, 3)
+    proposed["debt"] = round(whole - arm, 3)
+    label = c.get("label") or "the finance arm"
+    value = captive.finance_value(c, captive.tax_of(forecast)) if how == captive.SEPARATE else {}
+    proposed["captive"] = {
+        "treatment": how,
+        "label": label,
+        "finance_debt": arm,
+        "debt_share": round(share, 4),
+        "value": value.get("value"),
+        "text": value.get("text", ""),
+    }
+    proposed["items"] = [i for i in proposed.get("items") or [] if i.get("key") != "captive_finance_debt"] + [
+        {
+            "key": "captive_finance_debt",
+            "label": f"Debt of {label} (funds its receivables)",
+            "value": arm,
+            "sign": "-",
+            "include": False,
+            "note": "Left out of net debt: it is repaid by the arm's receivables, and its interest is an "
+            "operating cost. Already taken out of the debt line above.",
+            "source": str(c.get("source") or "Stage 3 finance-arm rows"),
+            "period": str(c.get("end") or ""),
+            "form": "10-K",
+            "url": "",
+        }
+    ]
+    out = [
+        f"debt without {label}: {proposed['debt']:,.0f}M ({label}'s {arm:,.0f}M, {share:.0%} of debt, "
+        "funds its receivables and is left out)"
+    ]
+    if value:
+        out.append(f"for EV multiples, {value['text']}, adding {value['value']:,.0f}M")
+    return out
 
 
 def sec_peer(ticker: str) -> dict[str, Any] | None:
@@ -1231,6 +1286,17 @@ def _history_years(ctx: AgentContext) -> list[dict[str, Any]]:
                 "securities": t.stock("securities", e),
             }
         )
+    # a captive finance arm: the history on the basis the forecast is valued on (erw.engine.captive)
+    from erw.engine import captive
+
+    forecast = ctx.input.inherited.get(StageId.FORECAST.key) or {}
+    chosen = str(
+        (((ctx.current_payload or {}).get("inputs") or {}).get("industry") or {}).get("captive_treatment")
+        or ""
+    )
+    rows, note = captive.history_view(forecast, chosen, rows)
+    if note and note not in ctx.notes:
+        ctx.notes.append(note)
     return rows
 
 

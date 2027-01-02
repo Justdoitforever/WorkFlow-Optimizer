@@ -205,6 +205,14 @@ def default_value(driver: str, base: dict[str, Any], rates: dict[str, Any]) -> t
     if driver in ("debt_rate", "cash_yield") and pretax_stands_in(base, rates):
         # the margin is the pre-tax margin, which is after interest: a default rate would take it twice
         return 0.0, "The margin is the pre-tax margin, which is already after interest: none added"
+    if driver == "debt_rate":
+        # a captive finance arm: its interest is an operating cost, so the rate charged below operating
+        # income is the rest of the company's interest over all debt (erw.engine.captive)
+        from erw.engine import captive
+
+        own = captive.product_interest_rate(base)
+        if own is not None:
+            return own
     fallback, lo, hi, key = DEFAULTS.get(driver, (0.0, -1e9, 1e9, "avg3"))
     hist = rates.get(driver)
     if driver == "buyback_pct" and hist and rates.get("dividend_pct"):

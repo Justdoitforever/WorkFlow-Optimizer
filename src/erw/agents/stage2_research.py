@@ -499,7 +499,7 @@ def suggest_peers(
         prof = pq.profile(client, cik) if cik else None
         if prof is None:
             unread.append(ticker)
-        got = pq.assess({"ticker": ticker, "name": name}, prof)
+        got = pq.assess({"ticker": ticker, "name": name}, prof, own_module=pack.pack_id)
         return {"context_only": True, "context_reason": got["reason"]} if got["context_only"] else {}
 
     for h in order:

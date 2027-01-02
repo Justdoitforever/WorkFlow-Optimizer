@@ -148,6 +148,9 @@ class HistoryAgent:
         from erw.agents.stage3_acquisitions import acquisition_proposals
 
         proposals += acquisition_proposals(self.agent_id, ctx, client, cik, companyfacts, facts)
+        from erw.agents.stage3_captive import captive_proposals
+
+        proposals += captive_proposals(self.agent_id, ctx, client, cik, facts)
         layout_skipped: list[str] = []
         proposals += self._company_proposals(ctx, client, cik, companyfacts, current, layout_skipped)
         proposals += _superseded(self.agent_id, every, proposals)

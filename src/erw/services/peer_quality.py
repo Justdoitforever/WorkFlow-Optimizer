@@ -86,15 +86,38 @@ def size_reason(peer: float | None, own: float | None, what: str = "revenue") ->
     return None
 
 
+def lender_reason(peer_sic: str, own_module: str) -> str | None:
+    """The sentence when the peer is a lender and the company is not a financial company: a bank that
+    lends to the same customers competes with the company's finance arm, and is valued on book value and
+    earnings, not on enterprise value. None when it does not apply or the company's industry is not known
+    (then nothing is held against the peer). Which industries count comes from the industry library
+    (``captive_finance.lender_modules`` / ``financial_modules``)."""
+    from erw.ingest import industry_library
+
+    rules = industry_library.captive_finance()
+    if not peer_sic or not own_module or own_module in (rules.get("financial_modules") or ()):
+        return None
+    module = industry_library.module_for_sic(peer_sic)
+    if module is None or module.id not in (rules.get("lender_modules") or ()):
+        return None
+    return (
+        f"it is a lender (SIC {peer_sic}, {module.label}): it competes with the company's customer "
+        "financing, not with its products, and is valued on book value and earnings rather than "
+        "enterprise value"
+    )
+
+
 def assess(
     peer: dict[str, Any],
     prof: dict[str, Any] | None = None,
     row: dict[str, Any] | None = None,
     own: dict[str, Any] | None = None,
+    own_module: str = "",
 ) -> dict[str, Any]:
     """``{context_only, reason, unchecked}`` for one peer. ``prof`` = ``profile`` (None: the SEC record was
     not read); ``row`` / ``own`` = the peer's and the company's latest annual figures (``revenue`` in $M),
-    None when not loaded. A peer the analyst put back (``quality_override``) is never context only."""
+    None when not loaded. ``own_module``: the company's industry module, for the lender rule
+    (``lender_reason``). A peer the analyst put back (``quality_override``) is never context only."""
     if peer.get("quality_override"):
         return {"context_only": False, "reason": "", "unchecked": []}
     reasons = listing_reasons(
@@ -103,6 +126,9 @@ def assess(
         str((prof or {}).get("sic") or ""),
         (prof or {}).get("exchanges") if prof is not None else None,
     )
+    lender = lender_reason(str((prof or {}).get("sic") or ""), own_module)
+    if lender:
+        reasons.append(lender)
     unchecked: list[str] = []
     if prof is None:
         unchecked.append("listing and SIC code not checked (the SEC record was not read)")

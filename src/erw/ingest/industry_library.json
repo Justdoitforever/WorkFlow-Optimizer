@@ -1058,6 +1058,15 @@
     }
   ],
   "valuation_defaults": {"terminal_value_by_profile": {"cyclical": {"normalise": "mid_cycle", "min_years": 5, "why": "earnings follow the economic cycle; analysts value cyclical companies on mid-cycle margins"}, "semis": {"normalise": "mid_cycle", "min_years": 5, "why": "semiconductor demand and pricing run in cycles; analysts value on mid-cycle margins"}}},
+  "captive_finance": {
+    "about": "A maker's own finance arm (erw.ingest.captive_finance, erw.engine.captive): how it is recognised in a filing's tagged data and how it is valued apart from the product business. member_words / not_words are regexes on the member's name and label on the product, segment, consolidation or legal-entity axis. max_revenue_share: above this share of company revenue the 'arm' is the business itself (a bank, a lender), not a captive. valuation: the product business is valued on its own debt; the arm at book_multiple x its book equity when the filing gives its assets and liabilities, else at earnings_multiple x its profit after tax at the company's tax rate; the analyst can change either with a source. lender_modules / financial_modules: a competitor whose SIC code belongs to a lender module lends to the same customers (it competes with the finance arm) and is not a valuation peer of a company outside the financial modules (erw.services.peer_quality).",
+    "member_words": ["financial products", "financial services?", "\\bfinanc(?:e|ing|ial)\\b.*\\b(?:arm|subsidiar|compan|corp)", "\\bcredit\\b(?! loss)", "\\bcaptive\\b", "\\bacceptance\\b"],
+    "not_words": ["excluding", "other than", "all other", "elimination"],
+    "max_revenue_share": 0.5,
+    "valuation": {"book_multiple": 1.0, "earnings_multiple": 10.0, "why": "a captive lender is valued near book value, or on about ten times earnings where its book value is not reported; its debt funds its receivables and is left out of the product business's net debt"},
+    "lender_modules": ["banks"],
+    "financial_modules": ["banks", "insurance", "asset_managers", "payments", "reits"]
+  },
   "case_shock_measures": {
     "about": "What a case_shocks effect is sized on (erw.engine.shocks, erw.services.case_evidence). kind growth or ratio; worse: the direction that hurts; growth / num / den name items of benchmarks.items (@revenue: the module's revenue item; several num: the first the company reports); benchmark: the benchmarks metric that gives the industry range (absent: no industry range); rates: the Stage 3 ratios (schedules.base_rates) used when SEC company facts cannot be read.",
     "revenue_growth": {"label": "Revenue growth", "kind": "growth", "worse": "down", "growth": "@revenue", "benchmark": "revenue_growth", "street": "revenue", "rates": ["revenue_growth"]},
