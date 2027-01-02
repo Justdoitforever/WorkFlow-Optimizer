@@ -421,12 +421,21 @@ def add_linked_model(wb: Workbook, forecast: dict[str, Any], case: str = "base")
         None,
         lambda c, p: f"={R('interest_income', c)}-{R('interest_expense', c)}",
     )
+    if has("other_income"):
+        bk.line(
+            S,
+            "other_income",
+            "Other income (expense) and minority interests, pre-tax",
+            None,
+            lambda c, p: f"={I('other_income', c, S)}",
+        )
+    other_inc = (lambda c: f"+{R('other_income', c)}") if has("other_income") else (lambda c: "")
     bk.line(
         S,
         "pretax_income",
         "Pre-tax income",
         b0.get("pretax_income"),
-        lambda c, p: f"={R('operating_income', c)}+{R('net_interest', c)}",
+        lambda c, p: f"={R('operating_income', c)}+{R('net_interest', c)}{other_inc(c)}",
         total=True,
     )
     bk.line(

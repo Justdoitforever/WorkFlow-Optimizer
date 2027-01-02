@@ -84,6 +84,7 @@ IS_ROWS: list[Row] = [
     ("operating_margin", "Operating margin", "ratio", 1),
     ("interest_income", "Interest income", "item", 1),
     ("interest_expense", "Interest expense", "item", -1),
+    ("other_income", "Other income (expense) and minority interests, pre-tax", "item", 1),
     ("pretax_income", "Pre-tax income", "subtotal", 1),
     ("income_tax", "Income tax", "item", -1),
     ("tax_rate", "Effective tax rate", "ratio", 1),

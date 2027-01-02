@@ -543,9 +543,107 @@ def current_year_view(payload: dict[str, Any], case: str) -> Any:
                 className="d-flex align-items-center",
             ),
             html.Div(text, className="erw-hint"),
+            *_profit_view(payload, block),
         ],
         className="erw-dt-card",
     )
+
+
+def _profit_view(payload: dict[str, Any], block: dict[str, Any]) -> list[Any]:
+    """The lines below revenue in the year in progress: reported so far, the rest, the basis, and what the
+    forecast leaves for the quarters still to come beside what the company has done and guided."""
+    from erw.engine import year_in_progress as yp
+    from erw.engine.sanity import fmt
+
+    profit = block.get("profit") or {}
+    sched = payload.get("schedules") or {}
+    if not profit:
+        return []
+    missing = profit.get("missing") or []
+    out: list[Any] = []
+    if profit.get("lines"):
+        out.append(
+            dbc.Switch(
+                id=_id("cyprofit", "current"),
+                value=bool(profit.get("apply")),
+                label="Reported quarters also set margins, interest, tax and shares",
+                className="mb-0 mt-2",
+                disabled=not block.get("apply"),
+            )
+        )
+    est = sched.get(yp.SUMMARY) or {}
+    lines = est.get("lines") or {}
+
+    def n(key: str, v: float) -> str:
+        return f"{v:,.1f}" if key == yp.SHARES else f"{v:,.0f}"
+
+    if lines:
+        later = ", ".join(est.get("quarters") or [])
+        out.append(
+            dbc.Table(
+                [
+                    html.Thead(
+                        html.Tr(
+                            [
+                                html.Th(x)
+                                for x in ("Base case", "So far", later, "Year", "Rest of the year from")
+                            ]
+                        )
+                    ),
+                    html.Tbody(
+                        [
+                            html.Tr(
+                                [
+                                    html.Td(yp.LABELS[k]),
+                                    html.Td(n(k, e["ytd"])),
+                                    html.Td(" / ".join(n(k, v) for v in e["rest"].values())),
+                                    html.Td(n(k, e["total"])),
+                                    html.Td(e["how"]),
+                                ]
+                            )
+                            for k, e in lines.items()
+                        ]
+                    ),
+                ],
+                size="sm",
+                className="mt-2 mb-1",
+                style={"fontSize": "13px"},
+            )
+        )
+    left = sched.get("year_implied") or {}
+    for r in left.get("rows") or []:
+        u = r["unit"]
+        g = r.get("guidance")
+        basis = {"gaap": "GAAP", "non_gaap": "non-GAAP"}.get((g or {}).get("basis", ""), "basis not stated")
+        outside = bool(g) and not g["low"] - 1e-9 <= r["value"] <= g["high"] + 1e-9
+        out.append(
+            html.Div(
+                f"{r['label']} left for {', '.join(left['quarters'])}: {fmt(r['value'], u)}. "
+                f"{r['latest'][0]}: {fmt(r['latest'][1], u)}; "
+                f"reported range {fmt(r['low'], u)} to {fmt(r['high'], u)}."
+                + (f" Company guidance {fmt(g['low'], u)} to {fmt(g['high'], u)} ({basis})." if g else "")
+                + (f" {r['side'].capitalize()} the reported range: check it." if r["side"] else "")
+                + (" Outside the company's guidance." if outside else ""),
+                className="erw-hint" + (" text-danger" if r["side"] or outside else ""),
+            )
+        )
+    notes = [*missing, *(est.get("not_set") or [])]
+    if notes:
+        out.append(html.Div("Left on the annual default: " + "; ".join(notes) + ".", className="erw-hint"))
+    if est.get("released"):
+        out.append(
+            html.Div(
+                "Set by you, so not changed: " + ", ".join(spec_label(d) for d in est["released"]) + ".",
+                className="erw-hint",
+            )
+        )
+    return out
+
+
+def spec_label(driver: str) -> str:
+    from erw.engine import model3
+
+    return model3.spec(driver).label
 
 
 def quarters_view(payload: dict[str, Any], case: str, street: dict[str, Any]) -> Any:
@@ -800,6 +898,20 @@ def register_callbacks(app, payload_id: Any, case_id: str, scope_id: str | None 
         if not values or not ctx.triggered or ctx.triggered[0].get("value") is None:
             return no_update
         new = set_current_year(_load(payload_text), values[0])
+        return no_update if new is None else json.dumps(new, indent=2, default=str)
+
+    @app.callback(
+        Output(payload_id, "value", allow_duplicate=True),
+        Input({"type": f"{P}-cyprofit", "key": ALL}, "value"),
+        State(payload_id, "value"),
+        prevent_initial_call=True,
+    )
+    def _current_profit(values, payload_text):  # type: ignore[no-untyped-def]
+        from erw.engine import year_in_progress
+
+        if not values or not ctx.triggered or ctx.triggered[0].get("value") is None:
+            return no_update
+        new = year_in_progress.switch(_load(payload_text), bool(values[0]))
         return no_update if new is None else json.dumps(new, indent=2, default=str)
 
     @app.callback(

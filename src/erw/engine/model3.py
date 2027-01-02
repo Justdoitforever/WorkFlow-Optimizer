@@ -68,6 +68,10 @@ DRIVER_SPECS: dict[str, DriverSpec] = {
     "nwc_pct": DriverSpec("Net working capital % revenue", "rate", "working_capital"),
     "debt_rate": DriverSpec("Interest rate on debt", "rate", "financing"),
     "cash_yield": DriverSpec("Interest earned on cash", "rate", "financing"),
+    # only in a forecast whose year in progress is set from its quarters (erw.engine.year_in_progress)
+    "other_income": DriverSpec(
+        "Other income (expense) and minority interests, pre-tax ($M)", "money", "financing"
+    ),
     "debt_issuance": DriverSpec("Debt issued ($M)", "money", "financing"),
     "debt_repayment": DriverSpec("Debt repaid ($M)", "money", "financing"),
     "dividend_pct": DriverSpec("Dividends % net income", "payout", "financing"),
@@ -439,7 +443,8 @@ def _year(
         y["interest_income"], y["interest_expense"] = interest_guess
     y["net_interest"] = y["interest_income"] - y["interest_expense"]
     # 6) tax, net income
-    pretax = ebit + y["net_interest"]
+    y["other_income"] = _d(drivers, "other_income", p)
+    pretax = ebit + y["net_interest"] + y["other_income"]
     tax_rate = _d(drivers, "tax_rate", p)
     y["pretax_income"] = pretax
     y["income_tax"] = max(pretax, 0.0) * tax_rate
@@ -641,6 +646,11 @@ def project(
     if not shares:
         for k in ("diluted_shares", "eps_diluted", "dps"):
             inc[k] = [inc[k][0], *[None] * len(periods)]
+    if "other_income" in drivers:
+        at = list(inc)
+        at.insert(at.index("pretax_income"), "other_income")
+        inc["other_income"] = row("other_income", None)
+        inc = {k: inc[k] for k in at}
     bs = {k: row(k) for k in BS_LINES}
     cf = {k: row(k, None) for k in CF_LINES}
     for k in ("net_income", "da", "sbc", "capex", "dividends", "buybacks", "ending_cash"):

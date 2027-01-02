@@ -587,6 +587,17 @@ def recalc(payload: dict[str, Any]) -> dict[str, Any]:
             schedules.get("bank_capital") or {},
         )
         by_case = _drivers_by_case(assumptions)
+    if not bank_model.is_bank(base) and not saas_model.is_saas(base):
+        # costs, interest, tax and shares of the year in progress, from its reported quarters
+        from erw.engine import year_in_progress
+
+        out = year_in_progress.apply({**out, "assumptions": assumptions}, estimates, settings_of(schedules))
+        schedules = out["schedules"]
+        assumptions = flag_outliers(out["assumptions"], rates, base)
+        by_case = _drivers_by_case(assumptions)
+        if year_in_progress.OTHER not in by_case.get("base", {}):
+            for rows in held.values():  # the cases copied it from the base case, which has none now
+                rows.pop(year_in_progress.OTHER, None)
     if held:  # after every step that sets the base case: the risks are moves from its finished drivers
         out = shocks.apply({**out, "assumptions": assumptions}, held, estimates.get("base"))
         schedules = out["schedules"]
@@ -625,6 +636,13 @@ def recalc(payload: dict[str, Any]) -> dict[str, Any]:
         sched["year_check"] = check
     else:
         sched.pop("year_check", None)
+    sched.pop("year_implied", None)
+    if (block.get("profit") or {}).get("lines") and "base" in statements:
+        from erw.engine import year_in_progress
+
+        left = year_in_progress.implied(sched, statements["base"], out.get("guidance_track") or [])
+        if left:
+            sched["year_implied"] = left  # what the year leaves for the quarters still to come
     out["schedules"] = sched
     return out
 

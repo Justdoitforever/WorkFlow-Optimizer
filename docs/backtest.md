@@ -47,6 +47,11 @@ every later figure and asserts the forecast does not move.
 - In a year already in progress at the cut-off the workbench also used the reported quarters and the
   reference did not, which favours the workbench at one year ahead.
 
+## What changed since the first run
+
+- 2027-01-01: the current year's profit follows the reported quarters. Year 1 operating margin, net income
+  and EPS are closer; year 2 is not. Before and after on 40 companies: `year-in-progress.md`.
+
 ## First run (2026-12-31)
 
 24 large companies across 15 industries, as of the end of 2021, 2022 and 2023: 72 forecasts, all scored.

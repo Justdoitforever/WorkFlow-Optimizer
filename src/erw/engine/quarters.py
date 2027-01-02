@@ -186,7 +186,38 @@ def quarterly(facts: list[dict[str, Any]], item: str, fy_ends: list[str]) -> dic
                 "source": f"derived: FY{y} less Q1-Q3 ({src.split(';')[0]})",
                 "derived": True,
             }
+    for y, (total, src) in years.items():  # a tag changed during the year: see _q4_share
+        q123 = [out.get(qlabel(q, y)) for q in (1, 2, 3)]
+        if qlabel(4, y) in out or not all(q123):
+            continue
+        rest = total - sum(p["value"] for p in q123 if p)
+        if _q4_share(out, years, y, rest / total if total else 0.0):
+            out[qlabel(4, y)] = {
+                "value": round(rest, 4),
+                "source": f"derived: FY{y} less Q1-Q3 ({src.split(';')[0]}; the tag changed during the year, "
+                "and the quarter's share of it matches the year next to it)",
+                "derived": True,
+            }
     return dict(sorted(out.items(), key=lambda kv: qkey(kv[0])))
+
+
+SHARE_TIE = 0.05  # a fourth quarter's share of its year may differ this much (of itself) from a neighbour's
+
+
+def _q4_share(
+    out: dict[str, dict[str, Any]], years: dict[int, tuple[float, str]], y: int, share: float
+) -> bool:
+    """Whether FY``y`` less its first three quarters can be its fourth although they are filed under different
+    XBRL concepts (a company that changed its revenue tag between two filings). Two measures of revenue
+    differ by what one leaves out, and that whole year's difference would land in this one quarter; so it is
+    accepted only when the quarter's share of the year is that of the year before or after."""
+    for near in (y - 1, y + 1):
+        q4 = out.get(qlabel(4, near))
+        if q4 and near in years and years[near][0] > 0 and share > 0:
+            want = q4["value"] / years[near][0]
+            if abs(share / want - 1) <= SHARE_TIE if want > 0 else False:
+                return True
+    return False
 
 
 CONCEPT = re.compile(r"\b(us-gaap|dei|[a-z]{2,6}):([A-Za-z0-9]+)")
@@ -292,6 +323,11 @@ def current_year_block(
             "added up, so the year is set by the annual drivers."
         )
         block["apply"] = False
+    from erw.engine import year_in_progress
+
+    profit = year_in_progress.lines(facts, base, fy_ends, block)
+    if profit:
+        block["profit"] = profit  # the lines below revenue, for the general model
     return block
 
 

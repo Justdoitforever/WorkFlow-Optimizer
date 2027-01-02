@@ -242,6 +242,13 @@ def status(payload: dict[str, Any]) -> dict[str, Status]:
                 out[k] = rel("Debt outstanding") if debt or rates.get(k) else opt("No debt in the base year")
             else:
                 out[k] = rel("Cash and securities held") if cash else opt("No cash in the base year")
+        elif k == "other_income":
+            set_now = any(a.get("driver") == k for a in payload.get("assumptions") or [])
+            out[k] = (
+                rel("Set from the reported quarters of the year in progress")
+                if set_now
+                else na("Only in a year in progress whose profit is set from its reported quarters")
+            )
         elif k in ("debt_issuance", "debt_repayment"):
             out[k] = rel("Debt outstanding") if debt else opt("No debt in the base year")
         elif k == "dividend_pct":

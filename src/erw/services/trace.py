@@ -76,7 +76,10 @@ FORMULAS: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "sbc": ("revenue x stock-based compensation % of revenue", ("sbc_pct",)),
     "interest_expense": ("opening debt x interest rate on debt", ("debt_rate",)),
-    "pretax_income": ("operating income + interest income - interest expense", ("debt_rate", "cash_yield")),
+    "pretax_income": (
+        "operating income + interest income - interest expense + other income",
+        ("debt_rate", "cash_yield", "other_income"),
+    ),
     "income_tax": ("pre-tax income x tax rate", ("tax_rate",)),
     "net_income": (
         "(operating income + interest income - interest expense) x (1 - tax rate)",

@@ -271,3 +271,11 @@ def test_non_gaap_sheet_recalculates_to_the_app():
     assert checked == len(NG_CHECK_MAP) * len(periods)
     assert wb[NG_SHEET][f"C{rows['ng_oi'][1]}"].value.startswith("=")
     evaluate_all(wb)
+
+
+def test_the_year_in_progress_recalculates_to_the_app_with_its_other_income_line():
+    from tests.unit.engine import test_year_in_progress as yip
+
+    out = recalc(yip.payload(yip.facts()))
+    assert out["statements"]["base"]["income_statement"]["other_income"][1] != 0
+    _compare(out)

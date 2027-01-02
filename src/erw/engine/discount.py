@@ -190,6 +190,18 @@ SPECS: list[InputSpec] = [
     # $M and $/share inputs: the box takes the wide range; the slider's range is set per company
     # (``bounds``) from the base-year debt, revenue and the buyback price placeholder
     InputSpec(
+        "other_income",
+        "Other income and minority interests, pre-tax",
+        "financing",
+        -1_000_000,
+        1_000_000,
+        1,
+        scale=1.0,
+        unit="$M",
+        help="What net income of the year in progress needs beside operating income, interest and tax, from "
+        "the reported quarters. Later years assume none.",
+    ),
+    InputSpec(
         "debt_issuance",
         "Debt issued per year",
         "financing",
@@ -226,7 +238,7 @@ SPECS: list[InputSpec] = [
         "dilution_pct",
         "New shares issued % opening shares",
         "financing",
-        0,
+        -10,
         10,
         0.1,
         help="Gross issuance from stock compensation and option exercises.",
@@ -432,6 +444,7 @@ DRIVER_KEYS = (
     "buyback_pct",
     "debt_rate",
     "cash_yield",
+    "other_income",
     "debt_issuance",
     "debt_repayment",
     "buyback_price",
@@ -575,8 +588,8 @@ def bounds(payload: dict[str, Any], key: str, current: float | None = None) -> t
     base = (payload.get("schedules") or {}).get("base") or {}
     if s.unit == "$M":
         ref = max(float(base.get("debt") or 0.0), 0.1 * float(base.get("revenue") or 0.0), 10.0)
-        hi = _nice(max(ref, 1.5 * (current or 0.0)))
-        return 0.0, hi, max(_nice(hi / 400), 1.0)
+        hi = _nice(max(ref, 1.5 * abs(current or 0.0)))
+        return (-hi if s.lo < 0 else 0.0), hi, max(_nice(hi / 400), 1.0)
     ref = 3 * max(default_value("buyback_price", base, {})[0], 5.0) if base else 100.0
     hi = _nice(max(ref, 1.5 * (current or 0.0)))
     return 0.0, hi, max(_nice(hi / 1000), 0.01)

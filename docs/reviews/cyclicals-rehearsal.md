@@ -135,7 +135,9 @@ line names them, and it moves the value in both directions.
 
 ## Gaps, ranked
 
-1. **The current year's costs do not follow the quarters already reported.**
+1. **The current year's costs do not follow the quarters already reported.** *Fixed 2027-01-01 for the first
+   forecast year (`docs/year-in-progress.md`): FY26 EPS is now DAL $4.72, CAT $27.01, XOM $10.35. The figures in
+   the rest of this review are from before the fix.*
    - Revenue for FY26 is the reported nine months plus one quarter. The margin is the average of the last two
      years and the latest twelve months, applied to the whole year. Interest and tax are handled the same way.
    - EPS the last quarter would need, against Q3 actual: DAL $3.93 against $1.15; CAT $3.33 against $7.13; XOM

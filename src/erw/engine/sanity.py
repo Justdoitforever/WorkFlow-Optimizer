@@ -660,6 +660,76 @@ def one_off_checks(result: Result, forecast: Mapping[str, Any]) -> None:
             )
 
 
+def rest_of_year_checks(result: Result, forecast: Mapping[str, Any]) -> None:
+    """What the forecast leaves for the quarters still to come (``schedules.year_implied``): flagged when its
+    margin or EPS is outside what the company has reported lately, or outside its own guidance; and a
+    reported quarter whose margin stands apart, which the rest of the year does not repeat."""
+    sched = forecast.get("schedules") or {}
+    left = sched.get("year_implied") or {}
+    names = ", ".join(left.get("quarters") or [])
+    for r in left.get("rows") or []:
+        if r["key"] == "net_income":
+            continue  # the same news as EPS
+        unit, (last_q, last_v) = r["unit"], r["latest"]
+        g = r.get("guidance")
+        off = bool(g) and not g["low"] - 1e-9 <= r["value"] <= g["high"] + 1e-9
+        if not r["side"] and not off:
+            continue
+        seen = f"{fmt(r['low'], unit)} to {fmt(r['high'], unit)} in the quarters reported"
+        text = (
+            f"{left.get('period')} less the quarters reported leaves {r['label'].lower()} of "
+            f"{fmt(r['value'], unit)} for {names}, against {fmt(last_v, unit)} in {last_q} and {seen}."
+        )
+        if off:
+            basis = {"gaap": "GAAP", "non_gaap": "non-GAAP"}.get(g["basis"], "basis not stated")
+            text += (
+                f" The company guides {fmt(g['low'], unit)} to {fmt(g['high'], unit)} "
+                f"({basis}; {g['source']})."
+                + ("" if basis == "GAAP" else " That basis may leave out items ours includes.")
+            )
+        result.flags.append(
+            Flag(
+                id=f"{HISTORY}.rest_of_year.{r['key']}",
+                stage=4,
+                group=HISTORY if r["side"] else GUIDANCE,
+                label=f"{r['label']}: what is left for {names}",
+                text=text,
+                value=r["value"],
+                unit=unit,
+                period=str(left.get("period") or ""),
+                benchmark=seen,
+                source="the reported quarters (Stage 3)",
+                where="Stage 4: current year",
+                direction=r["side"] or ("above" if r["value"] > g["high"] else "below"),
+            )
+        )
+    lines = (sched.get("year_in_progress") or {}).get("lines") or {}
+    for o in (lines.get("operating_income") or {}).get("apart") or []:
+        more = o["gap"] > 0
+        result.flags.append(
+            Flag(
+                id=f"{HISTORY}.margin_apart.{o['quarter'].replace(' ', '_')}",
+                stage=4,
+                group=HISTORY,
+                label=f"Operating margin: {o['quarter']} stands apart",
+                text=(
+                    f"Operating margin in {o['quarter']} was {fmt(o['ratio'], 'pct')}, about "
+                    f"{abs(o['gap']) * 100:.1f} points {'above' if more else 'below'} the latest four "
+                    "quarters after the seasonal pattern. The figures do not say whether it was a one-off "
+                    f"or a change in the business. It is not repeated in {names}. If it is a change, set the "
+                    f"{left.get('period')} margin yourself."
+                ),
+                value=o["ratio"],
+                unit="pct",
+                period=str(left.get("period") or ""),
+                benchmark="the median of the latest four quarters, each with its season taken out",
+                source="the reported quarters (Stage 3)",
+                where="Stage 4: current year",
+                direction="above" if more else "below",
+            )
+        )
+
+
 def _used_drivers(forecast: Mapping[str, Any]) -> set[str]:
     """The drivers the model is built from (a stored driver the template ignores is not checked)."""
     from erw.engine.forecast import required_drivers
@@ -1714,6 +1784,7 @@ def review(
     jump_checks(result, forecast)
     deal_checks(result, forecast)
     one_off_checks(result, forecast)
+    rest_of_year_checks(result, forecast)
     industry_checks(result, forecast, benchmarks)
     street_checks(result, forecast, valuation, street_rows)
     guidance_checks(result, forecast)

@@ -514,8 +514,18 @@ def _current_year(
             + "; ".join(block["bank"]["missing"])
             + "."
         )
-    if all(have.get(k) == block.get(k) for k in ("quarters", "prior", "parts", "bank")):
+    profit, had = block.get("profit") or {}, have.get("profit") or {}
+    if profit.get("missing"):
+        notes.append(
+            f"{block['fy']} so far: not read by quarter, so these lines keep the annual default: "
+            + "; ".join(profit["missing"])
+            + "."
+        )
+    same_profit = all(had.get(k) == profit.get(k) for k in ("lines", "missing"))
+    if same_profit and all(have.get(k) == block.get(k) for k in ("quarters", "prior", "parts", "bank")):
         return []
+    if had.get("lines") and profit.get("lines"):
+        profit["apply"] = bool(had.get("apply"))  # the analyst's switch
     # a block the app itself left off (it could not use the quarters then) is not the analyst's switch
     app_off = not have.get("apply") and have.get("reason") and not have.get("guided")
     if have and "apply" in have and not app_off:
@@ -537,6 +547,12 @@ def _current_year(
                 f"{block['fy']} is partly reported: {q_txt} (revenue, $ millions, from Stage 3). "
                 f"The model sets {block['period']} from them: {how.rstrip('.')}. Accepted guidance for "
                 "the remaining quarters is used when the model recalculates."
+                + (
+                    " Margins, interest, tax and shares also start from the reported quarters; the quarters "
+                    "still to come follow the latest four, with the company's seasonal pattern."
+                    if profit.get("apply")
+                    else ""
+                )
             ),
             evidence=[
                 Evidence(source_type="stage3", ref="revenue", locator=str(src).split(";")[0][:200])
