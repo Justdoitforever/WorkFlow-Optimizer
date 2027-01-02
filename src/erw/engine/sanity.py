@@ -36,6 +36,7 @@ from erw.engine.benchmarks import LABELS, MEASURES, BenchmarkRange, unavailable
 HISTORY, INDUSTRY, STREET, VALUATION, TEMPLATE = "history", "industry", "street", "valuation", "template"
 GUIDANCE = "guidance"
 CASES = "cases"
+TRACK = "track"  # internal: the method's own back-test record. Never report material (support_sentence)
 GROUPS = {
     HISTORY: "Against the company's own history",
     INDUSTRY: "Against the industry",
@@ -43,6 +44,7 @@ GROUPS = {
     GUIDANCE: "Against the company's own guidance",
     VALUATION: "Valuation",
     CASES: "Upside and downside cases",
+    TRACK: "Against this method's track record",
     TEMPLATE: "Industry-specific",
 }
 NOTES_KEY = "sanity_notes"  # payload key (Stage 4 and Stage 5): {flag id: {note, at, value, benchmark}}
@@ -187,6 +189,7 @@ class Result:
     unavailable: list[dict[str, str]] = field(default_factory=list)  # {id, group, label, reason, source}
     rows: list[Row] = field(default_factory=list)
     excluded: list[dict[str, str]] = field(default_factory=list)  # {label, why}: checks that do not apply
+    track: dict[str, Any] | None = None  # the cases beside the back-test record (track_record.compare)
 
     @property
     def open(self) -> list[Flag]:
@@ -233,6 +236,8 @@ def fmt(v: float | None, unit: str = "pct") -> str:
         return f"{v * 100:.1f}%"
     if unit == "pts":
         return f"{v * 100:.0f}"
+    if unit == "pp":
+        return f"{v * 100:.1f} points"
     if unit == "x":
         return f"{v:.1f}x"
     if unit == "usd":
@@ -1755,6 +1760,62 @@ def with_note(
     return out
 
 
+def track_checks(
+    result: Result,
+    forecast: Mapping[str, Any],
+    module: str = "",
+    record: Mapping[str, Any] | None = None,
+    why: str = "",
+) -> None:
+    """Whether the cases are as wide as the method's own record says they should be.
+
+    A case is a scenario with a stated probability (a quarter each, by default), so about half of outcomes
+    should fall between downside and upside. When the cases span less, either side of base, than forecasts
+    built this way have typically missed by, more than half would fall outside: a lasting risk is probably
+    missing, or this company is steadier than the sample and the analyst says why. One flag per measure, at
+    the year where the cases fall shortest. The record is an internal yardstick: the flag and its note stay
+    out of the report. No record, or too few forecasts behind a figure: nothing is flagged and it says so."""
+    from erw.engine import track_record as tr
+
+    if record is None:
+        result.miss(f"{TRACK}.record", TRACK, "Cases against the method's track record", why or "no record")
+        return
+    result.track = tr.compare(forecast, record, module)
+    for row in result.track["rows"]:
+        if row["metric"] not in tr.FLAGGED:
+            continue
+        short = [
+            y
+            for y in row["years"]
+            if y["median"] is not None and y["half"] is not None and 0 <= y["half"] < y["median"]
+        ]
+        if not short:
+            continue
+        y = min(short, key=lambda y: y["half"] / y["median"])
+        unit = row["unit"]
+        where = "this industry" if y["from"] == module and module else "all industries together"
+        result.flags.append(
+            Flag(
+                id=f"{TRACK}.{row['metric']}",
+                stage=4,
+                group=TRACK,
+                label=f"{row['label']} cases against the track record",
+                text=f"{y['period']} {row['label'].lower()}: the cases span "
+                f"{tr.fmt(y['half'], unit)} either side of base (downside {tr.fmt(y['down'], unit, True)}, "
+                f"upside {tr.fmt(y['up'], unit, True)}). Forecasts built this way have typically missed by "
+                f"{tr.fmt(y['median'], unit)} {y['horizon']} year{'' if y['horizon'] == 1 else 's'} ahead, "
+                "so more than half of outcomes would fall outside them. Either a lasting risk is missing "
+                "from the cases, or note why this company is steadier than the sample.",
+                value=y["half"],
+                unit="pp" if unit == "pts" else "pct",
+                period=y["period"],
+                benchmark=f"a typical miss of {tr.fmt(y['median'], unit)} ({y['n']} forecasts, {where})",
+                source=result.track["sample"] + " An internal check: it is not used in the report.",
+                where="Stage 4: the risks behind the cases (Risks behind the cases), or their driver rows",
+            )
+        )
+
+
 def review(
     forecast: Mapping[str, Any] | None,
     valuation: Mapping[str, Any] | None = None,
@@ -1768,8 +1829,13 @@ def review(
     rating: str = "",
     expected_rating: str = "",
     rating_rule: str = "",
+    track: Mapping[str, Any] | None | bool = True,
+    track_group: str = "",
 ) -> Result:
     """Every reasonableness check on one forecast (and its valuation, when there is one).
+
+    ``track``: the method's back-test record (True = the one shipped with the code, False = none);
+    ``track_group``: the industry module's id, for the record's own figures on that industry.
 
     ``benchmarks``: industry range per measure (None = none loaded, which is reported). ``street_rows``:
     Street estimate rows (None = not loaded). ``peers``: the peers' latest-year figures (comps rows).
@@ -1799,6 +1865,11 @@ def review(
         rating_rule=rating_rule,
     )
     case_checks(result, forecast, valuation, rating=rating)
+    if track is not False:
+        from erw.engine import track_record
+
+        rec, why = track_record.shipped() if track is True else (track, "")
+        track_checks(result, forecast, track_group, rec, why)
     stored = {4: notes_of(forecast), 5: notes_of(valuation)}
     for f in result.flags:
         n = stored.get(f.stage, {}).get(f.id)
@@ -1814,7 +1885,7 @@ def review(
 def support_sentence(flag: Flag) -> str:
     """A justified flag as assumption support for the report: what we assume, the benchmark, and why."""
     note = flag.note.strip().rstrip(".")
-    if not note:
+    if not note or flag.group == TRACK:  # the track record is an internal check, not research
         return ""
     period = f" in {flag.period}" if flag.period else ""
     side = f"{flag.direction} " if flag.direction else "against "
@@ -1832,6 +1903,7 @@ __all__ = [
     "GROUPS",
     "GUIDANCE",
     "NOTES_KEY",
+    "TRACK",
     "Flag",
     "Result",
     "Row",

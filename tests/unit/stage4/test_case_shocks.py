@@ -89,12 +89,51 @@ def test_no_source_gives_no_size_and_names_the_failure():
     assert got["size"] is None and "SEC 403" in got["why"]
 
 
-def test_brokers_only_widen_the_downside_and_the_upside_is_capped():
+def test_brokers_only_widen_the_downside():
     street = {"low": -0.1, "high": 0.4, "median": 0.05, "n": 3, "period": "FY2027E", "source": "A, B, C"}
     down = shocks.size(GROWTH, {"industry": IND, "street": street}, "downside", base=0.05)
     assert down["basis"] == shocks.BROKERS and down["size"] == pytest.approx(0.15)
-    up = shocks.size(MARGIN, {"industry": IND}, "upside", cap=0.01)
-    assert up["size"] == 0.01 and "Held at the downside's size" in up["source"]
+    up = shocks.size(GROWTH, {"industry": IND, "street": street}, "upside", base=0.05)
+    assert up["basis"] == shocks.INDUSTRY  # the highest broker estimate never sizes the upside
+
+
+def test_the_upside_is_sized_on_its_own_record_not_held_at_the_downside():
+    # margins that rose by more in their best years than they fell in their worst
+    m = (0.10, 0.14, 0.13, 0.18, 0.17, 0.22, 0.21, 0.26)
+    years = {f"FY{y}": v for y, v in zip(range(2018, 2026), m, strict=True)}
+    ev = {"years": years, "source": "10-K"}
+    down, up = (shocks.size(MARGIN, ev, c) for c in ("downside", "upside"))
+    assert down["size"] == pytest.approx(0.01) and up["size"] == pytest.approx(0.05)
+    assert up["basis"] == shocks.OWN and "best 2 of 7 yearly changes" in up["source"]
+    assert "Held at" not in up["source"]
+
+
+def test_a_short_growth_record_sizes_no_upside_from_its_single_best_year():
+    # four growth rates, three yearly changes: the best year (+50%) may be one the company has outgrown
+    years = {"FY2022": 0.50, "FY2023": 0.07, "FY2024": 0.44, "FY2025": 0.04}
+    got = shocks.size(GROWTH, {"years": years, "source": "10-K"}, "upside", base=0.04)
+    assert got["size"] is None and "too few" in got["why"]
+    longer = {
+        f"FY{y}": g for y, g in zip(range(2019, 2026), (0.5, 0.07, 0.44, 0.04, 0.06, 0.05, 0.09), strict=True)
+    }
+    got = shocks.size(GROWTH, {"years": longer, "source": "10-K"}, "upside", base=0.04)
+    assert got["size"] == pytest.approx(0.205) and "pick-ups" in got["source"]  # not the 46-point level gap
+
+
+def test_an_upside_stands_without_a_downside_size():
+    # margins that only ever rose: no typical bad year, so no downside size; the upside has its own
+    years = {f"FY{y}": 0.10 + 0.02 * i for i, y in enumerate(range(2018, 2026))}
+    ev = {"years": years, "source": "10-K"}
+    assert shocks.size(MARGIN, ev, "downside")["size"] is None
+    assert shocks.size(MARGIN, ev, "upside")["size"] == pytest.approx(0.02)
+
+
+def test_a_recovering_margin_fades_in_the_downside_and_is_kept_in_the_upside():
+    assert shocks.recovers(True, "ratio", "downside") and not shocks.recovers(True, "ratio", "upside")
+    assert shocks.recovers(True, "growth", "upside")  # one year of faster growth: the level stays anyway
+    assert not shocks.recovers(False, "ratio", "downside")
+    assert shocks.gap_path(5, 0.0, False, True) == [1.0, 0.75, 0.5, 0.25, 0.0]
+    assert shocks.gap_path(5, 0.0, False, False) == [1.0] * 5
 
 
 # ------------------------------------------------------------------ the forecast

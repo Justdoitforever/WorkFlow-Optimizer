@@ -291,10 +291,18 @@ check failed is shown as "Could not be checked", never as "no news".
 - **Size.** First the company's own record: the typical year among its worst quarter of years (its weakest growth,
   or how much growth it lost in a slowdown; the yearly falls in a margin). Under four yearly observations, or no
   bad year on record: the industry's median to its weaker quartile. A wider broker range replaces either in
-  the downside. No source: the risk is left out, with the reason. The upside never moves a measure further than the
-  downside does. No size is set, or changed, to reach a value or the share price.
+  the downside. No source: the risk is left out, with the reason. The upside is sized the same way on the best
+  quarter of the record, on its own evidence: it is not held at the downside's size (the back-test showed reported
+  figures above a held upside far more often than the one case in four it stands for; `docs/backtest.md`). No size
+  is set, or changed, to reach a value or the share price.
 - **Shape.** The risk lands in the first year that is still mostly unreported. A risk marked `recovers` (credit
-  losses, fuel, commodity prices) is one bad year; the others narrow over the forecast (growth) or stay (margin).
+  losses, fuel, commodity prices) is one bad year; the others narrow over the forecast (growth) or stay (margin). In the upside a margin gain is
+  kept even where the downside recovers: companies regained a bad margin year within about four years and kept a
+  good one (`shocks.recovers`).
+- **The method's track record** (`erw.engine.track_record`, Stage 4 reasonableness panel) is an internal check,
+  not research output: how far forecasts built this way were from what was reported, beside the run's cases, and
+  a flag when the cases span less than the typical miss. Analysts publish scenarios with probabilities, not error
+  bands, so none of it goes into the report or the Excel model.
 - **Multiples move too** (`erw.engine.comps.case_factors`): from the median to the lower and upper quartile of the
   company's own trailing multiple, else the peers', else the brokers' range. Book-value multiples follow the
   return each case earns instead.

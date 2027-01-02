@@ -257,7 +257,9 @@ def test_hand_entered_facts_are_read():
 
 def test_methods_are_shown(facts_payload):
     methods = {a["driver"]: a["method"] for a in facts_payload["assumptions"] if a["case"] == "base"}
-    assert methods["gross_margin"].startswith("3-yr average")
+    # the margin starts at the latest level and moves to the three-year average (forecast.margin_path)
+    assert methods["gross_margin"].startswith("Last year (FY2026), moving to the normal level")
+    assert "3-yr average" in methods["gross_margin"]
     assert "fading" in methods["revenue_growth"]
     assert methods["debt_issuance"] == "Default: none"
 

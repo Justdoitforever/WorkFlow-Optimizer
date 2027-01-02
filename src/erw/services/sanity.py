@@ -363,6 +363,7 @@ def _run(
     module = str(business.get("industry_pack_id") or "")
     periods = ((((forecast or {}).get("statements") or {}).get("base") or {}).get("periods")) or []
     year = eng._year(periods[0]) if periods else None  # noqa: SLF001
+    rating = rating_context(framing, valuation, view)
     return eng.review(
         forecast,
         valuation,
@@ -372,7 +373,10 @@ def _run(
         rules=industry_library.reasonableness(module),
         module=industry_library.labels().get(module, module),
         history={"net_margin": net_margin},
-        **rating_context(framing, valuation, view),
+        rating=rating["rating"],
+        expected_rating=rating["expected_rating"],
+        rating_rule=rating["rating_rule"],
+        track_group=module,
     )
 
 

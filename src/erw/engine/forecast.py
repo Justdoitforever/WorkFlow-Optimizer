@@ -296,6 +296,31 @@ def buyback_prices(price: float, growth: list[float]) -> list[float]:
     return out
 
 
+def margin_path(driver: str, base: dict[str, Any], rates: dict[str, Any], n: int) -> tuple[list[float], str]:
+    """(value per forecast year, how it was set) of the margin the model is built on (gross margin, or the
+    operating margin where no gross profit is reported).
+
+    It starts at the latest reported level (the latest twelve months, else the last fiscal year) and moves
+    in equal steps to the three-period average, reached in the final year: the run-rate first, the normal
+    level later, as an analyst would set it, and no jump between the year in progress and the next. With no
+    history, or the two levels equal, it is the flat default.
+
+    This is not an accuracy gain: on the back-test's 300 forecasts (docs/backtest.md) neither this path,
+    the flat average nor the latest level held was better two or more years ahead by more than noise."""
+    normal, method = default_value(driver, base, rates)
+    hist = rates.get(driver)
+    flat = [round(normal, 4)] * n
+    if not hist or n < 2:
+        return flat, method
+    _fallback, lo, hi, _key = DEFAULTS.get(driver, (0.0, -1e9, 1e9, "avg3"))
+    raw, how = latest.level(hist, "last")
+    start = _clip(raw, lo, hi)
+    if abs(start - normal) < 5e-5:
+        return flat, method
+    vals = [round(start + (normal - start) * i / (n - 1), 4) for i in range(n)]
+    return vals, f"{how}, moving to the normal level by the final year ({method})"
+
+
 def default_cases(
     base: dict[str, Any],
     rates: dict[str, Any],
@@ -399,12 +424,14 @@ def default_cases(
             else:
                 v, method = default_value(driver, base, rates)
                 vals = [round(v, 4)] * n
+                if driver == margin_key:
+                    vals, method = margin_path(driver, base, rates, n)
                 if driver == margin_key and m_shift:
                     # the case's margin stays inside the company's own range (calibration.case_range)
                     rng = calibration.case_range(
                         hist, model3.spec(driver, base).kind, label=model3.spec(driver, base).label
                     )
-                    vals, held = calibration.hold([round(v + m_shift, 4)] * n, vals, rng)
+                    vals, held = calibration.hold([round(x + m_shift, 4) for x in vals], vals, rng)
                     method += calibration.held_note(periods, held, rng)
                 why = DEFAULT_NOTES.get(driver, "")
             kind = model3.spec(driver, base).kind

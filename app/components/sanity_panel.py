@@ -105,7 +105,10 @@ def _flag_card(stage: StageId, f: eng.Flag) -> html.Div:
             dcc.Textarea(
                 id={"type": NOTE, "stage": int(stage), "flag": f.id},
                 value=f.note,
-                placeholder="Or justify it: why is this number right? (goes in the report)",
+                placeholder="Or say why the cases are right for this company (kept with the run, not in the "
+                "report)"
+                if f.group == eng.TRACK
+                else "Or justify it: why is this number right? (goes in the report)",
                 style={"width": "100%", "height": "52px", "fontFamily": "var(--erw-font)"},
                 className="mt-1",
             ),
@@ -140,8 +143,10 @@ def view(result: eng.Result, stage: StageId) -> list[Any]:
                 className="erw-hint d-block mb-2",
             )
         )
+    if stage == StageId.FORECAST and result.track and result.track["rows"]:
+        out.append(track_view(result.track))
     mine = (
-        (eng.HISTORY, eng.INDUSTRY, eng.STREET, eng.TEMPLATE, eng.CASES)
+        (eng.HISTORY, eng.INDUSTRY, eng.STREET, eng.TEMPLATE, eng.CASES, eng.TRACK)
         if stage == StageId.FORECAST
         else (eng.VALUATION, eng.CASES)
     )
@@ -182,6 +187,58 @@ def view(result: eng.Result, stage: StageId) -> list[Any]:
             )
         )
     return out
+
+
+def track_view(track: dict[str, Any]) -> html.Details:
+    """The method's track record beside the run's cases: how far past forecasts built this way were from
+    what was reported, by years ahead. A check for the analyst; none of it goes into the report."""
+    from erw.engine import track_record as tr
+
+    periods = [y["period"] for y in track["rows"][0]["years"]]
+    head = html.Tr([html.Th(""), *[html.Th(p, className="text-end") for p in periods]])
+    body: list[Any] = []
+    for row in track["rows"]:
+        unit, years = row["unit"], row["years"]
+
+        def line(label: str, cells: list[str], cls: str = "") -> html.Tr:
+            return html.Tr(
+                [html.Td(label, className="ps-3"), *[html.Td(c, className="text-end") for c in cells]],
+                className=cls,
+            )
+
+        body.append(html.Tr([html.Td(html.B(row["label"]), colSpan=len(periods) + 1)]))
+        body.append(line("Typical miss (half were further off)", [tr.fmt(y["median"], unit) for y in years]))
+        body.append(line("1 in 4 missed by more than", [tr.fmt(y["p75"], unit) for y in years]))
+        body.append(
+            line(
+                "Your downside / upside from base",
+                [
+                    "–"
+                    if y["down"] is None and y["up"] is None
+                    else f"{tr.fmt(y['down'], unit, True)} / {tr.fmt(y['up'], unit, True)}"
+                    for y in years
+                ],
+                "erw-muted",
+            )
+        )
+    own = [g for g in track.get("used") or [] if g != tr.ALL]
+    scope = (
+        "Figures are this industry's own where it has enough forecasts, otherwise all industries together."
+        if own
+        else "Figures are for all industries together: this industry has too few forecasts of its own."
+    )
+    return html.Details(
+        [
+            html.Summary("Track record of this method (internal check, not in the report)"),
+            html.Small(
+                f"{track['sample']} {scope} It shows how wrong a forecast built this way has been, so you "
+                "can judge whether your cases are wide enough. It changes no number.",
+                className="erw-hint d-block mb-1",
+            ),
+            html.Table([html.Thead(head), html.Tbody(body)], className="table table-sm erw-table small"),
+        ],
+        className="erw-history erw-track-record",
+    )
 
 
 def count_text(result: eng.Result, stage: StageId) -> str:

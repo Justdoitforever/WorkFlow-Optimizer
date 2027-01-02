@@ -98,3 +98,77 @@ What it shows, and what to make of it:
   net income error two years ahead fell from 33.4% to 30.1% on the 300 forecasts.
 - Result cells now keep the downside and upside beside the forecast, and the operating margin and net
   income also say whether the reported figure fell inside them.
+
+## Cases against what was reported (2027-01-02)
+
+A case is a scenario built from named risks, each with a stated probability (a quarter by default, the
+rule of thumb analysts use: half for the base case, a quarter each for upside and downside). So about one
+reported figure in four should come in below the downside and one in four above the upside. On the 300
+forecasts (50 companies, year-ends 2018 to 2023), share of reported figures below the downside / above
+the upside:
+
+| | 1 year ahead | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|
+| Revenue, before | 19% / 33% | 16% / 36% | 17% / 39% | 17% / 42% | 11% / 48% |
+| Revenue, now | 19% / 25% | 16% / 27% | 17% / 32% | 17% / 38% | 11% / 43% |
+| Operating margin, before | 28% / 28% | 25% / 31% | 25% / 36% | 31% / 42% | 34% / 43% |
+| Operating margin, now | 25% / 18% | 24% / 22% | 24% / 28% | 31% / 31% | 34% / 28% |
+| Operating income, before | 22% / 26% | 18% / 31% | 16% / 36% | 20% / 39% | 20% / 46% |
+| Operating income, now | 22% / 20% | 19% / 22% | 17% / 25% | 18% / 28% | 20% / 29% |
+
+Two defects in the upside, both fixed in `erw.engine.shocks`:
+
+- **The upside was held at the downside's size.** It is now sized on its own evidence, the best quarter
+  of the company's record, as the downside is on the worst. An upside also no longer needs the downside
+  to have a size.
+- **A margin gain faded away like a bad year recovers.** On the same 50 companies, after the worst
+  quarter of a company's yearly operating-margin moves the median company had regained 42% one year
+  later, 45% after two, 85% after three and 96% after four. After the best quarter it had given back 5%
+  one year later and nothing by the fourth. So a risk the library marks as recovering still fades in the
+  downside, and is kept in the upside (`shocks.recovers`).
+
+One guard came with it. Sized on its own record, an upside could take a single old growth rate as its
+size (one year of +50% among four). A growth upside is now sized only when the record has at least four
+yearly changes in growth, and then on the smaller of the best growth levels and the best pick-ups; with
+fewer, the record sizes none and the industry's range, or the plain spread, stands.
+
+Left as it is, with the reason:
+
+- **Revenue still comes in above the upside too often three to five years out** (32 to 43%). That is
+  the base case, not the upside: growth fades to 3%, and 2018 to 2025 had an inflation surge that lifted
+  nominal revenue. One period is not enough to raise the fade.
+- **The downside margin is a little narrow four and five years out** (31 and 34% below it). The
+  recovery it assumes is what the median company did; a quarter of them regained nothing.
+
+## The margin after the year in progress (2027-01-02)
+
+The first forecast year follows the quarters already reported (`docs/year-in-progress.md`). The years
+after it used the three-period average, flat, so the margin could jump between the first and second year.
+The margin the model is built on (gross margin, or the operating margin where no gross profit is
+reported) now starts at the latest reported level and moves in equal steps to that average, reached in
+the final year (`forecast.margin_path`).
+
+This removes the jump; it is **not an accuracy gain**. Median error on the 300 forecasts, flat average
+against the new path: operating margin 1.1 / 3.4 / 4.1 / 4.7 / 3.8 points against 1.0 / 3.2 / 3.8 / 4.7 /
+3.8; operating income 7.0 / 24.6 / 26.8 / 30.0 / 30.7% against 6.2 / 24.2 / 27.8 / 31.2 / 30.7%. A third
+rule (keep a margin above its average, recover one below it over four years) was no better. From the
+second year on, no margin rule tried so far beats another by more than noise: the error there is the
+company's, not the rule's, which is what the cases are for.
+
+## The track record in the app (an internal check)
+
+`scripts/backtest.py … --track-record` saves the run as `src/erw/engine/track_record.json`: per industry
+of the library and for all together, by years ahead, the typical (median) miss, the miss one forecast in
+four exceeded, and the number of forecasts behind each. The Stage 4 reasonableness panel shows it beside
+the run's own downside and upside, and flags revenue or operating-margin cases that span less, either
+side of base, than the typical miss (with a quarter each, about half of outcomes should fall between the
+cases; cases narrower than the typical miss would leave more than half outside).
+
+It is a check for the analyst, not research output. Analysts publish scenarios with probabilities and
+are judged on their track record; they do not print an error band beside a forecast. So the record
+changes no number, and neither the table, the flag nor the note written against it goes into the report
+or the Excel model. An industry with fewer than 20 forecasts at a distance uses all industries together
+and says so; with no record, or one that cannot be read, nothing is shown or flagged and the panel says
+why. It measures the agent's unreviewed proposals on large companies over one period, so it is a loose
+guide for a reviewed model or an unusual company: the flag asks for a reason, it does not force wider
+cases.

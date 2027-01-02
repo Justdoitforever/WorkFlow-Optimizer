@@ -18,12 +18,13 @@ source:
    median to the lower or upper quartile of its SEC filers), and the text says why;
 3. the lowest (highest) broker estimate against the brokers' median, when it is further out.
 
-Nothing readable: no size, and the risk is left out with the reason. The upside is never sized larger than
-the downside on the same measure: a growing company's best years are mostly ones it has outgrown.
+Nothing readable: no size, and the risk is left out with the reason. Each case is sized on its own side
+of the record (see :func:`size`): the upside is not held at the downside's size.
 
 **Shape** (:func:`gap_path`). The shock lands in the first year that is mostly still ahead; a year partly
 reported takes only its unreported share. ``recovers`` (a cycle): one bad year, then growth resumes from
-the lower level and margins return in equal steps. Otherwise (a lasting problem): the growth gap closes in
+the lower level and margins return in equal steps (in the upside a margin gain is kept: :func:`recovers`).
+Otherwise (a lasting problem): the growth gap closes in
 equal steps by the last year, the lost level is not regained, and the margin loss stays.
 
 **Ownership.** The cases are derived from the base case on every recalculation, after the current year is
@@ -154,13 +155,19 @@ def _own_growth(
                 )
         return (gap if gap > 0 else None), f"{text}, against {_pct(base)} in the base case"
     ups = _moves(years)
-    if len(ups) >= MIN_MOVES:
-        rise, ryrs = _tail(ups, share, low=False)
-        if rise < gap:
-            return (rise if rise > 0 else None), (
-                f"growth pick-ups: the best {len(ryrs)} of {len(ups)} yearly changes in growth "
-                f"({', '.join(ryrs)}), median {rise * 100:+.1f} points"
-            )
+    if len(ups) < MIN_MOVES:
+        # the strongest years alone may be ones the company has outgrown: without enough yearly changes
+        # to tell a pick-up from an old growth rate, the record sizes no upside
+        return None, (
+            f"{text}; only {len(ups)} yearly change{'' if len(ups) == 1 else 's'} in growth, too few to "
+            f"tell a pick-up from a growth rate the company has outgrown ({MIN_MOVES} needed)"
+        )
+    rise, ryrs = _tail(ups, share, low=False)
+    if rise < gap:
+        return (rise if rise > 0 else None), (
+            f"growth pick-ups: the best {len(ryrs)} of {len(ups)} yearly changes in growth "
+            f"({', '.join(ryrs)}), median {rise * 100:+.1f} points"
+        )
     return (gap if gap > 0 else None), f"{text}, against {_pct(base)} in the base case"
 
 
@@ -187,7 +194,6 @@ def size(
     case: str,
     base: float | None = None,
     probability: float = DEFAULT_PROBABILITY,
-    cap: float | None = None,
 ) -> dict[str, Any]:
     """The size of one effect with its source: ``{size, basis, source, evidence: [{kind, text, size}]}``;
     ``size`` None with ``why`` when no source gives one.
@@ -195,7 +201,13 @@ def size(
     ``measure``: ``{key, label, kind: growth | ratio, worse: down | up}``. ``evidence``:
     ``{years: {FY: value}, source, error, industry: {median, p25, p75, n, scope, source} |
     {unavailable}, street: {low, high, median, n, period, source}}``. ``base``: the base case's value in the
-    year the shock lands (growth). ``cap``: the downside's size, for the upside."""
+    year the shock lands (growth).
+
+    Each case is sized on its own evidence: the downside on the worst of the record, the upside on the best
+    of it. The upside was once held at the downside's size; the back-test (docs/backtest.md) showed reported
+    figures above the upside in 33 to 48% of forecasts against the 25% a case stands for, and 26 to 42%
+    without the hold, so the hold is gone. The record itself keeps the upside within what the company has
+    done before."""
     down = case == "downside"
     worse_down = str(measure.get("worse") or "down") == "down"
     growth = measure.get("kind") == "growth"
@@ -221,7 +233,9 @@ def size(
         )
         if own is None:
             what = (
-                f"no year of growth {'below' if down else 'above'} the base case's {_pct(base or 0.0)}"
+                "too few yearly changes in growth to size an upside"
+                if growth and not down and len(_moves(years)) < MIN_MOVES
+                else f"no year of growth {'below' if down else 'above'} the base case's {_pct(base or 0.0)}"
                 if growth
                 else f"no typical {'bad' if down else 'good'} year: the measure mostly "
                 f"{'improved' if down else 'worsened'}"
@@ -274,12 +288,6 @@ def size(
         text += f". Used because {why_not_own}"
     if basis == BROKERS and own:
         text += f". Wider than the company's own record ({_pp(own)})"
-    if cap is not None and value > cap:
-        text += (
-            f". Held at the downside's size ({_pp(cap)} instead of {_pp(value)}): the best years are mostly "
-            "ones the company has outgrown"
-        )
-        value = cap
     return {"size": round(value, 6), "basis": basis, "source": text, "evidence": items}
 
 
@@ -358,6 +366,18 @@ def landing(reported: float) -> int:
     return 0 if 1 - reported >= NEW_YEAR else 1
 
 
+def recovers(marked: bool, kind: str, case: str) -> bool:
+    """Whether an effect the library marks as recovering does so in this case.
+
+    A margin or cost ratio recovers after a bad year and keeps a good one. Measured on the back-test's 50
+    companies (docs/backtest.md): after the worst quarter of a company's yearly margin moves, the median
+    company had regained 42% a year later, 85% after three years and 96% after four; after the best quarter
+    it had given back 5% a year later and nothing by the fourth year. So a recovering ratio fades in the
+    downside and is held in the upside. A growth shock that recovers is one year of different growth in
+    either case: the level it leaves stays."""
+    return marked and not (case == "upside" and kind != "growth")
+
+
 def gap_path(n: int, reported: float, growth: bool, recovers: bool) -> list[float]:
     """The share of the full shock in each forecast year (1 = all of it)."""
     s = min(landing(reported), n - 1)
@@ -410,7 +430,6 @@ def build(
     probs = probabilities or {}
     cases: dict[str, list[dict[str, Any]]] = {c: [] for c in CASES}
     skipped: list[dict[str, str]] = []
-    sizes: dict[str, float] = {}  # measure -> the downside's size, the upside's ceiling
     for case in CASES:
         side = "down" if case == "downside" else "up"
         moved: dict[str, str] = {}  # driver or measure -> the risk that already moves it
@@ -441,23 +460,16 @@ def build(
                 if taken:
                     why.append(f"{m['label']}: {_lc(label)} already carries “{taken}”, and is moved once")
                     continue
-                cap = sizes.get(m["key"]) if case == "upside" else None
-                if case == "upside" and cap is None:
-                    why.append(f"{m['label']}: the downside has no size for it")
-                    continue
                 got = size(
                     m,
                     evidence.get(m["key"]) or {},
                     case,
                     base=growth.get(m["key"]) if m.get("kind") == "growth" else None,
                     probability=probs.get(case) or DEFAULT_PROBABILITY,
-                    cap=cap,
                 )
                 if got["size"] is None:
                     why.append(f"{m['label']}: {got['why']}")
                     continue
-                if case == "downside":
-                    sizes[m["key"]] = max(got["size"], sizes.get(m["key"], 0.0))
                 effects.append(
                     {
                         "measure": m["key"],
@@ -468,7 +480,7 @@ def build(
                         "driver_label": label,
                         "size": got["size"],
                         "unit": "pct",
-                        "recovers": bool(e.get("recovers")),
+                        "recovers": recovers(bool(e.get("recovers")), str(m.get("kind") or "ratio"), case),
                         "basis": got["basis"],
                         "source": got["source"],
                         "evidence": got["evidence"],

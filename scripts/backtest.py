@@ -26,6 +26,12 @@ def main(argv: list[str] | None = None, client: object = None) -> int:
         "--as-of", action="append", required=True, help="cut-off date YYYY-MM-DD (repeatable)"
     )
     parser.add_argument("--out", default="", help="folder for the report (default data/backtests)")
+    parser.add_argument(
+        "--track-record",
+        action="store_true",
+        help="also save the result as the method's track record (src/erw/engine/track_record.json), which "
+        "the Stage 4 reasonableness panel shows beside the cases",
+    )
     args = parser.parse_args(argv)
 
     from erw.config import settings
@@ -74,6 +80,12 @@ def main(argv: list[str] | None = None, client: object = None) -> int:
         json.dumps({"results": results, "unread": unread, "failed": failed}, indent=1, default=str),
         encoding="utf-8",
     )
+    if args.track_record and results:
+        from erw.engine import track_record
+
+        record = track_record.build(results, datetime.now().strftime("%Y-%m-%d"))
+        track_record.PATH.write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
+        print(f"Track record saved: {track_record.PATH} ({record['forecasts']} forecasts)")
     print()
     print(text.split("## By revenue build")[0])
     print(f"Report: {folder / f'backtest-{stamp}.md'}")
